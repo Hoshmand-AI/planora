@@ -1,14 +1,8 @@
 import type { Metadata } from 'next'
-import { DM_Sans } from 'next/font/google'
+import { appFont } from './fonts/app-font'
 import './globals.css'
 import { siteUrl } from '@/lib/site-url'
 import { PRODUCT_NAME, PRODUCT_SUMMARY, PRODUCT_TAGLINE } from '@/lib/product-card'
-
-const dmSans = DM_Sans({
-  subsets: ['latin'],
-  variable: '--font-dm-sans',
-  display: 'swap',
-})
 
 // One source with the public product card (/api/product) that hoshmand.ai reads.
 const title = `${PRODUCT_NAME} — ${PRODUCT_TAGLINE}`
@@ -27,7 +21,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={dmSans.variable}>
+    <html lang="en" className={appFont.variable}>
       <body className="font-sans antialiased">
         {children}
       </body>

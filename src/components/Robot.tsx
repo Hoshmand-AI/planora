@@ -11,7 +11,7 @@ const COLOR: Record<RobotMood, string> = {
   waiting: '#1F4E9E',
   done: '#2F7358',
   worried: '#A64848',
-  idle: '#666C72',
+  idle: '#666666',
 }
 
 export function Robot({ mood = 'working', size = 64, label, className = '', still = false }: {

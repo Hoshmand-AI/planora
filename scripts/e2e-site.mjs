@@ -204,7 +204,7 @@ await sheet.waitFor()
 ok(await sheet.locator('input[type=file]').getAttribute('capture') === 'environment', 'the photo button opens the rear camera on a phone')
 const png = await pg.evaluate(async () => {
   const c = document.createElement('canvas'); c.width = 2400; c.height = 1800
-  const x = c.getContext('2d'); x.fillStyle = '#4B5056'; x.fillRect(0, 0, 2400, 1800); x.fillStyle = '#FFFFFF'; x.fillRect(300, 300, 900, 600)
+  const x = c.getContext('2d'); x.fillStyle = '#4D4D4D'; x.fillRect(0, 0, 2400, 1800); x.fillStyle = '#FFFFFF'; x.fillRect(300, 300, 900, 600)
   const blob = await new Promise(r => c.toBlob(r, 'image/png'))
   return [...new Uint8Array(await blob.arrayBuffer())]
 })

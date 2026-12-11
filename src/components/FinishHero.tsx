@@ -15,7 +15,7 @@ const PILL: Record<Status, string> = {
   on_track: 'bg-status-on-track-bg text-status-on-track', complete: 'bg-status-complete-bg text-status-complete', no_baseline: 'text-warm-600',
 }
 // Ribbon marks (palette): progress to the data date in blue with a dark tick, target grey, forecast lighter blue.
-const FORECAST = '#4A82D6', TARGET = '#5A6066', DATA_DATE = '#2B63C1'
+const FORECAST = '#4A82D6', TARGET = '#5C5C5C', DATA_DATE = '#2B63C1'
 
 const day = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86_400_000
 const plural = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
@@ -85,13 +85,13 @@ export function FinishHero({ status, forecastFinish, mustFinishBy, baselineFinis
             {dd && (forecast || target) && <div className="absolute inset-y-0 rounded-r-full bg-bar-todo" style={{ left: `${at(dd)}%`, right: `${100 - at(late ? target!.date : (forecast ?? target!.date))}%` }} />}
             {dd && <div className="grow-x absolute inset-y-0 left-0 rounded-full bg-bar-done" style={{ width: `${at(dd)}%` }} />}
             {late && <div className="absolute inset-y-0 rounded-r-lg bg-bar-critical" style={{ left: `${at(target!.date)}%`, right: `${100 - at(today ?? forecast!)}%` }} />}
-            {dd && <Tick left={at(dd)} color="#1D2125" />}
+            {dd && <Tick left={at(dd)} color="#262626" />}
             {target && <Tick left={at(target.date)} color={TARGET} />}
             {forecast && !today && <Tick left={at(forecast)} color={FORECAST} />}
-            {today && <Tick left={at(today)} color="#1D2125" />}
+            {today && <Tick left={at(today)} color="#262626" />}
           </div>
           <dl className="mt-3 grid grid-cols-2 sm:flex sm:flex-wrap gap-x-6 gap-y-2 text-body">
-            {start && <Item label="Start" date={start} dot="#A2A7AC" />}
+            {start && <Item label="Start" date={start} dot="#A3A3A3" />}
             {dd && <Item label="Data date" date={dd} dot={DATA_DATE} />}
             {target && <Item label={target.label} date={target.date} dot={TARGET} />}
             {forecast && !today && <Item label="Forecast" date={forecast} dot={FORECAST} />}

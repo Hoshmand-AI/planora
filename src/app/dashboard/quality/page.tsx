@@ -543,10 +543,10 @@ function ScoreRing({ passed, applicable }: { passed: number; applicable: number 
   const share = applicable ? passed / applicable : 0
   return (
     <svg width="112" height="112" viewBox="0 0 112 112" className="flex-shrink-0" role="img" aria-label={`${passed} of ${applicable} checks pass (green), ${applicable - passed} fail (red)`}>
-      <circle cx="56" cy="56" r={r} fill="none" stroke={applicable && passed < applicable ? '#A64848' : '#E8EAEC'} strokeWidth="10" />
+      <circle cx="56" cy="56" r={r} fill="none" stroke={applicable && passed < applicable ? '#A64848' : '#EDEDED'} strokeWidth="10" />
       <circle cx="56" cy="56" r={r} fill="none" stroke="#2F7358" strokeWidth="10" strokeLinecap="round" transform="rotate(-90 56 56)"
         strokeDasharray={c} strokeDashoffset={c * (1 - share)} className="ring-draw" style={{ ['--ring-c' as string]: c }} />
-      <text x="56" y="62" textAnchor="middle" fontSize="16" fontWeight="600" fill="#1D2125">{passed}/{applicable}</text>
+      <text x="56" y="62" textAnchor="middle" fontSize="16" fontWeight="600" fill="#262626">{passed}/{applicable}</text>
     </svg>
   )
 }

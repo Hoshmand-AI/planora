@@ -7,7 +7,7 @@
 import { MoodTile, type RobotMood } from '@/components/Robot'
 
 // Palette colors only: accent for work in progress, the status colors for attention / on track / at risk.
-const RING: Record<RobotMood, string> = { working: '#2B63C1', waiting: '#1F4E9E', done: '#2F7358', worried: '#A64848', idle: '#666C72' }
+const RING: Record<RobotMood, string> = { working: '#2B63C1', waiting: '#1F4E9E', done: '#2F7358', worried: '#A64848', idle: '#666666' }
 const DOT: Record<RobotMood, string | null> = { working: null, idle: null, waiting: 'bg-status-attention', done: 'bg-status-on-track', worried: 'bg-status-at-risk' }
 
 /** A share as a ring with the percentage in the middle; the label says what it is a share of. */
@@ -17,7 +17,7 @@ export function RingTile({ mood, percent, label, sub }: { mood: RobotMood; perce
   return (
     <MoodTile mood={mood} className="flex items-center gap-3 h-full">
       <svg viewBox="0 0 64 64" width="40" height="40" className="flex-shrink-0 -rotate-90" role="img" aria-label={`${p}% ${label}`}>
-        <circle cx="32" cy="32" r={r} fill="none" stroke="#D3D6D9" strokeWidth="8" />
+        <circle cx="32" cy="32" r={r} fill="none" stroke="#D9D9D9" strokeWidth="8" />
         {p > 0 && <circle cx="32" cy="32" r={r} fill="none" stroke={RING[mood]} strokeWidth="8" strokeLinecap="round"
           strokeDasharray={`${(p / 100) * c} ${c}`} className="meter-fill" />}
       </svg>
