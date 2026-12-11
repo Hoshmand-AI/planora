@@ -386,7 +386,7 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
       case 'projectId': return <td key={c} className="px-3 py-3 whitespace-nowrap tabular-nums text-warm-700">{r.projectId}</td>
       case 'name': return (
         <td key={c} className="px-3 py-3 min-w-[220px]">
-          <button type="button" onClick={() => onOpen(r)} className="text-left font-semibold text-ink hover:underline">{r.title}</button>
+          <button type="button" onClick={() => onOpen(r)} title={r.title} className="block max-w-[22rem] truncate text-left font-semibold text-ink hover:underline">{r.title}</button>
           <div className="text-caption text-warm-600">{sourceLine(r)}</div>
         </td>
       )
@@ -418,7 +418,7 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
     }
   }
   return (
-    <div className="rounded-[14px] border border-warm-200 bg-white overflow-x-auto" tabIndex={0} role="region" aria-label="Projects table">
+    <div className="scroll-top rounded-[14px] border border-warm-200 bg-white overflow-x-auto" tabIndex={0} role="region" aria-label="Projects table">
       <table className="w-full text-body">
         <caption className="sr-only">Projects. Select a column heading to sort. Project ID and Project stay first; drag any other heading, or use Columns, to move it.</caption>
         <thead>
