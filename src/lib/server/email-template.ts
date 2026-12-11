@@ -21,17 +21,17 @@ export interface EmailContent {
 
 /** The colours every RunF9 email is drawn in (the app's tokens, as values a mail client can read). */
 export const T = {
-  page: '#F4F5F6',
+  page: '#F3F3F3',
   card: '#FFFFFF',
   line: '#E2E6E6',
-  heading: '#1D2125',
-  text: '#33383D',
-  muted: '#4B5056',
+  heading: '#262626',
+  text: '#363636',
+  muted: '#4D4D4D',
   accent: '#2B63C1',
   accentHover: '#1F4E9E',
   /** The dark band behind the wordmark (navy-950) and the quiet text on it (navy-200) */
   band: '#0C2340',
-  onBand: '#D3D6D9',
+  onBand: '#D9D9D9',
 }
 
 export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')

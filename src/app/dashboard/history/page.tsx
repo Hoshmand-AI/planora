@@ -100,14 +100,14 @@ export default function HistoryPage() {
         <p className="text-body text-warm-600 mt-0.5 mb-3">Tag each with its facility type, state and area, so like is compared with like.</p>
           <div tabIndex={0} role="region" aria-label="Past schedules" className="overflow-x-auto">
             <table className="w-full text-body [&_th]:text-caption min-w-[640px]">
-              <thead><tr className="text-left text-caption font-medium text-warm-600"><th className="py-1.5">Schedule</th><th className="py-1.5">Facility type</th><th className="py-1.5">State</th><th className="py-1.5">Gross sf</th><th className="py-1.5 text-right">Activities</th></tr></thead>
+              <thead><tr className="text-left text-caption font-medium text-warm-600"><th className="py-1.5 min-w-[10rem]">Schedule</th><th className="py-1.5">Facility type</th><th className="py-1.5">State</th><th className="py-1.5">Gross sf</th><th className="py-1.5 text-right">Activities</th></tr></thead>
               <tbody>
                 {data.schedules.map(s => (
                   <tr key={s.id} className="border-t border-warm-200">
                     <td className="py-2 pr-2 text-ink">{s.name} <span className="text-warm-600">{s.version}</span>{saving === s.id && <Loader2 size={11} className="inline ml-1 animate-spin" />}
                       <span className="block text-caption text-warm-600">{s.usedInHistory ? 'Used in firm history' : s.historyNote ?? 'Not used in firm history'}</span></td>
                     <td className="py-2 pr-2">
-                      <select disabled={!canTag} aria-label={`Facility type for ${s.name}`} value={s.projectType || ''} onChange={e => tag(s.id, { projectType: e.target.value || null })} className="bg-warm-50 border border-warm-300 rounded-lg px-1.5 py-1 text-caption">
+                      <select disabled={!canTag} aria-label={`Facility type for ${s.name}`} value={s.projectType || ''} onChange={e => tag(s.id, { projectType: e.target.value || null })} className="w-64 bg-warm-50 border border-warm-300 rounded-lg px-1.5 py-1 text-caption">
                         <option value="">—</option>{PROJECT_TYPES.map(t => <option key={t} value={t}>{PROJECT_TYPE_LABELS[t]}</option>)}
                       </select>
                     </td>

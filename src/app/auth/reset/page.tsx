@@ -74,7 +74,7 @@ function ResetForm() {
           )}
 
           {done ? (
-            <Link href="/auth" className="block w-full text-center bg-accent-600 text-white py-3 rounded-md text-small font-semibold hover:bg-accent-700 transition-colors pressable shadow-sm">
+            <Link href="/auth" className="block w-full text-center bg-accent-600 text-white py-3 rounded-lg text-small font-semibold hover:bg-accent-700 transition-colors pressable shadow-sm">
               Sign in
             </Link>
           ) : token && !linkDead ? (
@@ -86,7 +86,7 @@ function ResetForm() {
                     id="new-password" autoComplete="new-password" aria-describedby="password-hint" autoFocus
                     type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required minLength={12} maxLength={128}
                     placeholder="At least 12 characters"
-                    className="w-full bg-warm-100 border border-warm-300 rounded-md px-4 py-2.5 text-small text-warm-700 placeholder:text-warm-400 pr-10"
+                    className="w-full bg-white border border-warm-300 rounded-lg px-4 min-h-[44px] py-2.5 text-small text-warm-700 placeholder:text-warm-400 pr-10"
                   />
                   <button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-warm-400 hover:text-warm-600">
                     {showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
@@ -95,7 +95,7 @@ function ResetForm() {
                 <p id="password-hint" className="text-caption text-warm-400 mt-1.5">At least 12 characters. A short phrase of a few unrelated words is strong and easy to remember.</p>
               </div>
               <button type="submit" disabled={loading}
-                className="w-full bg-accent-600 text-white py-3 rounded-md text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
+                className="w-full bg-accent-600 text-white py-3 rounded-lg text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
                 {loading ? 'Please wait…' : 'Reset password'}
               </button>
             </form>

@@ -222,7 +222,7 @@ export default function QualityPage() {
                 {data.dcma.checks.map((c, i) => (
               <button key={c.id} type="button" onClick={() => openCheck(c.id)} aria-pressed={selected === c.id} aria-controls={selectedCheck ? 'dcma-detail' : undefined}
                 style={{ animationDelay: `${i * 25}ms` }}
-                className={`rise-in card-lift text-left flex flex-col gap-1 rounded-2xl bg-white p-3.5 border ${selected === c.id ? 'border-accent-600 shadow-[inset_0_0_0_1px_#2B63C1]' : 'border-warm-200'}`}>
+                className={`rise-in card-lift text-left flex flex-col gap-1 rounded-2xl focus-visible:rounded-2xl bg-white p-3.5 border ${selected === c.id ? 'border-accent-600 shadow-[inset_0_0_0_1px_#2B63C1]' : 'border-warm-200'}`}>
                 <span className="flex items-baseline gap-1.5 text-caption font-semibold leading-tight">
                   {c.result !== 'n/a' && <span aria-hidden="true" className={`h-2 w-2 flex-shrink-0 rounded-full ${c.result === 'pass' ? 'bg-status-on-track' : c.result === 'fail' ? 'bg-status-at-risk' : 'bg-status-attention'}`} />}
                   <span className="text-warm-500 tabular-nums">{c.id}</span>
@@ -543,10 +543,10 @@ function ScoreRing({ passed, applicable }: { passed: number; applicable: number 
   const share = applicable ? passed / applicable : 0
   return (
     <svg width="112" height="112" viewBox="0 0 112 112" className="flex-shrink-0" role="img" aria-label={`${passed} of ${applicable} checks pass (green), ${applicable - passed} fail (red)`}>
-      <circle cx="56" cy="56" r={r} fill="none" stroke={applicable && passed < applicable ? '#A64848' : '#E8EAEC'} strokeWidth="10" />
+      <circle cx="56" cy="56" r={r} fill="none" stroke={applicable && passed < applicable ? '#A64848' : '#EDEDED'} strokeWidth="10" />
       <circle cx="56" cy="56" r={r} fill="none" stroke="#2F7358" strokeWidth="10" strokeLinecap="round" transform="rotate(-90 56 56)"
         strokeDasharray={c} strokeDashoffset={c * (1 - share)} className="ring-draw" style={{ ['--ring-c' as string]: c }} />
-      <text x="56" y="62" textAnchor="middle" fontSize="16" fontWeight="600" fill="#1D2125">{passed}/{applicable}</text>
+      <text x="56" y="62" textAnchor="middle" fontSize="16" fontWeight="600" fill="#262626">{passed}/{applicable}</text>
     </svg>
   )
 }

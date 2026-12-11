@@ -7,10 +7,10 @@ module.exports = {
     // fails the build if a size is written any other way (`text-[17px]`, an inline font-size off the scale).
     fontSize: {
       // The app: five sizes, one per level of a page. A level down the page, or into a card, is one step smaller.
-      title: '20px',   // the page title: once, top-left; nothing on the page is larger
-      heading: '16px', // a section's heading, a dialog's title, the figure that answers the page
-      subhead: '14px', // the title of an item inside a section: a card, a row, a folded row, a navigation item
-      body: '13px',    // everything you read or operate: text, buttons, fields, table cells
+      title: '24px',   // the page title: once, top-left; nothing on the page is larger
+      heading: '18px', // a section's heading, a dialog's title, the figure that answers the page
+      subhead: '16px', // the title of an item inside a section: a card, a row, a folded row, a navigation item
+      body: '14px',    // everything you read or operate: text, buttons, fields, table cells
       caption: '12px', // notes: captions, hints, column headers, badges, chart text
       // Public pages only (landing, sign-in, legal): headlines above the app's five, and a larger reading size.
       display: '64px', // the landing headline on a desktop
@@ -25,15 +25,15 @@ module.exports = {
     extend: {
       colors: {
         // Text. A neutral near-black: titles and figures. Body and secondary text step down through warm-700 … warm-400.
-        ink: '#1D2125',
+        ink: '#262626',
         // Midnight steel: the RunF9 palette (#06141B #11212D #253745 #4A5C6A #9BA8AB #CCD0CF)
         navy: {
           950: '#0C2340',
           900: '#14304F',
           800: '#1F3F61',
-          700: '#555B61',
-          400: '#A2A7AC',
-          200: '#D3D6D9',
+          700: '#595959',
+          400: '#A3A3A3',
+          200: '#D9D9D9',
         },
         // RunF9 accent (steel blue) per Hoshmand AI brand standard
         accent: {
@@ -45,25 +45,25 @@ module.exports = {
         },
         // Cool steel neutrals (names kept from the original warm scale). Text tokens meet WCAG 2.2 AA contrast (4.5:1) on every warm/accent/status background.
         warm: {
-          50:  '#FAFAFB',
-          100: '#F4F5F6',
-          200: '#E8EAEC',
-          300: '#D3D6D9',
-          400: '#666C72',
-          500: '#5A6066',
-          600: '#4B5056',
-          700: '#33383D',
+          50:  '#F9F9F9',
+          100: '#F3F3F3',
+          200: '#EDEDED',
+          300: '#D9D9D9',
+          400: '#666666',
+          500: '#5C5C5C',
+          600: '#4D4D4D',
+          700: '#363636',
         },
         // Legacy aliases so existing class names don't break
         surface: {
-          50:  '#FAFAFB',
-          100: '#F4F5F6',
-          200: '#E8EAEC',
-          300: '#D3D6D9',
-          400: '#666C72',
-          500: '#5A6066',
-          600: '#4B5056',
-          700: '#33383D',
+          50:  '#F9F9F9',
+          100: '#F3F3F3',
+          200: '#EDEDED',
+          300: '#D9D9D9',
+          400: '#666666',
+          500: '#5C5C5C',
+          600: '#4D4D4D',
+          700: '#363636',
         },
         status: {
           'on-track':     '#2F7358',
@@ -85,8 +85,8 @@ module.exports = {
         bar: { done: '#2B63C1', todo: '#12A37F', critical: '#C81E1E' },
       },
       fontFamily: {
-        display: ['var(--font-digits, var(--font-dm-sans))', 'var(--font-dm-sans)', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-        sans:    ['var(--font-digits, var(--font-dm-sans))', 'var(--font-dm-sans)', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        display: ['var(--font-app)', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        sans:    ['var(--font-app)', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
       },
     },
   },

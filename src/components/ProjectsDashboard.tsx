@@ -169,7 +169,7 @@ export function ProjectsDashboard() {
 
   const header = (
     <div className="flex flex-wrap items-end justify-between gap-4">
-      <div>
+      <div className="min-w-0 flex-1">
         <h1 className="page-title">Projects</h1>
         {org?.dataLocation && <DataLocationPicker loc={org.dataLocation} />}
       </div>
@@ -339,7 +339,7 @@ function ColumnsMenu({ cols, onChange }: { cols: Col[]; onChange: (c: Col[]) => 
         <Columns3 size={15} aria-hidden="true" />Columns
       </button>
       {open && (
-        <div id="columns-menu" role="group" aria-label="Column order" className="absolute right-0 z-30 mt-1.5 w-[290px] max-w-[calc(100vw-40px)] rounded-[14px] border border-warm-200 bg-white p-3 shadow-[0_18px_40px_-18px_rgb(29_33_37/0.45)]">
+        <div id="columns-menu" role="group" aria-label="Column order" className="absolute right-0 z-30 mt-1.5 w-[290px] max-w-[calc(100vw-40px)] max-h-[45vh] sm:max-h-[70vh] overflow-y-auto rounded-[14px] border border-warm-200 bg-white p-3 shadow-[0_18px_40px_-18px_rgb(29_33_37/0.45)]">
           <p className="text-caption text-warm-600 px-1 pb-2">Project ID and Project stay first. Move the others to where you want them.</p>
           <ol>
             {cols.map((c, i) => (

@@ -8,8 +8,8 @@
 //   3. nothing inside a section, card, row or dialog is larger than that container's own heading.
 // It returns a list of problems (empty when the page is on the scale).
 
-export const APP_SIZES = [12, 13, 14, 16, 20]
-export const PUBLIC_SIZES = [12, 13, 14, 16, 18, 20, 28, 40, 64]
+export const APP_SIZES = [12, 14, 16, 18, 24]
+export const PUBLIC_SIZES = [12, 13, 14, 16, 18, 20, 24, 28, 40, 64]
 
 /** @param {import('playwright').Page} page */
 export async function typeProblems(page) {
@@ -62,7 +62,7 @@ export async function typeProblems(page) {
         const y = title.getBoundingClientRect().top
         for (const el of body) {
           if (el === title || title.contains(el)) continue
-          if (sizeOf(el) >= 16 && el.getBoundingClientRect().bottom <= y) problems.push(`above the page title and as large as a heading: ${say(el)}`)
+          if (sizeOf(el) >= 18 && el.getBoundingClientRect().bottom <= y) problems.push(`above the page title and as large as a heading: ${say(el)}`)
         }
       }
     }

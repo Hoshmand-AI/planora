@@ -46,7 +46,7 @@ const nextConfig = {
   ...(process.env.RUNF9_STANDALONE === '1' ? { output: 'standalone' } : {}),
   // pdf-parse (pdf.js) must load from node_modules at runtime: bundled, pdf.js evaluates browser-only
   // globals (DOMMatrix) at module load and every PDF read fails (schedule PDFs and project documents).
-  serverExternalPackages: ['pdf-parse'],
+  serverExternalPackages: ['pdf-parse', 'exceljs'],
   experimental: {},
   async headers() {
     return [

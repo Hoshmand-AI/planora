@@ -197,8 +197,8 @@ function HistogramChart({ bars, unit, summary, bucket }: { bars: HistogramBar[];
         </defs>
         {ticks.map(t => (
           <g key={t}>
-            <line x1={L} x2={W - 8} y1={y(t)} y2={y(t)} stroke="#D3D6D9" strokeWidth="1" />
-            <text x={L - 6} y={y(t) + 4} textAnchor="end" fontSize="12" fill="#4B5056">{t}</text>
+            <line x1={L} x2={W - 8} y1={y(t)} y2={y(t)} stroke="#D9D9D9" strokeWidth="1" />
+            <text x={L - 6} y={y(t) + 4} textAnchor="end" fontSize="12" fill="#4D4D4D">{t}</text>
           </g>
         ))}
         {bars.map((b, i) => {
@@ -208,12 +208,12 @@ function HistogramChart({ bars, unit, summary, bucket }: { bars: HistogramBar[];
           return (
             <g key={b.start} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
               <rect x={L + i * bw} y={T} width={bw} height={H - T - B} fill="transparent" />
-              {b.demand > 0 && <rect x={x} y={y(b.demand)} width={w} height={Math.max(0, y(0) - y(b.demand))} rx={Math.min(4, w / 2)} fill={isOver ? `url(#${pid}-hatch)` : b.remaining === 0 ? '#A2A7AC' : '#4A82D6'} />}
-              {i % labelEvery === 0 && <text x={L + i * bw + bw / 2} y={H - 10} textAnchor="middle" fontSize="12" fill="#4B5056">{fmtDate(b.start).slice(0, 5)}</text>}
+              {b.demand > 0 && <rect x={x} y={y(b.demand)} width={w} height={Math.max(0, y(0) - y(b.demand))} rx={Math.min(4, w / 2)} fill={isOver ? `url(#${pid}-hatch)` : b.remaining === 0 ? '#A3A3A3' : '#4A82D6'} />}
+              {i % labelEvery === 0 && <text x={L + i * bw + bw / 2} y={H - 10} textAnchor="middle" fontSize="12" fill="#4D4D4D">{fmtDate(b.start).slice(0, 5)}</text>}
             </g>
           )
         })}
-        {line && <path d={line} fill="none" stroke="#1D2125" strokeWidth="2" strokeDasharray="5 3" />}
+        {line && <path d={line} fill="none" stroke="#262626" strokeWidth="2" strokeDasharray="5 3" />}
       </svg>
       {h && (
         <div className="absolute top-1 right-1 bg-white border border-warm-300 rounded-md px-2 py-1 text-caption text-warm-700 shadow-sm pointer-events-none">
@@ -225,9 +225,9 @@ function HistogramChart({ bars, unit, summary, bucket }: { bars: HistogramBar[];
       )}
       <figcaption className="flex flex-wrap gap-4 text-caption text-warm-700 mt-1">
         {anyAhead && <span className="flex items-center gap-1.5"><svg width="14" height="10" aria-hidden><rect width="14" height="10" rx="2" fill="#4A82D6" /></svg>Demand ahead</span>}
-        {anyWorked && <span className="flex items-center gap-1.5"><svg width="14" height="10" aria-hidden><rect width="14" height="10" rx="2" fill="#A2A7AC" /></svg>Already worked</span>}
+        {anyWorked && <span className="flex items-center gap-1.5"><svg width="14" height="10" aria-hidden><rect width="14" height="10" rx="2" fill="#A3A3A3" /></svg>Already worked</span>}
         {anyOver && <span className="flex items-center gap-1.5"><svg width="14" height="10" aria-hidden><rect width="14" height="10" rx="2" fill={`url(#${pid}-hatch)`} /></svg>Over the daily limit (hatched)</span>}
-        <span className="flex items-center gap-1.5"><svg width="18" height="10" aria-hidden><line x1="0" x2="18" y1="5" y2="5" stroke="#1D2125" strokeWidth="2" strokeDasharray="5 3" /></svg>Available</span>
+        <span className="flex items-center gap-1.5"><svg width="18" height="10" aria-hidden><line x1="0" x2="18" y1="5" y2="5" stroke="#262626" strokeWidth="2" strokeDasharray="5 3" /></svg>Available</span>
       </figcaption>
     </figure>
   )

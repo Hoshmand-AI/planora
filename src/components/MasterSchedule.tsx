@@ -402,7 +402,7 @@ function Sectors({ master }: { master: Master }) {
             {master.sectors.map(s => (
               <tr key={s.sector} className="border-b border-warm-200 last:border-0">
                 <th scope="row" className={`${td} text-left font-semibold text-ink`}>{s.sector}</th>
-                {s.milestones.map(m => <td key={m.key} className={td}>{m.mapped ? <>{m.achieved} of {m.mapped}{m.latest && m.achieved < m.mapped ? <span className="block text-caption text-warm-600">last {d(m.latest)}</span> : null}</> : ''}</td>)}
+                {s.milestones.map(m => <td key={m.key} className={td}>{m.mapped ? <>{m.achieved} of {m.mapped}{m.latest && m.achieved < m.mapped ? <span className="block whitespace-nowrap text-caption text-warm-600">last {d(m.latest)}</span> : null}</> : ''}</td>)}
               </tr>
             ))}
           </tbody>
@@ -526,7 +526,7 @@ function Parties({ view, sector, onChanged, onError }: { view: View; sector: str
                   <td className={td}>{p.project ?? 'Whole program'}</td>
                   <td className={`${td} whitespace-nowrap`}>{d(p.needDate)}</td><td className={`${td} whitespace-nowrap`}>{d(p.forecastDate)}</td><td className={`${td} whitespace-nowrap`}>{d(p.actualDate)}</td>
                   <td className={td}><span className={`inline-block rounded-lg px-2 py-0.5 text-caption font-semibold whitespace-nowrap ${PARTY_STATE[p.status].cls}`}>{PARTY_STATE[p.status].label}{p.status === 'late' && p.lateDays ? `, ${p.lateDays} d` : ''}</span></td>
-                  <td className={td}>{p.neededFor ? <>{p.neededFor.name}{p.neededFor.date ? <span className="block text-caption text-warm-600">contractor date {d(p.neededFor.date)}</span> : null}</> : ''}</td>
+                  <td className={`${td} whitespace-nowrap`}>{p.neededFor ? <>{p.neededFor.name}{p.neededFor.date ? <span className="block text-caption text-warm-600">contractor date {d(p.neededFor.date)}</span> : null}</> : ''}</td>
                   {view.canEdit && <td className={`${td} whitespace-nowrap print:hidden`}>
                     <Button variant="ghost" onClick={() => setForm({ id: p.id, party: p.party, title: p.title, projectId: p.projectId ?? '', milestoneKey: p.milestoneKey ?? '', needDate: p.needDate ?? '', forecastDate: p.forecastDate ?? '', actualDate: p.actualDate ?? '', note: p.note ?? '' })} aria-label={`Change ${p.title}`}>Change</Button>
                     <button type="button" onClick={() => remove(p)} aria-label={`Delete ${p.title}`} className="ml-2 inline-flex items-center justify-center w-8 h-8 rounded-lg text-warm-600 hover:bg-warm-100 hover:text-status-at-risk align-middle"><Trash2 size={15} aria-hidden="true" /></button>
@@ -612,7 +612,7 @@ function CellDialog({ view, row, index, onClose, onSaved }: { view: View; row: M
             </div>
           ) : <p className="text-body text-warm-600">Not mapped. Choose the activity in the contractor&apos;s schedule that is this milestone.</p>}
           {c.mapped && !c.missing && JSON.stringify(pick) === JSON.stringify(c.mapped) && (
-            <dl className="grid grid-cols-3 gap-2 text-body">
+            <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-body">
               <div><dt className="text-caption text-warm-600">Contractor date</dt><dd className="font-semibold text-ink">{d(c.date) || 'None'}{c.actual ? ' (actual)' : ''}</dd></div>
               <div><dt className="text-caption text-warm-600">Baseline</dt><dd className="text-ink">{d(c.baseline) || 'None'}</dd></div>
               <div><dt className="text-caption text-warm-600">Previous update</dt><dd className="text-ink">{d(c.previous) || 'None'}{c.movedDays ? ` (${signed(c.movedDays)} d since)` : ''}</dd></div>
@@ -735,8 +735,8 @@ function Setup({ view, onChanged, onError, onDeleted }: { view: View; onChanged:
             </div>
           )
         })()}
-        {view.available.length === 0 ? <p className="text-body text-warm-600">{master.rows.length ? 'Every project you can see is in this master schedule.' : 'Upload a schedule first; each uploaded project can then be added here.'}</p> : (
-          <form onSubmit={e => { e.preventDefault(); run(() => send(`${base}/projects`, 'POST', add), 'Added. Milestones with matching names were pointed at their activities; check them in the Milestones view.').then(ok => { if (ok) setAdd(a => ({ ...a, scheduleId: '', location: '' })) }) }} className="grid gap-3 md:grid-cols-5 items-end">
+        {view.available.length === 0 ? <p className="mt-3 text-body text-warm-600">{master.rows.length ? 'Every project you can see is in this master schedule.' : 'Upload a schedule first; each uploaded project can then be added here.'}</p> : (
+          <form onSubmit={e => { e.preventDefault(); run(() => send(`${base}/projects`, 'POST', add), 'Added. Milestones with matching names were pointed at their activities; check them in the Milestones view.').then(ok => { if (ok) setAdd(a => ({ ...a, scheduleId: '', location: '' })) }) }} className="mt-4 grid gap-3 md:grid-cols-5 items-end">
             <div className="md:col-span-2"><Field label="Add a project">{p => <select {...p} required value={add.scheduleId} onChange={e => setAdd({ ...add, scheduleId: e.target.value })} className={inputClass}><option value="">Choose a project</option>{view.available.map(a => <option key={a.key} value={a.scheduleId}>{a.name} ({a.version})</option>)}</select>}</Field></div>
             <Field label="Sector">{p => <input {...p} list={sectorList} value={add.sector} onChange={e => setAdd({ ...add, sector: e.target.value })} maxLength={60} placeholder="For example: Education" className={inputClass} />}</Field>
             <Field label="Contractor">{p => <input {...p} value={add.contractor} onChange={e => setAdd({ ...add, contractor: e.target.value })} maxLength={120} className={inputClass} />}</Field>
@@ -747,10 +747,10 @@ function Setup({ view, onChanged, onError, onDeleted }: { view: View; onChanged:
       </Section>
 
       <Section title="Standard milestones" description="The same short list for every project, so projects can be compared like for like. Each project points every milestone at one activity of its contractor's schedule.">
-        <ol className="space-y-2">
+        <ol className="space-y-2 max-sm:space-y-4">
           {dict.map((m, i) => (
-            <li key={m.key ?? `new-${i}`} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
-              <input aria-label={`Milestone ${i + 1} name`} value={m.name} onChange={e => setDict(l => l.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} maxLength={80} className={inputClass} />
+            <li key={m.key ?? `new-${i}`} className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
+              <input aria-label={`Milestone ${i + 1} name`} value={m.name} onChange={e => setDict(l => l.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} maxLength={80} className={`${inputClass} max-sm:col-span-2`} />
               <input aria-label={`Milestone ${i + 1} phase`} value={m.phase} onChange={e => setDict(l => l.map((x, j) => (j === i ? { ...x, phase: e.target.value } : x)))} maxLength={40} className={inputClass} />
               <span className="flex">
                 <button type="button" aria-label={`Move ${m.name || 'milestone'} up`} disabled={i === 0} onClick={() => move(i, -1)} className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-warm-600 hover:bg-warm-100 disabled:opacity-40"><ArrowUp size={15} aria-hidden="true" /></button>
@@ -760,7 +760,7 @@ function Setup({ view, onChanged, onError, onDeleted }: { view: View; onChanged:
             </li>
           ))}
         </ol>
-        <div className="flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => setDict(l => [...l, { name: '', phase: l[l.length - 1]?.phase ?? '' }])}><Plus size={15} aria-hidden="true" />Add a milestone</Button>
           <Button disabled={busy || !dirty} onClick={() => run(() => send(base, 'PATCH', { milestones: dict }), 'Milestones saved.')}>Save milestones</Button>
         </div>

@@ -234,25 +234,25 @@ function SCurve({ evm, points }: { evm: EvmAnalysis; points: EvmTrendPoint[] | n
           <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="block max-w-full" role="img" aria-labelledby={`${titleId} ${descId}`}>
             {ticksY.map((v, i) => (
               <g key={i}>
-                <line x1={L} x2={W - R} y1={sy(v)} y2={sy(v)} stroke="#D3D6D9" strokeWidth={1} />
-                <text x={L - 8} y={sy(v) + 4} textAnchor="end" fontSize={12} fill="#4B5056">{axis(v)}</text>
+                <line x1={L} x2={W - R} y1={sy(v)} y2={sy(v)} stroke="#D9D9D9" strokeWidth={1} />
+                <text x={L - 8} y={sy(v) + 4} textAnchor="end" fontSize={12} fill="#4D4D4D">{axis(v)}</text>
               </g>
             ))}
-            {ticksX.map((d, i) => <text key={i} x={sx(d)} y={H - B + 16} textAnchor={i === 0 ? 'start' : i === nx - 1 ? 'end' : 'middle'} fontSize={12} fill="#4B5056">{fmtDate(d)}</text>)}
+            {ticksX.map((d, i) => <text key={i} x={sx(d)} y={H - B + 16} textAnchor={i === 0 ? 'start' : i === nx - 1 ? 'end' : 'middle'} fontSize={12} fill="#4D4D4D">{fmtDate(d)}</text>)}
             {dd && t(dd) >= x0 && t(dd) <= x1 && (
-              <g><line x1={sx(dd)} x2={sx(dd)} y1={T} y2={H - B} stroke="#666C72" strokeWidth={1} strokeDasharray="2 3" /><text x={sx(dd) + 4} y={T + 10} fontSize={12} fill="#33383D">Data date</text></g>
+              <g><line x1={sx(dd)} x2={sx(dd)} y1={T} y2={H - B} stroke="#666666" strokeWidth={1} strokeDasharray="2 3" /><text x={sx(dd) + 4} y={T + 10} fontSize={12} fill="#363636">Data date</text></g>
             )}
-            <path d={path(pvPts)} fill="none" stroke="#1D2125" strokeWidth={2} />
+            <path d={path(pvPts)} fill="none" stroke="#262626" strokeWidth={2} />
             <path d={path(evPts)} fill="none" stroke="#2B63C1" strokeWidth={2} strokeDasharray="7 4" />
             {evPts.slice(1).map((p, i) => <circle key={i} cx={sx(p.date!)} cy={sy(p.v)} r={4} fill="#2B63C1" />)}
-            {acPts.length > 0 && <path d={path(acPts)} fill="none" stroke="#555B61" strokeWidth={2} strokeDasharray="2 3" />}
-            {acPts.slice(1).map((p, i) => <rect key={i} x={sx(p.date!) - 3.5} y={sy(p.v) - 3.5} width={7} height={7} fill="#555B61" />)}
+            {acPts.length > 0 && <path d={path(acPts)} fill="none" stroke="#595959" strokeWidth={2} strokeDasharray="2 3" />}
+            {acPts.slice(1).map((p, i) => <rect key={i} x={sx(p.date!) - 3.5} y={sy(p.v) - 3.5} width={7} height={7} fill="#595959" />)}
           </svg>
           {/* The key carries the figures at the data date, so they are said once. */}
           <ul className="flex flex-wrap gap-x-6 gap-y-1 mt-3 text-caption text-warm-700" aria-label={`Key, with the figures at the data date ${fmtDate(dd)}`}>
-            <li className="flex items-center gap-2"><svg width="28" height="10" aria-hidden><line x1="0" x2="28" y1="5" y2="5" stroke="#1D2125" strokeWidth="2" /></svg>Planned (PV) <span className="font-semibold text-ink tabular-nums">{$(m.pv)}</span></li>
+            <li className="flex items-center gap-2"><svg width="28" height="10" aria-hidden><line x1="0" x2="28" y1="5" y2="5" stroke="#262626" strokeWidth="2" /></svg>Planned (PV) <span className="font-semibold text-ink tabular-nums">{$(m.pv)}</span></li>
             <li className="flex items-center gap-2"><svg width="28" height="10" aria-hidden><line x1="0" x2="28" y1="5" y2="5" stroke="#2B63C1" strokeWidth="2" strokeDasharray="7 4" /><circle cx="14" cy="5" r="3.5" fill="#2B63C1" /></svg>Earned (EV) <span className="font-semibold text-ink tabular-nums">{$(m.ev)}</span></li>
-            {acPts.length > 0 && <li className="flex items-center gap-2"><svg width="28" height="10" aria-hidden><line x1="0" x2="28" y1="5" y2="5" stroke="#555B61" strokeWidth="2" strokeDasharray="2 3" /><rect x="10.5" y="1.5" width="7" height="7" fill="#555B61" /></svg>Actual cost (AC) <span className="font-semibold text-ink tabular-nums">{$(m.ac)}</span></li>}
+            {acPts.length > 0 && <li className="flex items-center gap-2"><svg width="28" height="10" aria-hidden><line x1="0" x2="28" y1="5" y2="5" stroke="#595959" strokeWidth="2" strokeDasharray="2 3" /><rect x="10.5" y="1.5" width="7" height="7" fill="#595959" /></svg>Actual cost (AC) <span className="font-semibold text-ink tabular-nums">{$(m.ac)}</span></li>}
             {obs.length > 1 && <li className="text-warm-600">{obs.length} updates; lines are straight between them</li>}
           </ul>
         </div>

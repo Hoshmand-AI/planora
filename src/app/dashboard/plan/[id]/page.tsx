@@ -551,7 +551,7 @@ function ScheduleTab({ plan, textEdit, onEdit, busy, recovery, onRecover, onInte
               return (
                 <Fragment key={ph}>
                   <tr onClick={narrowed ? undefined : () => togglePhase(ph)} className={`border-b border-warm-200 bg-warm-50 ${narrowed ? '' : 'cursor-pointer hover:bg-warm-100'}`}>
-                    <th scope="rowgroup" colSpan={4} className="px-3 py-2.5 text-left font-normal">
+                    <th scope="rowgroup" colSpan={4} className="px-3 py-2.5 text-left font-normal whitespace-nowrap">
                       {narrowed
                         ? <span className="font-semibold text-ink">{labels[ph] || ph}</span>
                         : <button type="button" aria-expanded={shown} onClick={e => { e.stopPropagation(); togglePhase(ph) }} className="inline-flex items-center gap-2 font-semibold text-ink">

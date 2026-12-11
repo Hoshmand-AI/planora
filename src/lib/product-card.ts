@@ -27,6 +27,7 @@ export interface ProductUpdate {
 
 /** Newest first. Shown on hoshmand.ai under "What's new"; the latest few are enough. */
 export const UPDATES: ProductUpdate[] = [
+  { date: '2026-12-11', title: 'A calmer look: a new typeface, larger text, a soft grey page with white cards, and smoother colour changes as you move around' },
   { date: '2026-11-20', title: 'Projects in one table: move the columns where you want them, see open items per project, and tick projects to build a master schedule from them' },
   { date: '2026-11-20', title: 'A new landing page: five moving windows show a schedule being built, analyzed, compared, maintained and explained' },
   { date: '2026-11-18', title: 'Master schedule: read several projects as one program, with every date taken from each contractor\'s own schedule, plus milestone, phase and sector printouts' },
