@@ -143,7 +143,7 @@ function AuthForm() {
     <div className="min-h-screen bg-warm-50 lg:grid lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       {/* On a wide screen the left half says what RunF9 is, so the page is not a bare form. */}
       <aside className="hidden lg:flex flex-col justify-between bg-navy-950 text-white p-12 xl:p-16">
-        <Link href="/" aria-label="RunF9 home"><Logo variant="light" size="h-[36px]" /></Link>
+        <Link href="/" aria-label="RunF9 home" className="self-start"><Logo variant="light" size="h-[36px]" /></Link>
         <div>
           <p className="text-h1 font-semibold tracking-[-0.03em] leading-[1.1]">Construction schedules, built, analyzed, compared, maintained and explained.</p>
           <span aria-hidden className="block h-[3px] w-24 rounded-full bg-accent-500 mt-8 mb-6" />
@@ -234,7 +234,7 @@ function AuthForm() {
                   <p className="bg-status-on-track-bg border-l-2 border-status-on-track text-warm-700 text-fine px-4 py-3 rounded-md">{resetNote}</p>
                 )}
               </div>
-              <button type="submit" disabled={loading} className="w-full bg-accent-600 text-white py-3 rounded-md text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
+              <button type="submit" disabled={loading} className="w-full bg-accent-600 text-white py-3 rounded-lg text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
                 {loading ? 'Sending…' : resetNote ? 'Send another link' : 'Send reset link'}
               </button>
               <button type="button" onClick={closeForgot} className="w-full text-fine text-warm-500 hover:text-warm-700">Back to sign in</button>
@@ -246,7 +246,7 @@ function AuthForm() {
                 <input id="sso-email" type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com"
                   className="w-full bg-white border border-warm-300 rounded-lg px-4 min-h-[44px] py-2.5 text-small text-warm-700 placeholder:text-warm-400" />
               </div>
-              <button type="submit" disabled={loading} className="w-full bg-accent-600 text-white py-3 rounded-md text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 pressable shadow-sm">
+              <button type="submit" disabled={loading} className="w-full bg-accent-600 text-white py-3 rounded-lg text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 pressable shadow-sm">
                 {loading ? 'Redirecting…' : 'Continue with single sign-on'}
               </button>
               <button type="button" onClick={() => { setSsoMode(false); setError('') }} className="w-full text-fine text-warm-500 hover:text-warm-700">Use email and password instead</button>
@@ -262,7 +262,7 @@ function AuthForm() {
                 />
               </div>
               <button type="submit" disabled={loading}
-                className="w-full flex items-center justify-center gap-2 bg-accent-600 text-white py-3 rounded-md text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
+                className="w-full flex items-center justify-center gap-2 bg-accent-600 text-white py-3 rounded-lg text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
                 <ShieldCheck size={16} aria-hidden="true" /> {loading ? 'Checking…' : 'Verify and sign in'}
               </button>
               <button type="button" onClick={() => { setChallenge(null); setError(''); setPassword('') }} className="w-full text-fine text-warm-500 hover:text-warm-700">
@@ -321,14 +321,14 @@ function AuthForm() {
               {mode === 'signup' && <p id="password-hint" className="text-caption text-warm-400 mt-1.5">At least 12 characters. A short phrase of a few unrelated words is strong and easy to remember.</p>}
             </div>
             <button type="submit" disabled={loading}
-              className="w-full bg-accent-600 text-white py-3 rounded-md text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
+              className="w-full bg-accent-600 text-white py-3 rounded-lg text-small font-semibold hover:bg-accent-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed pressable shadow-sm">
               {loading ? 'Please wait...' : mode === 'signin' ? 'Sign in' : invitation?.orgName ? 'Join organization' : betaInvited ? 'Create firm account' : 'Create account'}
             </button>
           </form>
           )}
 
           {!challenge && !ssoMode && !forgot && mode === 'signin' && (
-            <button type="button" onClick={() => { setSsoMode(true); setError('') }} className="w-full mt-3 border border-warm-300 text-ink py-2.5 rounded-md text-small font-medium hover:bg-warm-100 transition-colors">
+            <button type="button" onClick={() => { setSsoMode(true); setError('') }} className="w-full mt-3 bg-white border border-warm-300 text-ink py-2.5 rounded-lg text-small font-medium hover:bg-warm-100 transition-colors">
               Sign in with SSO
             </button>
           )}

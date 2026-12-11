@@ -8,8 +8,8 @@
 //   3. nothing inside a section, card, row or dialog is larger than that container's own heading.
 // It returns a list of problems (empty when the page is on the scale).
 
-export const APP_SIZES = [12, 14, 16, 18, 28]
-export const PUBLIC_SIZES = [12, 13, 14, 16, 18, 20, 28, 40, 64]
+export const APP_SIZES = [12, 14, 16, 18, 24]
+export const PUBLIC_SIZES = [12, 13, 14, 16, 18, 20, 24, 28, 40, 64]
 
 /** @param {import('playwright').Page} page */
 export async function typeProblems(page) {

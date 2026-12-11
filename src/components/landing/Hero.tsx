@@ -104,7 +104,7 @@ export default function Hero() {
       <div className="relative max-w-[1240px] mx-auto px-6">
         <h1 aria-label={SENTENCE} className="hero-rise font-bold text-ink">
           <span className="block text-h1 leading-[1.05] tracking-[-0.03em] md:text-display md:leading-[1.02] md:tracking-[-0.04em]">Construction schedules,{' '}</span>
-          <span className="block mt-3 md:mt-5 text-h2 leading-[1.35] tracking-[-0.02em] xl:text-h1 xl:leading-[1.3] xl:tracking-[-0.03em]">
+          <span className="block mt-3 md:mt-5 text-balance text-h2 leading-[1.35] tracking-[-0.02em] xl:text-h1 xl:leading-[1.3] xl:tracking-[-0.03em]">
             {WINDOWS.map((w, i) => (
               <Fragment key={w.id}>
                 {/* The verb keeps its comma or full stop on its own line */}

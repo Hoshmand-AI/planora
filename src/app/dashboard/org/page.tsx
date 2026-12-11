@@ -5,7 +5,7 @@ import type { DataLocation } from '@/lib/server/data-location'
 import { CloudStorage } from '@/components/CloudStorage'
 import { useRouter } from 'next/navigation'
 import { Loader2, ShieldCheck, ShieldAlert, Copy, Download, Lock, CheckCircle2, XCircle } from 'lucide-react'
-import { Section, Field, Button, Alert, PageHeader, inputClass, postJson } from '@/components/ui'
+import { Section, Field, Button, Alert, PageHeader, inputClass, buttonClass, postJson } from '@/components/ui'
 import { Integrations } from '@/components/Integrations'
 import { EnterpriseIdentity } from '@/components/EnterpriseIdentity'
 import { Workspaces } from '@/components/Workspaces'
@@ -436,7 +436,7 @@ export default function OrgPage() {
           {note('audit')}
           <div className="flex flex-wrap gap-2 items-end mb-3">
             <Field label="Filter">{p => (
-              <select {...p} className="bg-warm-100 border border-warm-300 rounded-lg px-2 py-2 text-body" value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
+              <select {...p} className="bg-white border border-warm-300 rounded-lg px-3 py-1.5 min-h-[36px] text-body text-warm-700" value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
                 <option value="">All activity</option><option value="auth.">Sign-ins</option><option value="plan.">Plans</option><option value="schedule.">Schedules</option>
                 <option value="member.">Members</option><option value="org.">Organization</option><option value="scim.">Provisioning (SCIM)</option><option value="workspace.">Workspaces</option><option value="ai.">AI requests</option><option value="privacy.">Privacy</option>
               </select>
@@ -449,7 +449,7 @@ export default function OrgPage() {
                 else setVerify(d)
               } catch { setVerifyErr('The check could not run (network error). This says nothing about the records.') } finally { setBusy(null) }
             }}>{busy === 'verify' ? 'Verifying…' : 'Verify integrity'}</Button>
-            <a href={AUDIT_CSV[actionFilter] ?? AUDIT_CSV['']} className="px-3.5 py-2 rounded-lg text-body border border-warm-300 bg-white text-ink hover:bg-warm-100 font-medium"><Download size={13} className="inline mr-1" aria-hidden="true" />Download CSV</a>
+            <a href={AUDIT_CSV[actionFilter] ?? AUDIT_CSV['']} className={buttonClass.secondary}><Download size={13} aria-hidden="true" />Download CSV</a>
           </div>
           {verifyErr && <div className="mb-3"><Alert tone="warning">{verifyErr}</Alert></div>}
           {verify && (
@@ -458,12 +458,12 @@ export default function OrgPage() {
               : <Alert tone="error"><XCircle size={14} className="inline mr-1" aria-hidden="true" />Integrity check failed at record #{verify.brokenAt?.seq}: {verify.brokenAt?.reason}</Alert>}
             </div>
           )}
-          <p className="sm:hidden text-caption text-warm-600 mb-1">Swipe sideways to see every column.</p>
+          <p className="xl:hidden text-caption text-warm-600 mb-1">Swipe sideways to see every column.</p>
           <div tabIndex={0} role="region" aria-label="Audit log, newest first" className="relative overflow-x-auto">
             <table className="w-full text-body [&_th]:text-caption">
               <caption className="sr-only">Audit log, newest first</caption>
               <thead><tr className="text-left text-caption text-warm-500 border-b border-warm-200">
-                <th scope="col" className="py-2 pr-3 font-semibold">When</th><th scope="col" className="py-2 pr-3 font-semibold">Who</th><th scope="col" className="py-2 pr-3 font-semibold">What</th><th scope="col" className="py-2 font-semibold">Details</th>
+                <th scope="col" className="py-2 pr-3 font-semibold">When</th><th scope="col" className="py-2 pr-3 font-semibold">Who</th><th scope="col" className="py-2 pr-3 font-semibold">What</th><th scope="col" className="py-2 font-semibold min-w-[16rem]">Details</th>
               </tr></thead>
               <tbody>
                 {(events || []).map(e => (

@@ -222,7 +222,7 @@ export default function QualityPage() {
                 {data.dcma.checks.map((c, i) => (
               <button key={c.id} type="button" onClick={() => openCheck(c.id)} aria-pressed={selected === c.id} aria-controls={selectedCheck ? 'dcma-detail' : undefined}
                 style={{ animationDelay: `${i * 25}ms` }}
-                className={`rise-in card-lift text-left flex flex-col gap-1 rounded-2xl bg-white p-3.5 border ${selected === c.id ? 'border-accent-600 shadow-[inset_0_0_0_1px_#2B63C1]' : 'border-warm-200'}`}>
+                className={`rise-in card-lift text-left flex flex-col gap-1 rounded-2xl focus-visible:rounded-2xl bg-white p-3.5 border ${selected === c.id ? 'border-accent-600 shadow-[inset_0_0_0_1px_#2B63C1]' : 'border-warm-200'}`}>
                 <span className="flex items-baseline gap-1.5 text-caption font-semibold leading-tight">
                   {c.result !== 'n/a' && <span aria-hidden="true" className={`h-2 w-2 flex-shrink-0 rounded-full ${c.result === 'pass' ? 'bg-status-on-track' : c.result === 'fail' ? 'bg-status-at-risk' : 'bg-status-attention'}`} />}
                   <span className="text-warm-500 tabular-nums">{c.id}</span>

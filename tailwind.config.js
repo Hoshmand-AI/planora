@@ -7,7 +7,7 @@ module.exports = {
     // fails the build if a size is written any other way (`text-[17px]`, an inline font-size off the scale).
     fontSize: {
       // The app: five sizes, one per level of a page. A level down the page, or into a card, is one step smaller.
-      title: '28px',   // the page title: once, top-left; nothing on the page is larger
+      title: '24px',   // the page title: once, top-left; nothing on the page is larger
       heading: '18px', // a section's heading, a dialog's title, the figure that answers the page
       subhead: '16px', // the title of an item inside a section: a card, a row, a folded row, a navigation item
       body: '14px',    // everything you read or operate: text, buttons, fields, table cells

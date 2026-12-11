@@ -33,7 +33,7 @@ describe('type scale', () => {
     expect(Object.keys(scale).sort()).toEqual([...APP, ...PUBLIC].sort())
     // Nothing is added beside it: an `extend` would bring a size the rest of this test does not know.
     expect((config.theme as { extend?: { fontSize?: unknown } }).extend?.fontSize).toBeUndefined()
-    expect(APP.map(px)).toEqual([28, 18, 16, 14, 12])
+    expect(APP.map(px)).toEqual([24, 18, 16, 14, 12])
     expect(PUBLIC.map(px)).toEqual([64, 40, 28, 20, 18, 16, 14, 13])
     // Each step down is smaller than the one above it.
     for (const names of [APP, PUBLIC]) for (let i = 1; i < names.length; i++) expect(px(names[i])).toBeLessThan(px(names[i - 1]))

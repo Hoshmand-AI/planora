@@ -72,7 +72,7 @@ export function Markdown({ text, className = '' }: { text: string; className?: s
           <p className="sm:hidden text-caption text-warm-600 mb-1">Swipe sideways to see every column.</p>
           <table className="min-w-full text-body [&_th]:text-caption border-collapse">
             <thead><tr>{head.map((c, j) => <th key={j} scope="col" className="text-left font-semibold text-ink border-b border-warm-300 px-2 py-1.5 align-bottom">{inline(c, `${k}-h${j}`)}</th>)}</tr></thead>
-            <tbody>{rows.map((r, ri) => <tr key={ri} className="border-b border-warm-200">{r.map((c, j) => <td key={j} className="px-2 py-1.5 align-top">{inline(c, `${k}-${ri}-${j}`)}</td>)}</tr>)}</tbody>
+            <tbody>{rows.map((r, ri) => <tr key={ri} className="border-b border-warm-200">{r.map((c, j) => <td key={j} className="px-2 py-1.5 align-top first:min-w-[10rem]">{inline(c, `${k}-${ri}-${j}`)}</td>)}</tr>)}</tbody>
           </table>
         </div>,
       )
