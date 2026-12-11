@@ -27,6 +27,7 @@ export interface ProductUpdate {
 
 /** Newest first. Shown on hoshmand.ai under "What's new"; the latest few are enough. */
 export const UPDATES: ProductUpdate[] = [
+  { date: '2026-12-11', title: 'The Projects table scrolls sideways from a bar above the headings, project names stay on one line, and the letters of the RunF9 logo stand on one line' },
   { date: '2026-12-11', title: 'A calmer look: a new typeface, larger text, a soft grey page with white cards, and smoother colour changes as you move around' },
   { date: '2026-11-20', title: 'Projects in one table: move the columns where you want them, see open items per project, and tick projects to build a master schedule from them' },
   { date: '2026-11-20', title: 'A new landing page: five moving windows show a schedule being built, analyzed, compared, maintained and explained' },

@@ -301,7 +301,7 @@ export default function PlanPage() {
       <div ref={stickyRef} style={{ ["--sticky-top" as string]: `${stickyTop}px` }} className="relative md:sticky md:top-[var(--sticky-top)] z-30 -mx-4 md:-mx-6 px-4 md:px-6 pt-4 pb-3 bg-white/95 backdrop-blur border-b border-warm-200 mb-5">
         <Link href="/dashboard" className="md:hidden inline-flex items-center gap-1 text-body text-warm-500 hover:text-ink"><ArrowLeft size={12} aria-hidden /> Projects</Link>
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-x-4 gap-y-2 mt-0.5">
-          <h1 className="page-title min-w-0 md:truncate">{plan.name}</h1>
+          <h1 className="page-title min-w-0 truncate" title={plan.name}>{plan.name}</h1>
           <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
             {g && <ExportMenu id={plan.id} primary={primary === 'export' && headerLoud} />}
             {canPublish && <button onClick={publish} disabled={!!busy} className={primary === 'publish' && headerLoud ? loud : quiet}>

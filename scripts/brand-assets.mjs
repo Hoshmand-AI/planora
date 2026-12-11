@@ -17,6 +17,10 @@ const font = fs.readFileSync(fontFile).toString('base64')
 // The logo geometry, read from the component so there is one source of truth.
 const logo = fs.readFileSync(path.join(ROOT, 'src/components/Logo.tsx'), 'utf8')
 const WORD = /const WORD = '([^']+)'/.exec(logo)[1]
+// As in the component: "un" and "F9" are moved down onto the R's baseline.
+const PARTS = WORD.split(/(?=M)/)
+const UN = PARTS.slice(0, 2).join(' '), F9 = PARTS.slice(2).join(' ')
+const UN_SHIFT = /const UN_SHIFT = '([^']+)'/.exec(logo)[1], F9_SHIFT = /const F9_SHIFT = '([^']+)'/.exec(logo)[1]
 const R_PATHS = `<path d="M18 88 L43 17 H91 C116 17 128 34 125 52 C123 68 111 77 91 77 H73 L103 104 H73 L52 80 L43 104 H16 L35 43" fill="url(#rf9r)"/>
 <path d="M43 17 H91 C114 17 127 31 125 50" fill="none" stroke="#7D65F8" stroke-width="3" opacity=".55"/>
 <rect x="41" y="36" width="55" height="8" rx="4" fill="url(#rf9b1)"/>
@@ -27,7 +31,7 @@ const defs = onDark => `<defs><linearGradient id="rf9r" x1="10" y1="85" x2="125"
 <linearGradient id="rf9b2" x1="48" y1="56" x2="89" y2="56" gradientUnits="userSpaceOnUse"><stop stop-color="#AFD6FF"/><stop offset="1" stop-color="#7D65F8"/></linearGradient></defs>`
 
 /** Full lockup; onDark = white letters for dark backgrounds. */
-const lockup = (onDark, attrs = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 24 392 110" ${attrs} role="img" aria-label="RunF9"><title>RunF9</title>${defs(onDark)}<g transform="translate(10 18) scale(1.12)">${R_PATHS}</g><path d="${WORD}" fill="${onDark ? '#FFFFFF' : '#07172D'}"/></svg>`
+const lockup = (onDark, attrs = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 24 392 110" ${attrs} role="img" aria-label="RunF9"><title>RunF9</title>${defs(onDark)}<g transform="translate(10 18) scale(1.12)">${R_PATHS}</g><path d="${UN}" transform="${UN_SHIFT}" fill="${onDark ? '#FFFFFF' : '#07172D'}"/><path d="${F9}" transform="${F9_SHIFT}" fill="${onDark ? '#FFFFFF' : '#07172D'}"/></svg>`
 const mark = (attrs = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 114 92" ${attrs} role="img" aria-label="RunF9"><title>RunF9</title>${defs(false)}${R_PATHS}</svg>`
 const appIcon = (attrs = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" ${attrs} role="img" aria-label="RunF9"><title>RunF9</title>${defs(true)}<rect width="512" height="512" rx="120" fill="#0B1226"/><rect x="7" y="7" width="498" height="498" rx="113" fill="none" stroke="#273A65" stroke-width="12"/><g transform="translate(46 70) scale(3.05)">${R_PATHS}</g></svg>`
 
