@@ -70,9 +70,11 @@ const og = page(1200, 630, `${network(ogNodes, [[0, 1], [1, 2], [0, 5, 1], [5, 4
 <div style="position:absolute;left:80px;top:150px">${lockup(true, 'height="168"')}</div>${tagline(84, 372, 46, 'Build, check and forecast P6 &amp; MS Project schedules.')}`)
 await render(path.join(ROOT, 'src/app/opengraph-image.png'), 1200, 630, og)
 await render(path.join(ROOT, 'src/app/twitter-image.png'), 1200, 630, og)
+// LinkedIn lays the profile photo over the banner's lower left (wider on phones), so the logo and
+// tagline sit above and to the right of it.
 const liNodes = [[918, 118], [1172, 95, 'dim'], [1393, 118], [1551, 178, 'end'], [1266, 205], [1045, 245], [1488, 276, 'dim'], [1108, 336, 'dim']]
 await render(B('linkedin-banner-1584x396.png'), 1584, 396, page(1584, 396, `${network(liNodes, [[0, 1], [1, 2], [0, 5, 1], [5, 4, 1], [4, 2, 1], [2, 3, 1], [4, 6], [5, 7], [7, 6]], 1584, 396)}
-<div style="position:absolute;left:92px;top:92px">${lockup(true, 'height="150"')}</div>${tagline(96, 268, 30)}`))
+<div style="position:absolute;left:400px;top:36px">${lockup(true, 'height="112"')}</div>${tagline(403, 160, 26)}`))
 const xNodes = [[900, 140], [1130, 110, 'dim'], [1330, 150], [1440, 240, 'end'], [1180, 260], [990, 300], [1380, 360, 'dim'], [1060, 410, 'dim']]
 await render(B('x-header-1500x500.png'), 1500, 500, page(1500, 500, `${network(xNodes, [[0, 1], [1, 2], [0, 5, 1], [5, 4, 1], [4, 2, 1], [2, 3, 1], [4, 6], [5, 7], [7, 6]], 1500, 500)}
 <div style="position:absolute;left:92px;top:130px">${lockup(true, 'height="160"')}</div>${tagline(96, 318, 34)}`))
