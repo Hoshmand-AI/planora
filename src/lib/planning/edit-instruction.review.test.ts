@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readClause, readInstruction, type RefActivity } from './edit-instruction'
+import { interpretInstruction } from '@/lib/server/edit-interpret'
 
 // Misreads found by a line-by-line review: each showed the wrong activity or constraint in the preview.
 const acts: RefActivity[] = [
@@ -46,5 +47,43 @@ describe('plain-English edits: names, numbers and negation', () => {
     const r = readInstruction('extend A1010 by 5 days and shorten Slab by 3 days', acts)
     const steps = r.filter(x => x.step)
     expect(steps.length === 2 || steps.length === 0).toBe(true)
+  })
+})
+
+describe('plain-English edits: no amount is lost or turned around', () => {
+  const two: RefActivity[] = [
+    { id: 'x', code: 'A1030', name: 'Footings' }, { id: 'y', code: 'A1040', name: 'Walls' }, { id: 'c', code: 'A1050', name: 'Cure 7 days' },
+    { id: 'l', code: 'A1060', name: 'Lead abatement' }, { id: 'f', code: 'A1070', name: 'Interior Finishes' },
+  ]
+  const read = (t: string) => { const r = readClause(t, two); return r && 'step' in r ? r.step : r }
+  const link = (from: string, to: string, lag: number, type = 'FS') => ({ op: 'link', from, to, type, lag })
+
+  it('a lead or a minus sign makes the lag negative', () => {
+    for (const t of ['with 2 days lead', 'with a lead of 2 days', 'with lead 2 days', 'with -2 days lag', 'with \u22122 days lag', 'FS -2 days', 'lag -2 days', 'FS-2d', 'with minus two days lag']) expect([t, read(`link A1030 to A1040 ${t}`)]).toEqual([t, link('x', 'y', -2)])
+    expect(read('link A1030 to A1040 SS-2d')).toEqual(link('x', 'y', -2, 'SS'))
+    expect(read('link A1030 to A1040 with 2 days lag')).toEqual(link('x', 'y', 2))
+    expect(read('link A1030 to A1040 FS +2 days')).toEqual(link('x', 'y', 2))
+    // The word in an activity's name says nothing about the lag.
+    expect(read('link Lead abatement to A1040 with 2 days lag')).toEqual(link('l', 'y', 2))
+    expect(read('A1040 -2 days after A1030')).toBeNull()
+    expect(read('A1040 2 days after A1030')).toEqual(link('x', 'y', 2))
+  })
+  it('days before "before", and an overlap, are refused and not read as a plain link', () => {
+    for (const t of ['start A1030 3 days before A1040', 'A1030 must start 2 weeks before A1040', 'A1040 starts 3 days before A1030 finishes', 'finish A1030 5 days before A1040', 'A1030 must finish 3 days before A1040 starts', 'A1040 starts before A1030 finishes']) expect([t, read(t)]).toEqual([t, null])
+    expect(read('Cure 7 days before A1040')).toEqual(link('c', 'y', 0))
+    expect(read('A1030 starts before A1040')).toEqual(link('x', 'y', 0))
+    expect(read('A1030 before A1040 starts')).toEqual(link('x', 'y', 0))
+    expect(read('start A1030 before Interior Finishes')).toEqual(link('x', 'f', 0))
+  })
+  it('a clause with two amounts is refused; one amount with words after it is read', () => {
+    for (const t of ['extend A1030 by 5 days and A1040 by 3 days', 'shorten A1030 by 3 days, A1040 by 2 days', 'extend A1030 by 5 days and 3 hours', 'set A1030 to 12 days and A1040 to 5 days', 'A1030 takes 10 days and A1040 takes 5 days', 'extend A1030 by 1 week and 2 days']) expect([t, read(t)]).toEqual([t, null])
+    expect(read('extend A1030 by 5 days due to rain')).toEqual({ op: 'duration', activityId: 'x', delta: 5 })
+    expect(read('extend A1030 by about 5 work days')).toEqual({ op: 'duration', activityId: 'x', delta: 5 })
+  })
+  it('says how many changes past the limit were not read', async () => {
+    const o = { role: 'admin', classification: null, structural: false, purpose: 'test' }
+    const many = (n: number) => interpretInstruction(Array(n).fill('extend A1030 by 1 day').join('; '), two, o)
+    expect(await many(25)).toMatchObject({ clauses: { length: 20 }, note: expect.stringMatching(/up to 20 changes at a time; the last 5 were left out/) })
+    expect((await many(20)).note).toBeNull()
   })
 })

@@ -205,6 +205,8 @@ describe('B. Monte Carlo reports P50 / P80 and probability for the contract mile
   it('C. risk inputs accept committed dates and refuse bad ones', () => {
     expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: '2026-04-20', note: 'Supplier letter 09/12' }] }, p.activities)).toMatchObject({ commitments: [{ activityId: code(p.activities, 'A1050').id, date: '2026-04-20' }] })
     expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: '04/20/2026' }] }, p.activities)).toHaveProperty('error')
+    expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: '2027-02-30' }] }, p.activities)).toHaveProperty('error')
+    expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: ' 2026-04-20 ' }] }, p.activities)).toMatchObject({ commitments: [{ date: '2026-04-20' }] })
     expect(parseRiskInputs({ commitments: [{ activityId: 'A1070', date: '2026-04-20' }] }, p.activities)).toMatchObject({ error: expect.stringMatching(/not a task/) })
   })
 })

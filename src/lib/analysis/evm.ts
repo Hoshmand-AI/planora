@@ -383,7 +383,8 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
     }
     const pd = tp.f0 + 1 - tp.s0
     const spiT = ratio(es, at)
-    const ieacT = spiT ? round(pd / spiT, 1) : null
+    // The unrounded index, as for the cost forecasts; one that rounds to 0 gives no forecast.
+    const ieacT = spiT ? round((pd * at) / es, 1) : null
     earnedSchedule = {
       baselineStart: fromDayNumber(tp.s0), baselineFinish: fromDayNumber(tp.f0), pd, es: round(es, 2), at, esDate: fromDayNumber(tp.s0 + Math.max(0, Math.ceil(es) - 1)),
       spiT, svT: round(es - at, 1), ieacT, forecastFinish: ieacT != null ? fromDayNumber(tp.s0 + Math.ceil(ieacT) - 1) : null,
@@ -578,7 +579,7 @@ export function evmMarkdown(e: EvmAnalysis | null | undefined, trend?: EvmTrendP
         ['Earned schedule ES / actual time AT', `${es.es} / ${es.at} cd`, `Work done was planned by ${fmtDate(es.esDate)}`],
         ['SPI(t) = ES ÷ AT', fmtIdx(es.spiT), 'Time-based schedule efficiency'],
         ['SV(t) = ES − AT', `${es.svT > 0 ? '+' : ''}${es.svT} cd`, es.svT < 0 ? 'Calendar days behind the baseline plan' : 'At or ahead of the baseline plan'],
-        ['IEAC(t) (planned duration ÷ SPI(t))', es.forecastFinish ? `${fmtDate(es.forecastFinish)} (${es.ieacT} cd)` : '—', `Baseline finish ${fmtDate(es.baselineFinish)}`],
+        ['IEAC(t) (planned duration ÷ unrounded SPI(t))', es.forecastFinish ? `${fmtDate(es.forecastFinish)} (${es.ieacT} cd)` : '—', `Baseline finish ${fmtDate(es.baselineFinish)}`],
       ] : []),
     ]), '',
     `Methods. BAC: ${e.methods.bac} PV: ${e.methods.pv} EV: ${e.methods.ev} AC: ${e.methods.ac}`, '',

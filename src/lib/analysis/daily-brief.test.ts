@@ -121,6 +121,13 @@ describe('daily brief', () => {
     expect(buildDailyBrief(input({ activities: [], drivingPathIds: [] })).progress).toEqual({ percentComplete: null, finished: 0, total: 0 })
   })
 
+  it('work with a few days of float can reach the finish; it is not said to', () => {
+    const base = acts.find(a => a.activityType === 'task' && a.status !== 'complete' && !a.actualStart)!
+    const near = (id: string, totalFloat: number) => ({ ...base, id, activityId: id, isCritical: false, totalFloat, earlyStart: '2027-01-06', earlyFinish: '2027-01-20' })
+    const said = (activities: typeof acts) => buildDailyBrief(input({ today: '2027-01-04', dataDate: '2027-01-04', activities, drivingPathIds: activities.map(a => a.id) })).risks.map(r => r.text).find(t => /in the next 7 days/.test(t))
+    expect(said([near('N1', 8)])).toBe('1 critical or near-critical activity starts or finishes in the next 7 days; it has little or no float (10 work days or less), so a miss can reach the finish.')
+    expect(said([near('N1', 8), near('N2', 3)])).toMatch(/they have little or no float/)
+  })
   it('missing scope: flags data-center systems that no activity names, and stays quiet on small schedules', () => {
     expect(missingScope(acts, 'data_center')).toEqual([]) // under 25 activities: not enough to judge
     const many = Array.from({ length: 40 }, (_, i) => ({ ...acts[0], id: `x${i}`, activityId: `X${i}`, name: i % 2 ? 'Install generators and UPS' : 'Pour slab on grade', wbsName: 'Building' }))
@@ -173,6 +180,7 @@ describe('register fields', () => {
     expect(parseRegisterFields({ kind: 'nope', title: 'abc' }, true)).toHaveProperty('error')
     expect(parseRegisterFields({ kind: 'risk', title: 'a' }, true)).toHaveProperty('error')
     expect(parseRegisterFields({ kind: 'pco', title: 'PCO 14', dueDate: '11/10/2026' }, true)).toHaveProperty('error')
+    expect(parseRegisterFields({ kind: 'pco', title: 'PCO 14', dueDate: '2027-02-30' }, true)).toHaveProperty('error')
     expect(parseRegisterFields({ kind: 'pco', title: 'PCO 14', impactDays: 99999 }, true)).toHaveProperty('error')
     const ok = parseRegisterFields({ kind: 'pco', title: ' PCO 14 ', impactDays: '6', activityCodes: ['A1050', 'A1050', ''] }, true)
     expect(ok).toMatchObject({ fields: { kind: 'pco', title: 'PCO 14', impactDays: 6, activityCodes: ['A1050'] } })

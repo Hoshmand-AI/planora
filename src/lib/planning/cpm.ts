@@ -319,7 +319,7 @@ export function runCpm(input: CpmInput): CpmResult {
     const c = lagCalendarOf(l, f, t)
     const days = Number(l.lag) || 0
     const lag = Math.round(minute ? l.lagMinutes ?? days * perDay(c) : days)
-    edges.push({ from: f, to: t, type, lag, days: minute ? days : lag, c })
+    edges.push({ from: f, to: t, type, lag, days, c })
   }
   if (unknown) warnings.push(`${unknown} link(s) reference unknown activities and were ignored (e.g. ${unknownSamples.join(', ')}).`)
 

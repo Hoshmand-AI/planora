@@ -511,8 +511,3 @@ export function validateTemplates(extraProfiles: ProjectProfile[] = []): Templat
 export function genericVariant(category: CanonicalCategory): TemplateActivity | undefined {
   return DEFINITION.get(category)
 }
-
-/** Raw catalog (all variants), for inspection/UI. */
-export function allTemplateVariants(): TemplateActivity[] {
-  return [...CATALOG]
-}

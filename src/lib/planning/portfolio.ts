@@ -188,7 +188,9 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
 function reasonAlert(reason: string, varianceDays: number | null): PortfolioAlert {
   const text = fmtDates(reason)
   if (/negative float/i.test(reason)) return { code: 'negative_float', severity: 'error', text }
-  if (/constraint/i.test(reason)) return { code: 'constraint_overrules_logic', severity: 'error', text }
+  if (/overrules? logic|held by the Mandatory/i.test(reason)) return { code: 'constraint_overrules_logic', severity: 'error', text }
+  // A typed date on the driving path is something to look at; nothing is overruled.
+  if (/^The driving path .*constraint/i.test(reason)) return { code: 'analysis', severity: 'warning', text }
   if (/behind baseline/i.test(reason)) return { code: 'behind', severity: varianceDays != null && varianceDays > 14 ? 'error' : 'warning', text }
   if (/required finish/i.test(reason)) return { code: 'late', severity: 'error', text }
   if (/already passed/i.test(reason)) return { code: 'finish_passed', severity: 'error', text }
@@ -200,7 +202,7 @@ const newer = (a: Schedule, b: Schedule) =>
   (b.dataDate || '').localeCompare(a.dataDate || '') || (Date.parse(b.uploadedAt) || 0) - (Date.parse(a.uploadedAt) || 0)
 
 /**
- * Uploads of one project (same project_key) form an update series; the portfolio shows only the
+ * Uploads of one project (same project_key in the same workspace) form an update series; the portfolio shows only the
  * latest update of each, with the count. Uploads without a project key stay separate.
  */
 export function latestUpdates(schedules: Schedule[]): { schedule: Schedule; updates: number; first: Schedule }[] {
@@ -210,9 +212,10 @@ export function latestUpdates(schedules: Schedule[]): { schedule: Schedule; upda
   for (const s of schedules) {
     if (s.sourceType === 'generated') continue
     if (!s.projectKey) { out.push({ schedule: s, updates: 1, first: s }); continue }
-    const list = series.get(s.projectKey) ?? []
+    const key = `${s.workspaceId ?? ''}|${s.projectKey}`
+    const list = series.get(key) ?? []
     list.push(s)
-    series.set(s.projectKey, list)
+    series.set(key, list)
   }
   for (const list of series.values()) out.push({ schedule: [...list].sort(newer)[0], updates: list.length, first: [...list].sort((x, y) => added(x) - added(y))[0] })
   return out

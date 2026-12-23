@@ -18,7 +18,7 @@ export async function loadFirmHistory(orgId: string, projectType?: ProjectType):
   return Object.keys(h.byCategory).length ? h : { ...h, byCategory: {} }
 }
 
-export { contractTarget, FINISH_DATE_CONSTRAINTS, trackedMilestones, type ContractTarget } from './contract-target'
+export { contractTarget, trackedMilestones } from './contract-target'
 import { contractTarget } from './contract-target'
 import { publishedAnswer } from './published'
 

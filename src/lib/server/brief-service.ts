@@ -9,6 +9,7 @@ import { extractSignals, SIGNAL_DOC_TYPES } from '@/lib/analysis/correspondence'
 import { finishMove, finishPosition, finishWho, missedBy } from '@/lib/analysis/finish-position'
 import { projectWatch, type BriefAlert, type ProjectWatch, type WatchChunk } from '@/lib/analysis/project-watch'
 import { compareSide } from '@/lib/planning/compare-service'
+import { isDay } from '@/lib/planning/calendar'
 import { loadScheduleData, networkOf } from '@/lib/planning/service'
 import { evaluateNetwork, uploadedRecoveryOptions } from '@/lib/planning/uploaded-recovery'
 import { remainingOf } from '@/lib/planning/uploaded-edits'
@@ -29,7 +30,6 @@ export const toObservation = (c: SiteCapture): SiteObservation => ({
 
 const us = (d: string | null | undefined) => (d ? `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : '—')
 const diff = (a: string, b: string) => Math.round((Date.parse(b.slice(0, 10) + 'T00:00:00Z') - Date.parse(a.slice(0, 10) + 'T00:00:00Z')) / 86_400_000)
-const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z'))
 /** Edits made in the last this-many days are "recent changes". */
 export const RECENT_CHANGE_DAYS = 7
 
@@ -222,7 +222,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const contractShort = (c: (typeof watch.contract)[number]): string | undefined =>
     c.kind === 'damages' && c.rate && c.appliesTo ? 'Damages of ' + c.rate + ' if ' + c.appliesTo + ' is late.'
       : c.kind === 'damages' && c.rate ? 'Damages of ' + c.rate + (c.exposure ? ': about ' + usd(c.exposure) + ' if they run from the required finish' + (c.exposureBasis && !/^\d+ days?$/.test(c.exposureBasis) ? ' (' + c.exposureBasis + ')' : '') : '') + '.'
-      : c.kind === 'notice' && c.days ? 'Written notice is due within ' + c.days + ' days of a delay or change.'
+      : c.kind === 'notice' && c.days ? 'Written notice is due within ' + c.days + (c.dayKind ? ` ${c.dayKind}` : '') + ' days of a delay or change.'
         : undefined
   for (const c of watch.contract.filter(x => x.active)) alerts.push({ level: 'act', section: 'contract', text: c.text, short: contractShort(c) })
   for (const f of watch.field) alerts.push({ level: 'act', section: 'field', text: f.text, short: f.activity.code + ' ' + f.activity.name + ': reported ' + f.reported + ' on site, ' + f.schedule + ' in the schedule.' })

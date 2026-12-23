@@ -12,12 +12,14 @@ import type { Activity } from '@/lib/db'
 import type { FileValues } from '@/lib/planning/complete-schedule'
 import type { CpmResult, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { defaultCalendar } from '@/lib/planning/calendar'
+import { CONSTRAINT_NAMES } from '@/lib/planning/cpm-input'
 import { compileMinuteCalendar, timedInstant } from '@/lib/planning/minute-calendar'
 import { finishLimitOf } from '@/lib/planning/contract-target'
 import { fmtDate } from '@/lib/format'
 import { pickFinishCandidate, type FinishLink } from '@/lib/analysis/finish-milestone'
 import { baselineExecution, DEFAULT_DCMA_RULES, fmtIndex, roundIndex } from '@/lib/analysis/dcma'
 import { applyBaseline, summarizeBaseline, type BaselineSummary, type ResolvedBaseline } from '@/lib/analysis/baseline'
+import { pushTo } from '@/lib/push-to'
 
 /**
  * 'no_baseline': nothing is wrong with the network, but there is no baseline and no required finish
@@ -529,10 +531,6 @@ export function analyzeSchedule(input: {
   }
 }
 
-const CONSTRAINT_NAMES: Record<string, string> = {
-  SNET: 'Start On or After', SNLT: 'Start On or Before', FNET: 'Finish On or After', FNLT: 'Finish On or Before',
-  SO: 'Start On', FO: 'Finish On', MSO: 'Mandatory Start', MFO: 'Mandatory Finish',
-}
 const START_TYPES = new Set(['SNET', 'SNLT', 'SO', 'MSO'])
 const normType = (t: string) => {
   const u = t.toUpperCase().replace(/^CS_/, '')
@@ -550,7 +548,7 @@ function heldByOf(id: string, links: { from: string; to: string }[], violations:
   let v = own
   if (!v) {
     const preds = new Map<string, string[]>()
-    for (const l of links) preds.set(l.to, [...(preds.get(l.to) ?? []), l.from])
+    for (const l of links) pushTo(preds, l.to, l.from)
     const seen = new Set<string>()
     const stack = [...(preds.get(id) ?? [])]
     const found: CpmResult['violations'] = []

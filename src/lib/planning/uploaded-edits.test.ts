@@ -96,6 +96,7 @@ describe('edits on uploaded schedules (override layer)', () => {
     expect(validateEditChange({ kind: 'link_set', predecessorId: 'A1070', successorId: 'A1030', type: 'FS', lag: 0 }, p.activities, p.relationships)).toMatchObject({ error: expect.stringMatching(/logic loop/) })
     expect(validateEditChange({ kind: 'duration', activityId: 'A1010', remaining: 2 }, p.activities, p.relationships)).toMatchObject({ error: expect.stringMatching(/complete/) })
     expect(validateEditChange({ kind: 'constraint', activityId: 'A1050', constraint: { type: 'XX', date: '2026-05-01' } }, p.activities, p.relationships)).toHaveProperty('error')
+    expect(validateEditChange({ kind: 'constraint', activityId: 'A1050', constraint: { type: 'SNET', date: '2027-02-30' } }, p.activities, p.relationships)).toMatchObject({ error: expect.stringMatching(/must be a date/) })
     expect(validateEditChange({ kind: 'link_set', predecessorId: 'A1040', successorId: 'A1050', type: 'FS', lag: 0 }, p.activities, p.relationships)).toMatchObject({ error: expect.stringMatching(/already/) })
     expect(reasonError('')).toBeTruthy()
     expect(reasonError('Second crew confirmed')).toBeNull()

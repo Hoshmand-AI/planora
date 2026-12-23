@@ -673,7 +673,7 @@ export function elicit(state: InterviewState, ctx: ElicitationContext = {}): Eli
     const a = answers[q.id]
     if (!a) { open.push(q); continue }
     got += q.impact * WEIGHT[a.status]
-    if (a.status !== 'known') assumptions.push(assumptionFor(q, a, permits, longLead, answers))
+    if (a.status !== 'known') assumptions.push(assumptionFor(q, a, permits, longLead))
     else if (a.custom) assumptions.push(customAssumption(q, a))
   }
 
@@ -691,7 +691,7 @@ export function elicit(state: InterviewState, ctx: ElicitationContext = {}): Eli
   }
 }
 
-function assumptionFor(q: Question, a: Answer, permits: PermitSpec[], longLead: LongLeadSpec[], answers: Record<string, Answer>): Assumption {
+function assumptionFor(q: Question, a: Answer, permits: PermitSpec[], longLead: LongLeadSpec[]): Assumption {
   const kind = a.status === 'withheld' ? 'withheld' : 'unknown'
   let bufferDays = 0
   const m = q.id.match(/^(permit|procure)\.([^.]+)\.(status|expected|delivery)$/)
@@ -716,13 +716,12 @@ function assumptionFor(q: Question, a: Answer, permits: PermitSpec[], longLead: 
   const text = kind === 'withheld'
     ? `${q.prompt} — withheld by the user. ${base} Planned around it without the underlying detail.`
     : `${q.prompt} — unknown. ${base}`
-  void answers
   return { questionId: q.id, text, bufferDays, kind }
 }
 
 /** An open question at generation time: planned with its default, buffered like "don't know". */
 export function unansweredAssumption(q: Question, permits: PermitSpec[], longLead: LongLeadSpec[]): Assumption {
-  const a = assumptionFor(q, { status: 'unknown', answeredAt: '' }, permits, longLead, {})
+  const a = assumptionFor(q, { status: 'unknown', answeredAt: '' }, permits, longLead)
   return { ...a, text: `Not answered yet: ${q.prompt} ${q.fallback?.explanation || 'RunF9 uses its default for this item.'}` }
 }
 

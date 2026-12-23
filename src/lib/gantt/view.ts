@@ -1,6 +1,7 @@
 // The Gantt chart's view as its address: filter, search, window, sort, columns, zoom, the open activity and the trace.
 // A link or a reload shows the same thing. Values left at their default are not written. Pure.
 
+import { isDay } from '@/lib/planning/calendar'
 import { cleanColumns, COLUMN, type ColumnId, type Sort, type SortKey } from './columns'
 import type { Filter, GroupBy, WindowId } from './model'
 
@@ -33,7 +34,7 @@ export const DEFAULT_VIEW: GanttView = { filter: 'all', query: '', window: 'all'
 export const MAX_LINK_CODES = 100
 
 const one = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all as readonly string[]).includes(v ?? '') ? v as T : or
-const isDate = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : '')
+const isDate = (v: string | null) => (isDay(v) ? v : '')
 const text = (v: string | null, n = 120) => (v ?? '').slice(0, n)
 
 export function readView(p: { get(name: string): string | null }): GanttView {

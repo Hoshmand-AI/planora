@@ -9,6 +9,7 @@
 //      and switchgear are delivered, and substantial completion driven by integrated systems testing.
 
 import type { CanonicalCategory, GeneratedSchedule } from './types'
+import { pushTo } from '@/lib/push-to'
 
 /** Categories that may legitimately lead straight into substantial completion. */
 export const CLOSEOUT_CATEGORIES = new Set<CanonicalCategory>([
@@ -26,8 +27,8 @@ export function checkPlanLogic(g: GeneratedSchedule): LogicIssue[] {
   const succ = new Map<string, string[]>(), pred = new Map<string, string[]>()
   for (const l of g.links) {
     if (!byId.has(l.from) || !byId.has(l.to)) continue
-    succ.set(l.from, [...(succ.get(l.from) ?? []), l.to])
-    pred.set(l.to, [...(pred.get(l.to) ?? []), l.from])
+    pushTo(succ, l.from, l.to)
+    pushTo(pred, l.to, l.from)
   }
   const start = g.activities.find(a => a.category === 'ntp')?.id
   const finish = g.activities.find(a => a.category === 'final_completion')?.id

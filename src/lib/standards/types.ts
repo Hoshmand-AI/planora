@@ -21,7 +21,6 @@ export const FRAMEWORKS = ['RUNF9_COMPOSITE', 'GAO_SCHEDULE_GUIDE', 'DCMA_14', '
 export type Framework = typeof FRAMEWORKS[number]
 /** Frameworks a user can run today (CUSTOMER packs are reserved for contract-specific rules). */
 export const RUNNABLE_FRAMEWORKS: readonly Framework[] = ['RUNF9_COMPOSITE', 'GAO_SCHEDULE_GUIDE', 'DCMA_14', 'USACE_UFGS', 'PMI_SCHEDULING']
-export const isFramework = (v: unknown): v is Framework => typeof v === 'string' && (FRAMEWORKS as readonly string[]).includes(v)
 export const isRunnableFramework = (v: unknown): v is Framework => typeof v === 'string' && (RUNNABLE_FRAMEWORKS as readonly string[]).includes(v)
 
 export const FRAMEWORK_LABELS: Record<Framework, string> = {

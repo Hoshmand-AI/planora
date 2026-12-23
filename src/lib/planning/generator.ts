@@ -920,6 +920,9 @@ export function segmentLabel(category: CanonicalCategory, phase: string, i: numb
   return phase === 'envelope' ? `Sequence ${i + 1} of ${n}` : `Area ${i + 1} of ${n}`
 }
 
+/** The work package a segment belongs to: its name without the ending segmentLabel gave it. */
+export const packageName = (name: string) => name.replace(/ — (?:(?:Levels?|Floors?|Area|Sequence|Stage) .*|rails, machines & cars|adjust, test & AHJ acceptance)$/, '')
+
 /** n segment durations that differ by at most one day (the longer ones first). */
 export function evenSplit(total: number, n: number): number[] {
   const base = Math.floor(total / n)

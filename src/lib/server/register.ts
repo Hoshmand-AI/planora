@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'crypto'
 import { initSchema, query } from '@/lib/db'
+import { isDay } from '@/lib/planning/calendar'
 import { REGISTER_KINDS, type RegisterItem, type RegisterKind } from '@/lib/analysis/daily-brief'
 
 export const MAX_REGISTER_ITEMS = 500
@@ -45,7 +46,6 @@ export interface RegisterFields {
   impactDays?: number | null; activityCodes?: string[]; sourceDocumentId?: string | null; sourceQuote?: string | null
 }
 
-const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z'))
 const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null)
 
 /** Validates a create (all = true) or an update; returns the clean fields or a message for the user. */

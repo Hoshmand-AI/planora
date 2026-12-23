@@ -16,6 +16,7 @@ import { matchCitation } from '@/lib/rag/citations'
 import { sentences } from '@/lib/rag/requirements'
 import type { RetrievedChunk } from '@/lib/rag/types'
 import type { Activity } from '@/lib/db'
+import { isDay } from '@/lib/planning/calendar'
 import { validateFragnet, type Fragnet, type FragnetActivity, type FragnetLink, type TiaNetwork, type EvidenceRef } from './tia'
 
 export const MAX_DRAFT_ACTIVITIES = 25
@@ -53,7 +54,6 @@ export interface FragnetDraft {
   validation: { errors: string[]; warnings: string[] }
 }
 
-const isoDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z'))
 const normText = (s: string) => s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐-―]/g, '-').replace(/\s+/g, ' ').trim()
 const stripCite = (s: string) => s.trim().replace(/^\[/, '').replace(/\]$/, '')
 
@@ -86,7 +86,7 @@ export function parseModelDraft(v: unknown): ModelDraft {
     if (!Number.isFinite(lag)) throw new Error(`ties[${i}].lagDays must be a number`)
     return { from: String(t.from ?? '').trim(), to: String(t.to ?? '').trim(), type: type as ModelDraft['ties'][number]['type'], lagDays: lag, reason: String(t.reason ?? '').trim().slice(0, 300) }
   })
-  return { title, summary: String(o.summary ?? '').trim().slice(0, 2000), eventStart: isoDay(o.eventStart) ? o.eventStart : null, activities, ties }
+  return { title, summary: String(o.summary ?? '').trim().slice(0, 2000), eventStart: isDay(o.eventStart) ? o.eventStart : null, activities, ties }
 }
 
 /* ─── Context for the model ────────────────────────── */
@@ -197,7 +197,8 @@ export function finalizeModelDraft(p: ModelDraft, chunks: RetrievedChunk[], net:
 
 /* ─── Without a model ──────────────────────────────── */
 
-const DAYS_RE = /\b(\d{1,3})\s*(?:\(\d{1,3}\)\s*)?(?:additional\s+|more\s+)?(working|work|business|calendar|consecutive)?\s*days?\b/i
+/** "30 days", "thirty (30) days" (the bracket only with its opening one, so "1) Day shift" is not a day), "30 (30) days". */
+const DAYS_RE = /\b(\d{1,3})(?:(?<=\(\d{1,3})\))?\s*(?:\(\d{1,3}\)\s*)?(?:additional\s+|more\s+)?(working|work|business|calendar|consecutive)?\s*days?\b/i
 const DELAY_WORDS = /\b(extension|extend|delay|additional|added|suspend|suspension|stop work|stoppage|impact|redesign|revis\w*|resubmi\w*|re-?fabricat\w*|re-?work|waiting|approval|lead time|time|within)\b/i
 
 /**
@@ -206,11 +207,11 @@ const DELAY_WORDS = /\b(extension|extend|delay|additional|added|suspend|suspensi
  */
 export function rulesDraft(chunks: RetrievedChunk[], net: Pick<TiaNetwork, 'scheduleId' | 'activities' | 'relationships' | 'calendars' | 'defaultCalendarId' | 'dataDate'>, docTitle: string, reason: string): FragnetDraft {
   const warnings = ['Drafted without AI: check the duration and add the ties the change needs.']
-  let found: { days: number; quote: string; citation: string } | null = null
+  let found: { days: number; stated: string | null; quote: string; citation: string } | null = null
   for (const c of chunks) {
     for (const s of sentences(c.text)) {
       const m = DAYS_RE.exec(s)
-      if (m && DELAY_WORDS.test(s)) { found = { days: Math.min(365, Number(m[1])), quote: s.length > 400 ? s.slice(0, 397) + '…' : s, citation: c.citation }; break }
+      if (m && DELAY_WORDS.test(s)) { found = { days: Math.min(365, Number(m[1])), stated: /^(?:calendar|consecutive)$/i.test(m[2] ?? '') ? `${Number(m[1])} ${m[2].toLowerCase()} day${Number(m[1]) === 1 ? '' : 's'}` : null, quote: s.length > 400 ? s.slice(0, 397) + '…' : s, citation: c.citation }; break }
     }
     if (found) break
   }
@@ -222,6 +223,7 @@ export function rulesDraft(chunks: RetrievedChunk[], net: Pick<TiaNetwork, 'sche
   const ties: DraftTie[] = []
   const sources: DraftSource[] = []
   if (found) {
+    if (found.stated) warnings.push(`The document states ${found.stated}; enter the work days.`)
     const [code] = nextCodes(existing, 1)
     const name = `Change: ${docTitle}`.slice(0, 200)
     activities.push({ code, name, duration: found.days, calendarId: null, startNoEarlierThan: null })

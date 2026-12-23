@@ -21,6 +21,8 @@ export interface ContractItem extends Source {
   /** True when something on the project today triggers the clause */
   active: boolean
   days?: number | null
+  /** The clause counts `days` as working or business days */
+  dayKind?: 'working'
   /** Liquidated damages per day (see `rate` for the kind of day), and the exposure at the current forecast */
   perDay?: number | null
   exposure?: number | null
@@ -40,8 +42,10 @@ export const DESIGN_DOC_TYPES: readonly string[] = ['drawing', 'specification', 
 export const FIELD_DOC_TYPES: readonly string[] = ['daily_report']
 const MAX = 8
 
-const NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, ten: 10, fourteen: 14, fifteen: 15, twenty: 20, 'twenty-one': 21, thirty: 30, sixty: 60 }
-const WITHIN = /\b(?:within|no later than|not later than)\s+(?:\(?(\d{1,3})\)?|([a-z-]+)(?:\s*\((\d{1,3})\))?)\s+(?:calendar\s+|working\s+|business\s+|work\s+)?days?\b/i
+const NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 }
+/** "ten", "forty-five"; NaN for a word that is not a number. */
+const wordNumber = (w: string): number => { const [a, b] = w.toLowerCase().split('-'); return b === undefined ? NUM[a] ?? NaN : NUM[a] >= 20 && NUM[b] < 10 ? NUM[a] + NUM[b] : NaN }
+const WITHIN = /\b(?:within|no later than|not later than)\s+(?:\(?(\d{1,3})\)?|([a-z-]+)(?:\s*\((\d{1,3})\))?)\s+(calendar\s+|working\s+|business\s+|work\s+)?days?\b/i
 const NOTICE = /\b(notice|notif(?:y|ication)|claim)\b/i
 const DELAY_WORD = /\b(delay|time extension|extension of time|impact|change|differing)\b/i
 const LD = /liquidated damages|\bLDs\b/i
@@ -64,11 +68,11 @@ const words = (s: string) => norm(s).split(' ').filter(w => w.length > 2 && !STO
 const sentences = (text: string) => text.split(/[\r\n•]+/).flatMap(line => line.replace(/\s+/g, ' ').split(/(?<=[.!?;])\s+(?=[A-Z0-9"“(])/)).map(s => s.trim()).filter(s => s.length >= 20 && s.length <= 500)
 const src = (c: WatchChunk, quote: string): Source => ({ quote: quote.slice(0, 320), title: c.title, citation: c.citation, documentId: c.documentId })
 
-function daysWithin(s: string): number | null {
+function daysWithin(s: string): { n: number; working: boolean } | null {
   const m = WITHIN.exec(s)
   if (!m) return null
-  const n = m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : NUM[m[2]?.toLowerCase() ?? '']
-  return n && n <= 365 ? n : null
+  const n = m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : wordNumber(m[2])
+  return n && n <= 365 ? { n, working: !!m[4] && !/^calendar/i.test(m[4]) } : null
 }
 
 export interface WatchContext {
@@ -103,14 +107,15 @@ export function projectWatch(chunks: WatchChunk[], activities: WatchActivity[], 
   const have = new Set<string>()
   const push = (key: string, item: ContractItem) => { if (!have.has(key)) { have.add(key); contract.push(item) } }
   for (const c of contractChunks) for (const s of sentences(c.text)) {
-    const n = daysWithin(s)
-    if (n != null && NOTICE.test(s) && DELAY_WORD.test(s)) {
+    const period = daysWithin(s)
+    if (period && NOTICE.test(s) && DELAY_WORD.test(s)) {
       const hit = ctx.delaysReported[0]
       const active = ctx.delaysReported.length > 0 || ctx.openChangeItems > 0
-      push(`notice:${n}`, { ...src(c, s), kind: 'notice', days: n, active,
-        text: hit ? `Written notice is due within ${n} days of a delay or change. A delay is reported in ${hit.title}${hit.activity ? ` (about ${hit.activity})` : ''}: confirm the notice has gone out, then add it to the register to clear this reminder.`
-          : ctx.openChangeItems > 0 ? `Written notice is due within ${n} days of a delay or change. ${ctx.openChangeItems} change item${ctx.openChangeItems === 1 ? ' is' : 's are'} open in the register: confirm notice was given for each.`
-          : `Written notice is due within ${n} days of a delay or change. Nothing new on the project triggers it today.` })
+      const within = `within ${period.n} ${period.working ? 'working ' : ''}days`
+      push(`notice:${period.n}${period.working ? ':working' : ''}`, { ...src(c, s), kind: 'notice', days: period.n, ...(period.working ? { dayKind: 'working' as const } : {}), active,
+        text: hit ? `Written notice is due ${within} of a delay or change. A delay is reported in ${hit.title}${hit.activity ? ` (about ${hit.activity})` : ''}: confirm the notice has gone out, then add it to the register to clear this reminder.`
+          : ctx.openChangeItems > 0 ? `Written notice is due ${within} of a delay or change. ${ctx.openChangeItems} change item${ctx.openChangeItems === 1 ? ' is' : 's are'} open in the register: confirm notice was given for each.`
+          : `Written notice is due ${within} of a delay or change. Nothing new on the project triggers it today.` })
     }
     // A sentence that only sets the ceiling is read with the rate it follows, not as a clause of its own.
     if (LD.test(s) && !(isCapOnly(s) && sentences(c.text).some(x => x !== s && LD.test(x) && !isCapOnly(x) && /\$\s?\d/.test(x)))) {

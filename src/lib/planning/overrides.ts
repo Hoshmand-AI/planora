@@ -2,6 +2,7 @@
 // and what the tool had reasoned, then the network is recomputed and the impact reported.
 
 import type { ConstraintType, GeneratedSchedule, LinkType, Override, PlanActivity, PlanLink } from './types'
+import { isDay } from './calendar'
 import { runCpm } from './cpm'
 import { fmtConstraint, overriddenRationale, removeActivityBridging } from './generator'
 
@@ -20,7 +21,6 @@ export type Edit =
 /** Date constraints the plan editor can set (P6 primary constraints). */
 export type PlanConstraintType = Extract<ConstraintType, 'SNET' | 'SNLT' | 'FNET' | 'FNLT' | 'MSO' | 'MFO'>
 export const PLAN_CONSTRAINT_TYPES: readonly PlanConstraintType[] = ['SNET', 'SNLT', 'FNET', 'FNLT', 'MSO', 'MFO']
-const isIsoDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v
 
 export interface EditImpact {
   finishBefore: string
@@ -216,7 +216,7 @@ export function applyEdit(s: GeneratedSchedule, edit: Edit, by: string): { sched
         next = undefined
       } else {
         if (typeof c !== 'object' || !PLAN_CONSTRAINT_TYPES.includes(c.type)) throw new EditError(`Constraint type must be one of ${PLAN_CONSTRAINT_TYPES.join(', ')}.`)
-        if (!isIsoDate(c.date)) throw new EditError('Give the constraint date as YYYY-MM-DD.')
+        if (!isDay(c.date)) throw new EditError('Give the constraint date as YYYY-MM-DD.')
         if (c.date < s.projectStart) throw new EditError('The constraint date cannot be before the project start (Notice to Proceed).')
         if (a.constraint && a.constraint.type === c.type && a.constraint.date === c.date) throw new EditError('Nothing changed.')
         next = { type: c.type, date: c.date }

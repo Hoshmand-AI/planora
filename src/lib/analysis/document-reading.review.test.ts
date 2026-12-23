@@ -58,3 +58,24 @@ describe('correspondence', () => {
     expect(b[0]).toMatchObject({ kind: 'delay', days: 20 })
   })
 })
+
+describe('numbers written the way contracts write them', () => {
+  const one = (text: string) => extractSignals([mail(text)], sigActs)[0]
+  it('"ten (10) days" is ten days; a list number is not', () => {
+    expect(one('E4020 is delayed ten (10) days by the redesign.')).toMatchObject({ kind: 'delay', days: 10 })
+    expect(one('Switchgear lead time has increased by ten (10) days per the vendor.')).toMatchObject({ days: 10 })
+    expect(one('E4020 is on schedule but was delayed by ten (10) days in May.')).toMatchObject({ kind: 'delay', days: 10 })
+    expect(one('E4020 redesign has two parts: 1) Day shift crews 2) Night shift crews.')?.days ?? null).toBeNull()
+  })
+  it('change orders past number nine are changes; a zip code is not', () => {
+    for (const t of ['CO #5', 'CO #12', 'COR 15']) expect([t, one(`${t} affects E4020 in the north yard.`)?.kind]).toEqual([t, 'change'])
+    expect(one('The vendor for E4020 is based in Golden, CO 80401 near the plant.')).toBeUndefined()
+  })
+  it('a notice period keeps its kind of day, and is read from words alone', () => {
+    const notice = (period: string) => projectWatch([doc('contract', `The Contractor shall give written notice of any delay within ${period} of the event.`)], acts, ctx).contract.find(c => c.kind === 'notice')
+    expect(notice('ten (10) working days')).toMatchObject({ days: 10, dayKind: 'working', text: expect.stringMatching(/within 10 working days of a delay/) })
+    expect(notice('ten (10) calendar days')?.text).toMatch(/within 10 days of a delay/)
+    expect(notice('seven (7) days')?.dayKind).toBeUndefined()
+    expect(['nine', 'twelve', 'forty-five', 'ninety', 'several'].map(w => notice(`${w} days`)?.days ?? null)).toEqual([9, 12, 45, 90, null])
+  })
+})

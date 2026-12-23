@@ -107,6 +107,14 @@ export function normalizeConstraintType(t: string | null | undefined): Constrain
   return words[u] ?? null
 }
 
+/** What P6 calls each constraint. */
+export const CONSTRAINT_NAMES: Record<string, string> = {
+  SNET: 'Start On or After', SNLT: 'Start On or Before', FNET: 'Finish On or After', FNLT: 'Finish On or Before',
+  SO: 'Start On', FO: 'Finish On', MSO: 'Mandatory Start', MFO: 'Mandatory Finish',
+} satisfies Record<ConstraintType, string>
+/** Constraints that can hold a date against the logic. */
+export const HARD_CONSTRAINTS: ReadonlySet<string> = new Set<ConstraintType>(['MSO', 'MFO', 'SO', 'FO', 'SNLT', 'FNLT'])
+
 /* ─── Activities and relationships ────────────────────── */
 
 const constraintOf = (type?: string | null, date?: string | null, at?: string | null) => (type ? { type, date: date ?? null, ...(at ? { at } : {}) } : null)

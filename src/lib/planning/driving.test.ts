@@ -45,6 +45,13 @@ describe('float paths', () => {
     const tf = new Map(done.activities.map(a => [a.id, a.totalFloat]))
     for (const p of floatPaths(links, act.M.id)) for (const id of p.ids) expect(tf.get(id)).toBe(p.relativeFloat)
   })
+  it('a part-day lag in a whole-day schedule still finds its link', () => {
+    const three = [rel('A', 'B'), { ...rel('B', 'M'), lag: 2.5 }]
+    const d = completeSchedule({ activities: [act.A, act.B, act.M], relationships: three, calendars: [cal], defaultCalendarId: cal.id, projectStart: '2026-03-02', projectFinish: null, dataDate: '2026-03-02' })
+    const flagged = flagLinks(three, d.cpm!.linkFloat)
+    expect(flagged[1]).toMatchObject({ lag: 2.5, driving: true, gap: 0 })
+    expect(floatPaths(flagged, act.M.id)[0].ids).toEqual([act.A.id, act.B.id, act.M.id])
+  })
   it('no activity is on two paths, and it stops at the number asked for', () => {
     const p = floatPaths(links, act.M.id)
     expect(new Set(p.flatMap(x => x.ids)).size).toBe(p.flatMap(x => x.ids).length)

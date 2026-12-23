@@ -16,6 +16,7 @@
 
 import type { Activity, Relationship } from '@/lib/db'
 import { CONSTRAINT_TYPES, type ConstraintType, type LinkType } from './types'
+import { isDay } from './calendar'
 import { scheduledRemaining, wholeDays } from './cpm-input'
 
 export type ScheduleEditChange =
@@ -27,9 +28,6 @@ export type ScheduleEditChange =
   | { kind: 'constraint'; activityId: string; constraint: { type: ConstraintType; date: string } | null }
   /** Progress reported in RunF9 between uploads: the activity started, or started and finished */
   | { kind: 'progress'; activityId: string; actualStart: string; actualFinish: string | null }
-
-export type ScheduleEditKind = ScheduleEditChange['kind']
-export const EDIT_KINDS: readonly ScheduleEditKind[] = ['duration', 'link_set', 'link_remove', 'constraint', 'progress']
 
 export interface ScheduleEdit {
   id: string
@@ -58,7 +56,6 @@ export const REASON_MIN = 5
 const LINK_TYPES: readonly LinkType[] = ['FS', 'SS', 'FF', 'SF']
 const CSTR = new Set<string>(CONSTRAINT_TYPES)
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
-const isoDay = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))
 const linkText = (type: string, lag: number) => `${type}${lag ? ` ${lag > 0 ? '+' : ''}${lag}d` : ''}`
 type Constrained = Pick<Activity, 'constraintType' | 'constraintDate' | 'constraint2Type' | 'constraint2Date'>
 /** An activity's constraints in words, both when it has two: "SNET 2026-01-06 and FNLT 2026-01-08"; null without any. */
@@ -266,7 +263,7 @@ export function validateEditChange(raw: unknown, activities: Activity[], relatio
       const c = b.constraint as Record<string, unknown>
       const type = String(c.type).toUpperCase()
       if (!CSTR.has(type)) return { error: `Constraint type must be one of ${CONSTRAINT_TYPES.join(', ')}.` }
-      if (!isoDay(c.date)) return { error: 'Constraint date must be a date (YYYY-MM-DD).' }
+      if (!isDay(c.date)) return { error: 'Constraint date must be a date (YYYY-MM-DD).' }
       return { change: { kind: 'constraint', activityId: a.id, constraint: { type: type as ConstraintType, date: String(c.date) } } }
     }
     case 'progress': {
@@ -277,8 +274,8 @@ export function validateEditChange(raw: unknown, activities: Activity[], relatio
       const today = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
       const start = a.actualStart ? a.actualStart.slice(0, 10) : b.actualStart
       const finish = b.actualFinish == null || b.actualFinish === '' ? null : b.actualFinish
-      if (!isoDay(start)) return { error: 'Give the actual start date (YYYY-MM-DD).' }
-      if (finish !== null && !isoDay(finish)) return { error: 'The actual finish must be a date (YYYY-MM-DD).' }
+      if (!isDay(start)) return { error: 'Give the actual start date (YYYY-MM-DD).' }
+      if (finish !== null && !isDay(finish)) return { error: 'The actual finish must be a date (YYYY-MM-DD).' }
       if (String(start) > today || (finish && String(finish) > today)) return { error: 'Actual dates cannot be in the future.' }
       if (finish && String(finish) < String(start)) return { error: 'The actual finish cannot be before the actual start.' }
       if (a.actualStart && !finish) return { error: `${a.activityId} has already started; give its actual finish to complete it.` }

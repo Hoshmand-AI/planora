@@ -260,7 +260,7 @@ export async function exportEvmXlsx(e: EvmAnalysis, prov: Provenance, title: str
     { k: 'Actual time AT (calendar days)', v: es?.at ?? null, m: es ? `Baseline start ${fmtDate(es.baselineStart)} to the data date` : '' },
     { k: 'SPI(t) = ES ÷ AT', v: es?.spiT ?? null, m: 'Time-based schedule efficiency' },
     { k: 'SV(t) = ES − AT (calendar days)', v: es?.svT ?? null, m: 'Negative: behind the baseline plan' },
-    { k: 'IEAC(t) forecast finish', v: es?.forecastFinish ?? null, m: es ? `Planned duration ${es.pd} cd ÷ SPI(t); baseline finish ${fmtDate(es.baselineFinish)}` : '' },
+    { k: 'IEAC(t) forecast finish', v: es?.forecastFinish ?? null, m: es ? `Planned duration ${es.pd} cd ÷ unrounded SPI(t); baseline finish ${fmtDate(es.baselineFinish)}` : '' },
   ])
   addAnalysisSheet(wb, 'Methods', [{ header: 'Figure', key: 'k', width: 12 }, { header: 'How it is calculated', key: 'v', width: 140 }], [
     { k: 'BAC', v: e.methods.bac }, { k: 'PV', v: e.methods.pv }, { k: 'EV', v: e.methods.ev }, { k: 'AC', v: e.methods.ac }, { k: 'ES', v: e.methods.es },

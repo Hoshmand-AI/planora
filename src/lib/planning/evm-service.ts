@@ -120,10 +120,9 @@ export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'b
  * Earned value of one upload (with its resolved baseline), with the between-update checks against the
  * previous period's upload of the series (a same-data-date reissue is not a previous period).
  */
-export async function loadScheduleEvm(orgId: string, id: string, opts: { basis?: ScheduleBasis } = {}): Promise<{ data: Loaded; evm: EvmAnalysis } | null> {
+export async function loadScheduleEvm(orgId: string, id: string, opts: { basis?: ScheduleBasis } = {}, cache = new CostCache(orgId)): Promise<{ data: Loaded; evm: EvmAnalysis } | null> {
   const data = await loadScheduleData(id, orgId, opts)
   if (!data) return null
-  const cache = new CostCache(orgId)
   let prior: EvmInput['prior'] = null
   const s = data.schedule
   if (s.projectKey && s.dataDate) {
@@ -156,7 +155,7 @@ export async function evmSeriesFrom(orgId: string, updates: Loaded[], anchorId: 
 }
 
 /** Earned value per update of the series of `schedule`, against the anchor's baseline, reissues superseded. */
-export async function loadEvmSeries(orgId: string, schedule: Pick<Schedule, 'id' | 'projectKey'>, opts: { basis?: ScheduleBasis } = {}): Promise<{ series: EvmSeries; truncated: boolean; total: number; updates: Loaded[] }> {
+export async function loadEvmSeries(orgId: string, schedule: Pick<Schedule, 'id' | 'projectKey'>, opts: { basis?: ScheduleBasis } = {}, cache?: CostCache): Promise<{ series: EvmSeries; truncated: boolean; total: number; updates: Loaded[] }> {
   const { updates, truncated, total } = await loadSeriesUpdates(orgId, schedule, opts)
-  return { series: await evmSeriesFrom(orgId, updates, schedule.id), truncated, total, updates }
+  return { series: await evmSeriesFrom(orgId, updates, schedule.id, cache), truncated, total, updates }
 }
