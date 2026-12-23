@@ -18,13 +18,14 @@
 // Pure: no database access.
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ConstraintType, GeneratedSchedule, WorkCalendar } from './types'
+import type { ConstraintType, CpmTimes, GeneratedSchedule, WorkCalendar } from './types'
 import type { ResourceData } from './resource-types'
 import type { ScheduleEditChange } from './uploaded-edits'
 import type { NetworkInput } from './uploaded-recovery'
 import { analyzeResources, buildLoading, demandOn, overOn, type LoadActivity, type Loading, type OverAllocationPeriod, type ResourceLoad } from '@/lib/analysis/resources'
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber } from './calendar'
 import { applyScheduleEdits } from './uploaded-edits'
+import { compileMinuteCalendar, dayEdge, timedInstant } from './minute-calendar'
 import { completeSchedule } from './complete-schedule'
 import { generatedCpmInput } from './cpm-input'
 import { runCpm } from './cpm'
@@ -40,7 +41,9 @@ export interface LevelActivity extends LoadActivity {
 export interface ScheduleRun {
   /** Project finish: the later of the logic-driven and the scheduled finish (a mandatory constraint can hold work later than logic) */
   finish: string | null
-  times: Record<string, { earlyStart: string; earlyFinish: string; lateStart: string; totalFloat: number }>
+  times: Record<string, { earlyStart: string; earlyFinish: string; lateStart: string; totalFloat: number
+    /** A schedule calculated to the minute: the start with its time, and the exact float on the activity's calendar */
+    earlyStartAt?: string; totalFloatMinutes?: number }>
   /** Forecast date of each reported milestone */
   milestoneDates: Record<string, string | null>
 }
@@ -76,7 +79,7 @@ export interface LevelingDelay {
   /** Work days on the activity's calendar */
   workDays: number
   calendarDays: number
-  /** Total float before leveling (work days) */
+  /** Total float before leveling, in the work days (shifts) `workDays` counts, whatever hours per day the calendar is set to */
   floatBefore: number
   withinFloat: boolean
   resources: string[]
@@ -136,8 +139,21 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
   const cals = net.calendars.length ? net.calendars : [defaultCalendar()]
   const calById = new Map(cals.map(c => [c.id, c]))
   const defCal = (net.defaultCalendarId && calById.get(net.defaultCalendarId)) || cals[0]
-  const calOf = (a: LevelActivity) => compileCalendar((a.calendarId && calById.get(a.calendarId)) || defCal)
+  const workCalOf = (a: LevelActivity | undefined) => (a?.calendarId && calById.get(a.calendarId)) || defCal
+  const calOf = (a: LevelActivity) => compileCalendar(workCalOf(a))
   const byId = new Map(net.activities.map(a => [a.id, a]))
+  // Delays and float are compared in shifts. The whole-day calculation counts both in work days already; to
+  // the minute, float is shown in days of the calendar's hours-per-day setting, which need not be its shift.
+  const floatShifts = (id: string, t: ScheduleRun['times'][string]) =>
+    (t.totalFloatMinutes === undefined ? t.totalFloat : t.totalFloatMinutes / compileMinuteCalendar(workCalOf(byId.get(id))).perWorkDay)
+  const leastFloat = (run: ScheduleRun) => Math.min(0, ...Object.entries(run.times).map(([id, t]) => floatShifts(id, t)))
+  /** Work between a start and a later one (a day, or its exact time), in shifts. */
+  const shiftsBetween = (a: LevelActivity, from: ScheduleRun['times'][string], toDay: number, toAt?: string) => {
+    const at = timedInstant(from.earlyStartAt)
+    if (at === null) return calOf(a).countInclusive(toDayNumber(from.earlyStart) + 1, toDay)
+    const c = compileMinuteCalendar(workCalOf(a))
+    return (c.worked(timedInstant(toAt) ?? dayEdge(toDay, c, 'start')) - c.worked(at)) / c.perWorkDay
+  }
   const dataDay = net.dataDate ? toDayNumber(net.dataDate) : NaN
 
   const loadInput = (run: ScheduleRun) => ({
@@ -213,8 +229,8 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
     if (!conflict) break
     const { L, day } = conflict
     const cur = run
-    const minFloat = Math.min(0, ...Object.values(cur.times).map(t => t.totalFloat))
-    const prio = (a: LevelActivity) => { const t = cur.times[a.id]; return { tf: t.totalFloat, ls: t.lateStart } }
+    const minFloat = leastFloat(cur)
+    const prio = (a: LevelActivity) => { const t = cur.times[a.id]; return { tf: floatShifts(a.id, t), ls: t.lateStart } }
     // Lowest priority first: most float, then latest late start, then the higher code.
     const candidates = [...(L.days.get(day)?.by.keys() ?? [])].map(id => byId.get(id)).filter((a): a is LevelActivity => movable(a, cur))
       .sort((a, b) => { const x = prio(a), y = prio(b); return y.tf - x.tf || y.ls.localeCompare(x.ls) || b.code.localeCompare(a.code) })
@@ -231,10 +247,9 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
       const fit = fitStart(a, day, loading, cur)
       if (!fit) { reason ||= `${a.code} alone needs more ${L.resource.code} per day than is available; add staff or extend its duration.`; continue }
       tried.push({ a, start: fit.start })
-      const cal = calOf(a)
-      const shift = cal.countInclusive(toDayNumber(cur.times[a.id].earlyStart) + 1, fit.start)
+      const shift = shiftsBetween(a, cur.times[a.id], fit.start)
       // Float relative to the critical path (a required finish can make every float negative).
-      if (shift > cur.times[a.id].totalFloat - minFloat + EPS) continue
+      if (shift > floatShifts(a.id, cur.times[a.id]) - minFloat + EPS) continue
       const { next, result } = trial(a, fit.start)
       if (result && withinTargets(result)) { delays.clear(); for (const [k, v] of next) delays.set(k, v); run = result; accepted = true; break }
     }
@@ -255,7 +270,7 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
   // Delays introduced, measured on the final schedule.
   const finalLoading = buildLoading(loadInput(run))
   const resOf = (id: string) => finalLoading.resources.filter(R => R.rateByActivity.has(id)).map(R => R.resource.code)
-  const minBase = Math.min(0, ...Object.values(base.times).map(t => t.totalFloat))
+  const minBase = leastFloat(base)
   const delayList: LevelingDelay[] = []
   for (const [id, snet] of delays) {
     const a = byId.get(id)!
@@ -263,11 +278,11 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
     if (!from || !to || to <= from) continue
     const cal = calOf(a)
     const workDays = cal.countInclusive(toDayNumber(from) + 1, toDayNumber(to))
-    const floatBefore = base.times[id].totalFloat
+    const float = floatShifts(id, base.times[id])
     const res = resOf(id)
     delayList.push({
       activityId: id, code: a.code, name: a.name, fromStart: from, toStart: to, workDays, calendarDays: calDays(from, to),
-      floatBefore, withinFloat: workDays <= floatBefore - minBase + EPS, resources: res,
+      floatBefore: Math.round(float * 100) / 100, withinFloat: shiftsBetween(a, base.times[id], toDayNumber(to), run.times[id].earlyStartAt) <= float - minBase + EPS, resources: res,
       snet: a.constraint?.type === 'SNET' && a.constraint.date > snet ? a.constraint.date : snet,
       reason: `Resource leveling: ${a.code} waits ${workDays} work day${workDays === 1 ? '' : 's'} for ${res.join(', ') || 'its resources'}.`,
     })
@@ -294,6 +309,10 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
 
 /* ─── Networks ─────────────────────────────────────────── */
 
+const runTimes = (t: CpmTimes): ScheduleRun['times'][string] => ({
+  earlyStart: t.earlyStart, earlyFinish: t.earlyFinish, lateStart: t.lateStart, totalFloat: t.totalFloat,
+  ...(t.earlyStartAt ? { earlyStartAt: t.earlyStartAt, totalFloatMinutes: t.totalFloatMinutes } : {}),
+})
 const later = (a: string | null | undefined, b: string) => (a && a > b ? a : b)
 
 /**
@@ -329,7 +348,7 @@ function runUploaded(activities: Activity[], relationships: Relationship[], net:
   if (!done.cpm) return null
   const cpm = done.cpm
   const times: ScheduleRun['times'] = {}
-  for (const [id, t] of Object.entries(cpm.times)) times[id] = { earlyStart: t.earlyStart, earlyFinish: t.earlyFinish, lateStart: t.lateStart, totalFloat: t.totalFloat }
+  for (const [id, t] of Object.entries(cpm.times)) times[id] = runTimes(t)
   const actById = new Map(done.activities.map(a => [a.id, a]))
   const milestoneDates: Record<string, string | null> = {}
   for (const m of milestones) {
@@ -356,7 +375,7 @@ export function planLevelingNetwork(g: GeneratedSchedule): LevelingNetwork {
         }),
       }))
       const times: ScheduleRun['times'] = {}
-      for (const [id, t] of Object.entries(cpm.times)) times[id] = { earlyStart: t.earlyStart, earlyFinish: t.earlyFinish, lateStart: t.lateStart, totalFloat: t.totalFloat }
+      for (const [id, t] of Object.entries(cpm.times)) times[id] = runTimes(t)
       const milestoneDates: Record<string, string | null> = {}
       for (const m of milestones) milestoneDates[m.id] = cpm.violations.find(v => v.id === m.id)?.logicDate ?? cpm.times[m.id]?.earlyFinish ?? null
       return { finish: cpm.logicFinish > cpm.projectFinish ? cpm.logicFinish : cpm.projectFinish, times, milestoneDates }
