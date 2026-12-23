@@ -154,7 +154,7 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
     if (ev) section('Findings', findingsFor(ev, opts.sra), 14)
     section('Assumptions and open items', s.assumptions.filter(a => a.kind !== 'inferred').map(a => `${a.text}${a.bufferDays ? ` (+${a.bufferDays} work days)` : ''}`), 18)
     const names = [projectName, ...s.activities.flatMap(a => [a.name, a.wbs ?? ''])].join(' ')
-    section('Notes', [...(leavesOut(names) ? [LEFT_OUT] : []), ...(s.notes || [])], 10)
+    section('Notes', [...(leavesOut(names, pdfSafe(names)) ? [LEFT_OUT] : []), ...(s.notes || [])], 10)
     if (opts.facts) shared = { page: p, top: y - 44 }
     else footer(p, pageNo)
   }

@@ -44,13 +44,14 @@ import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule, scheduledRemaining, type CompletionResult } from '@/lib/planning/complete-schedule'
-import { isMinutePrecise } from '@/lib/planning/cpm-input'
+import { comparableDays, dayDelta, isMinutePrecise } from '@/lib/planning/cpm-input'
+import { constraintText, sameConstraints } from '@/lib/planning/uploaded-edits'
 import { countWorkDaysInclusive, defaultCalendar } from '@/lib/planning/calendar'
-import { attributePath, type PathLink, type PathNet } from '@/lib/analysis/windows-path'
+import { attributePath, holdingLinks, type PathLink, type PathNet } from '@/lib/analysis/windows-path'
 import { baselineExecution, roundIndex } from '@/lib/analysis/dcma'
 import { lagIsElapsed, num2 } from '@/lib/figures'
 import { mdText } from '@/lib/md-text'
-import { fmtDate } from '@/lib/format'
+import { fmtDate, fmtDates } from '@/lib/format'
 
 export interface WindowUpdate {
   schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate' | 'projectStart' | 'calendars' | 'defaultCalendarId' | 'options'>
@@ -430,7 +431,7 @@ function relsInto(u: WindowUpdate, codeOf: Map<string, string>, code: string): M
 }
 
 /** Work days an unstarted activity is scheduled on (its remaining duration when that differs from the original). */
-const effectiveDuration = (a: Activity) => scheduledRemaining(a) ?? Math.round(a.duration)
+const effectiveDuration = (a: Activity, days: (d: number) => number) => days(scheduledRemaining(a) ?? a.duration)
 
 /** What changed on one driving-path activity between the two updates. */
 function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): DriverChange[] {
@@ -441,12 +442,14 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
   const out: DriverChange[] = []
   const notStarted = !l.actualStart && l.status !== 'in_progress' && l.status !== 'complete'
   // The duration the work is scheduled on: the remaining duration where it differs from the original.
-  const ed = effectiveDuration({ ...e, status: 'not_started' }), ld = effectiveDuration(l)
+  const days = comparableDays(e, l)
+  const ed = effectiveDuration({ ...e, status: 'not_started' }, days), ld = effectiveDuration(l, days)
   if (notStarted && ed !== ld) {
-    out.push({ kind: 'duration', delta: ld - ed, detail: Math.round(e.duration) !== Math.round(l.duration) ? `original duration ${e.duration} → ${l.duration} wd` : `remaining duration ${ed} → ${ld} wd (original ${l.duration} wd unchanged)` })
+    const original = days(e.duration) !== days(l.duration)
+    out.push({ kind: 'duration', delta: original ? dayDelta(e.duration, l.duration) : dayDelta(ed, ld), detail: original ? `original duration ${e.duration} → ${l.duration} wd` : `remaining duration ${ed} → ${ld} wd (original ${l.duration} wd unchanged)` })
   }
-  if (l.status === 'in_progress' && e.status === 'in_progress' && Math.round(e.remainingDuration) !== Math.round(l.remainingDuration)) {
-    out.push({ kind: 'remaining', delta: Math.round(l.remainingDuration - e.remainingDuration), detail: `remaining duration ${e.remainingDuration} → ${l.remainingDuration} wd` })
+  if (l.status === 'in_progress' && e.status === 'in_progress' && days(e.remainingDuration) !== days(l.remainingDuration)) {
+    out.push({ kind: 'remaining', delta: dayDelta(e.remainingDuration, l.remainingDuration), detail: `remaining duration ${e.remainingDuration} → ${l.remainingDuration} wd` })
   }
   // Progress shortfall against the earlier update's forecast at the later data date.
   const f = e0.get(code), dd = L.schedule.dataDate
@@ -467,29 +470,27 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
   for (const [k, lag] of ai) if (!bi.has(k)) lg.push(`+${k}${lag !== '0' ? ` lag ${lag}` : ''}`); else if (bi.get(k) !== lag) lg.push(`lag ${k} ${bi.get(k)} → ${lag}`)
   for (const [k] of bi) if (!ai.has(k)) lg.push(`−${k}`)
   if (lg.length) out.push({ kind: 'logic', detail: `predecessors ${lg.slice(0, 4).join(', ')}${lg.length > 4 ? ` and ${lg.length - 4} more` : ''}` })
-  const ck = (a: Activity) => (a.constraintType ? `${a.constraintType} ${a.constraintDate ? fmtDate(a.constraintDate) : ''}`.trim() : 'none')
-  if (ck(e) !== ck(l)) out.push({ kind: 'constraint', detail: `constraint ${ck(e)} → ${ck(l)}` })
+  const ck = (a: Activity) => fmtDates(constraintText(a) ?? 'none')
+  if (!sameConstraints(e, l)) out.push({ kind: 'constraint', detail: `constraint ${ck(e)} → ${ck(l)}` })
   const cn = (u: WindowUpdate, a: Activity) => (u.schedule.calendars || []).find(c => c.id === (a.calendarId || u.schedule.defaultCalendarId))?.name ?? String(a.calendarId ?? '')
   if (calKey(cn(E, e)) !== calKey(cn(L, l))) out.push({ kind: 'calendar', detail: `calendar "${cn(E, e)}" → "${cn(L, l)}"` })
   return out
 }
 
 /**
- * The completed predecessor that ended (or, for a start link, started) latest after its earlier forecast. The driving
- * path holds open work only, so the days such a finish cost arise at the first open activity after it.
+ * The completed predecessor whose late finish (or, for a start link, start) held the activity: of all its predecessors
+ * none held it longer, and it could no longer run as forecast. The driving path holds open work only, so the days such
+ * a finish cost arise at the first open activity after it. A late predecessor that something else outlasted is not named.
  */
-function latePredecessor(P: Pair, code: string, e0: Map<string, Activity>): DriverChange | null {
-  const { L } = P
-  let worst: { at: string; detail: string } | null = null
-  for (const r of L.relationships) {
-    if (P.lCode.get(r.successorId) !== code) continue
-    const p = P.lCode.get(r.predecessorId), a = p ? P.lBy.get(p) : undefined, f = p ? e0.get(p) : undefined
-    if (!p || !a?.actualFinish || !f || P.eBy.get(p)?.actualFinish) continue
-    const start = r.type === 'SS' || r.type === 'SF'
+function latePredecessor(P: Pair, code: string, E: PathNet, L: PathNet): DriverChange | null {
+  for (const l of holdingLinks(code, E, L)) {
+    const a = P.lBy.get(l.p), f = E.get(l.p)
+    if (!a?.actualFinish || !f || P.eBy.get(l.p)?.actualFinish) continue
+    const start = l.type === 'SS' || l.type === 'SF'
     const now = (start ? a.actualStart : a.actualFinish)?.slice(0, 10), was = (start ? f.actualStart || f.earlyStart : f.actualFinish || f.earlyFinish)?.slice(0, 10)
-    if (now && was && now > was && (!worst || now > worst.at)) worst = { at: now, detail: `completed predecessor ${p} ${start ? 'started' : 'finished'} ${fmtDate(now)}, forecast ${fmtDate(was)}` }
+    if (now && was && now > was) return { kind: 'progress', detail: `completed predecessor ${l.p} ${start ? 'started' : 'finished'} ${fmtDate(now)}, forecast ${fmtDate(was)}` }
   }
-  return worst && { kind: 'progress', detail: worst.detail }
+  return null
 }
 /** Said only where the activity slipped and nothing about its own work, logic or constraint explains it. */
 const withLatePredecessor = (changes: DriverChange[], days: number, late: DriverChange | null) => (late && days > 0 && changes.every(c => c.kind === 'progress') ? [late, ...changes] : changes)
@@ -545,7 +546,7 @@ function pathDrivers(P: Pair, path: string[], e0: Step, l1: Step, hiddenAt: Set<
   const eBy = new Map(e0.res.activities.map(a => [a.activityId, a])), lBy = new Map(l1.res.activities.map(a => [a.activityId, a]))
   return attributePath(path, before, after).map(({ code, days, workDays, absorbed, at }) => ({
     code, name: P.lBy.get(code)?.name ?? P.eBy.get(code)?.name ?? code, days, workDays,
-    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: withLatePredecessor(driverChanges(P, code, eBy), days, latePredecessor(P, code, eBy)),
+    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: withLatePredecessor(driverChanges(P, code, eBy), days, latePredecessor(P, code, before, after)),
     hiddenBy: path.slice(Math.max(0, path.indexOf(at))).find(x => hiddenAt.has(x)) ?? null,
     ...(absorbed ? { absorbed } : {}),
   }))
@@ -639,8 +640,8 @@ export function analyzeWindow(E: WindowUpdate, L: WindowUpdate, index = 1, finis
   for (const [c, l] of P.lBy) {
     const e = P.eBy.get(c)
     if (!e) continue
-    if (l.status === 'not_started' && effectiveDuration({ ...e, status: 'not_started' }) !== effectiveDuration(l)) durationsChanged++
-    if ((e.constraintType ?? null) !== (l.constraintType ?? null) || (e.constraintDate ?? null) !== (l.constraintDate ?? null)) constraintsChanged++
+    if (l.status === 'not_started' && effectiveDuration({ ...e, status: 'not_started' }, comparableDays(e, l)) !== effectiveDuration(l, comparableDays(e, l))) durationsChanged++
+    if (!sameConstraints(e, l)) constraintsChanged++
     if (calName(E, e) !== calName(L, l)) calendarsChanged++
   }
   const relKeys = (u: WindowUpdate) => {

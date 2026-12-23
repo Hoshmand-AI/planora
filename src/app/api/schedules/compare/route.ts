@@ -1,6 +1,6 @@
 import { finishPosition } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
-import { streamedJson } from '@/lib/server/stream-response'
+import { streamed, streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
@@ -104,12 +104,12 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
     const prov = await loadProvenance(auth.orgId, [{ role: 'Earlier update', schedule: b.schedule, analysis: b.analysis, editsApplied: basis === 'scenario' ? b.editsApplied : 0 }, { role: 'Later update', schedule: a.schedule, analysis: a.analysis, editsApplied: basis === 'scenario' ? a.editsApplied : 0 }], auth.settings.quality)
     const buf = await exportComparisonXlsx(comparison, prov, marking)
-    return new NextResponse(buf as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
   }
   if (format === 'csv') {
     // A CSV cannot carry CUI markings: refused when either upload is CUI or classified.
     if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
-    return new NextResponse(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
+    return streamed(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
   }
   return streamedJson({ series: seriesOut, comparison, basis, kept })
 })

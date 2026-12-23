@@ -5,9 +5,12 @@
 //     level colors, indented names, collapsible outline, critical/non-critical bars, month/week scale.
 
 import ExcelJS from 'exceljs'
-import type { ConstraintType, GeneratedSchedule, ProgressMode } from '@/lib/planning/types'
+import type { ConstraintType, GeneratedSchedule, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { buildWbs, type WbsRow } from './wbs'
 import { fmtDate } from '@/lib/format'
+import { exactDurations } from './exact'
+import { isMinutePrecise } from '@/lib/planning/cpm-input'
+import { compileMinuteCalendar, MINUTES_PER_DAY } from '@/lib/planning/minute-calendar'
 import { criticalText, lagIsElapsed, num2 } from '@/lib/figures'
 import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
 import { markFilledSheet, markingRows, type ExportMarking } from './markings'
@@ -31,6 +34,9 @@ import { addProvenance, sourceBasis, sourceSha, type Provenance } from './proven
 
 const DATE_FMT = 'mm/dd/yyyy'
 const toDate = (iso?: string | null) => (iso ? new Date(iso.slice(0, 10) + 'T00:00:00Z') : null)
+
+/** Working every minute of every day, with no day off. */
+const aroundTheClock = (c: WorkCalendar) => !c.holidays.length && !c.exceptions?.length && new Set(c.workDays).size === 7 && compileMinuteCalendar(c).perWorkDay === MINUTES_PER_DAY
 
 /** MS Project predecessor strings ("3FS+2 days,7SS") of every activity; a lag that runs around the clock is "+2 edays". */
 function mspPredecessors(s: GeneratedSchedule, rowOf: Map<string, number>): Map<string, string> {
@@ -75,8 +81,14 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   if (mspOff) msp.getRow(mspOff + 1).values = mspCols.map(c => c.header)
   const calById = new Map(s.calendars.map(c => [c.id, c]))
   const calOf = (a: GeneratedSchedule['activities'][number]) => calById.get(a.calendarId || s.defaultCalendarId)
-  // Every day of the week and no holidays: MS Project's elapsed days, whatever the calendar is called.
-  const elapsed = (a: GeneratedSchedule['activities'][number]) => { const c = calOf(a); return !!c && c.workDays.length === 7 && !c.holidays.length }
+  // Work that never stops is written in MS Project's elapsed days (24 hours each), whatever the calendar counts as a
+  // day. So are the calendar days of a RunF9 plan (an agency review: every day, no hours given, planned in whole days).
+  // On any other calendar "days" are the work days of the Task Calendar column.
+  const calendarDays = (c: WorkCalendar) => !isMinutePrecise(s.options) && new Set(c.workDays).size === 7 && !c.holidays.length && !c.workTimes?.length && !c.dayTimes?.length && !c.exceptions?.length
+  const duration = (a: GeneratedSchedule['activities'][number]) => {
+    const c = calOf(a)
+    return c && aroundTheClock(c) ? `${num2(exactDurations(a, c).original / MINUTES_PER_DAY)} edays` : `${num2(a.duration)} ${c && calendarDays(c) ? 'edays' : 'days'}`
+  }
   const rowOf = new Map<string, number>()
   rows.forEach((r, i) => { if (r.activity) rowOf.set(r.activity.id, i + 1) })
   const preds = mspPredecessors(s, rowOf)
@@ -84,7 +96,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
     const a = r.activity
     msp.addRow({
       id: i + 1, name: r.name, lvl: r.level, wbs: r.kind === 'wbs' ? r.code : r.wbsCode,
-      dur: a ? (a.type === 'milestone' ? '0 days' : `${num2(a.duration)} ${elapsed(a) ? 'edays' : 'days'}`) : '',
+      dur: a ? (a.type === 'milestone' ? '0 days' : duration(a)) : '',
       pred: a ? preds.get(a.id) ?? '' : '', code: a ? a.code : '', notes: a ? a.rationale.summary : '', cal: a ? calOf(a)?.name ?? '' : '',
     })
   })
@@ -175,7 +187,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
     ['Best fidelity: use the .xer export (File › Import › Primavera PM XER) — it carries calendars, WBS, constraints and logic.'],
     ['Spreadsheet route: File › Import › Spreadsheet (XLSX). Sheets TASK, TASKPRED and PROJWBS follow P6\'s layout (field names in row 1, titles in row 2). Map the fields on first import and save the template.'],
     [''],
-    ['Durations are in work days on each activity\'s calendar; "edays" / 7-day calendar items are calendar days (agency reviews, fabrication).'],
+    ['Durations are in work days on each activity\'s calendar, named in the Task Calendar column; "edays" are elapsed days of 24 hours, for work that never stops and for calendar days (agency reviews, fabrication).'],
     ...(mk ? [[''], [`${mk.banner} markings: every sheet starts with ${readmeOff} marking rows. Delete them from a copy only if your import tool requires the field names in row 1, and keep the marked original.`]] : []),
   ]
   lines.forEach(l => readme.addRow(l))

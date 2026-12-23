@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { compactSchedule, expandSchedule } from './schedule-compact'
 import { streamed, streamedJson } from './server/stream-response'
@@ -32,5 +33,9 @@ describe('large answers', () => {
     expect(sizes.length).toBeGreaterThan(10)
     expect(Buffer.from(await res.arrayBuffer()).equals(body)).toBe(true)
     expect(await streamedJson({ a: 'é' }).json()).toEqual({ a: 'é' })
+  })
+  it('every answer that grows with the schedule is streamed: the comparison and windows downloads too', () => {
+    for (const route of ['compare', 'windows', '[id]/export', '[id]/package', '[id]/report', '[id]/evm'])
+      expect(readFileSync(new URL(`../app/api/schedules/${route}/route.ts`, import.meta.url), 'utf8'), route).not.toMatch(/new NextResponse\(/)
   })
 })

@@ -11,7 +11,7 @@ export function mdText(text: string): string {
   return text
     .replace(/\\(?=[\\`*_[\]<>|])/g, '\\\\')
     .replace(/[*`|]/g, '\\$&')
-    .replace(/(?<![\p{L}\p{N}_])_|_(?![\p{L}\p{N}_])/gu, '\\_')
+    .replace(/(?<![\p{L}\p{N}_])_+|_+(?![\p{L}\p{N}_])/gu, run => '\\_'.repeat(run.length))
     .replace(/\[(?=[^\]]*\]\()/g, '\\[').replace(/<(?=https?:)/gi, '\\<')
 }
 /** Escaped characters out of the way of the Markdown patterns; `showEscapes` puts them back without their backslash. */

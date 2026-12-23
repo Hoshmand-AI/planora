@@ -14,6 +14,7 @@ import { windowDriverRows, windowsTableRows, WINDOWS_COLUMNS } from '@/lib/analy
 import { fmtDate, fmtDates } from '@/lib/format'
 import { EVM_PRINCIPLE_NOTE, percentTypeLabel, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
 import type { ScheduleOptions } from '@/lib/planning/types'
+import { constraintText } from '@/lib/planning/uploaded-edits'
 import { neutralizeFormula } from './csv'
 import { ELAPSED_NOTE, isCriticalBy, lagIsElapsed, lagText, num2 } from '@/lib/figures'
 import { addProvenance, type Provenance } from './provenance'
@@ -188,7 +189,7 @@ export function lookaheadRows(activities: Activity[], relationships: Relationshi
         const st = p.actualFinish || p.status === 'complete' ? 'done' : p.actualStart ? 'in progress' : 'open'
         return `${p.activityId} ${r.type}${lagText(r.lag, lagIsElapsed(r, options))} (${st})`
       }).filter(Boolean).join(', '),
-      constraint: a.constraintType ? `${a.constraintType}${a.constraintDate ? ` ${fmtDate(a.constraintDate)}` : ''}` : '',
+      constraint: fmtDates(constraintText(a)),
     }))
 }
 

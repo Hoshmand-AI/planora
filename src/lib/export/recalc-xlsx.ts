@@ -7,7 +7,8 @@ import ExcelJS from 'exceljs'
 import type { Activity, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { describeDifference } from '@/lib/analysis/recalc-warning'
-import { fmtDate } from '@/lib/format'
+import { fmtDate, fmtDates } from '@/lib/format'
+import { constraintText } from '@/lib/planning/uploaded-edits'
 import { addAnalysisSheet, type AnalysisColumn } from './analysis-xlsx'
 import { markFilledSheet, type ExportMarking } from './markings'
 import { addProvenance, type Provenance } from './provenance'
@@ -39,7 +40,7 @@ export function recalcRows(rc: Recalc, activities: Activity[], schedule: Pick<Sc
     return {
       code: x.code, name: x.name, status: a ? STATUS[a.status] ?? '' : '', fileStart: x.fileStart ?? null, runf9Start: x.runf9Start ?? null, startDiff,
       fileFinish: x.fileFinish ?? null, runf9Finish: x.runf9Finish ?? null, finishDiff, fileFloat: x.fileFloat ?? null, runf9Float: x.runf9Float ?? null, floatDiff,
-      calendar: calName(a), constraint: a?.constraintType ? `${a.constraintType}${a.constraintDate ? ` ${fmtDate(a.constraintDate)}` : ''}` : '',
+      calendar: calName(a), constraint: a ? fmtDates(constraintText(a)) : '',
       detail: describeDifference(x).replace(`${x.code}: `, ''),
       largest: Math.max(...[startDiff, finishDiff, floatDiff].map(v => Math.abs(v ?? 0))),
     }

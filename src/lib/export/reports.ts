@@ -30,6 +30,7 @@ import { provenanceMarkdown, type Provenance } from './provenance'
 import { evmMarkdown, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
 import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
+import { constraintText } from '@/lib/planning/uploaded-edits'
 import { fileBaselineLabel } from '@/lib/analysis/baseline'
 import { criticalText, ELAPSED_NOTE, isCriticalBy, lagIsElapsed, lagText, num2 } from '@/lib/figures'
 import { mdText } from '@/lib/md-text'
@@ -210,7 +211,7 @@ function criticalPath(r: ReportInput): string[] {
   const opens = r.activities.filter(a => isWork(a) && open(a))
   const opts = r.schedule.options, critical = opens.filter(a => isCriticalBy(a, opts))
   const near = opens.filter(a => a.totalFloat > 0 && a.totalFloat <= 10).sort((x, y) => x.totalFloat - y.totalFloat)
-  const constrained = opens.filter(a => a.constraintType)
+  const constrained = opens.filter(a => constraintText(a))
   // Work the schedule's own rule already calls critical is not also near-critical.
   const nearCritical = near.filter(a => !isCriticalBy(a, opts))
   const preds = new Map<string, Relationship[]>()
@@ -251,7 +252,7 @@ function criticalPath(r: ReportInput): string[] {
         const k = flags.get(a.id)
         return [i + 1, a.activityId, a.name, linkInto(a, i), a.status === 'in_progress' ? `${num2(a.remainingDuration)} rem.` : a.duration,
           d(fc.start), fc.logic ? `${d(fc.finish)} (logic; ${d(a.earlyFinish)} as scheduled)` : d(fc.finish), a.totalFloat,
-          k ? `**${k.type} ${d(k.date)}: ${flagText(k)}**` : a.constraintType ? `${a.constraintType} ${d(a.constraintDate)}` : '']
+          k ? `**${k.type} ${d(k.date)}: ${flagText(k)}**` : fmtDates(constraintText(a))]
       })), '',
     ...(path.some(a => forecastOf(r, a).logic) ? ['_Start/finish: the logic-driven date where an overruled mandatory constraint on or upstream of the activity holds the scheduled date (shown after it)._', ''] : []),
     '## 3. All driving branches to the finish',
@@ -264,7 +265,10 @@ function criticalPath(r: ReportInput): string[] {
       ...([...path.flatMap(p => preds.get(p.id) ?? []), ...branches.links.map(x => x.rel)].some(x => x.lag && lagIsElapsed(x, opts)) ? ['', `_${ELAPSED_NOTE}_`] : []),
     ] : ['_Relationship free float was not calculated for this schedule (no logic)._']), '',
     '## 4. Near-critical activities (1–10 work days of float)', table(['ID', 'Activity', 'Finish', 'Float (wd)'], nearCritical.slice(0, 30).map(a => [a.activityId, a.name, d(a.earlyFinish), a.totalFloat])), '',
-    '## 5. Constraints on open work', table(['ID', 'Activity', 'Constraint', 'Date', 'Float (wd)'], constrained.map(a => [a.activityId, a.name, a.constraintType, d(a.constraintDate), a.totalFloat])), '',
+    '## 5. Constraints on open work', table(['ID', 'Activity', 'Constraint', 'Date', 'Float (wd)'], constrained.flatMap(a => [
+      ...(a.constraintType && a.constraintDate ? [[a.activityId, a.name, a.constraintType, d(a.constraintDate), a.totalFloat]] : []),
+      ...(a.constraint2Type && a.constraint2Date ? [[a.activityId, a.name, `${a.constraint2Type} (second${a.constraintType === 'MSO' || a.constraintType === 'MFO' ? ', not used beside a mandatory one' : ''})`, d(a.constraint2Date), a.totalFloat]] : []),
+    ])), '',
     '## 6. Mandatory constraints that overrule logic',
     r.analysis.violations.length ? table(['Activity', 'Type', 'Constraint date', 'Logic date (predecessor-driven)', 'Work days hidden (constraint to logic date)'], r.analysis.violations.map(v => [codeOf(r, v.id), v.type, d(v.constraintDate), d(v.logicDate), v.days])) : '_None._',
   ]

@@ -58,6 +58,17 @@ export function assumedFinishOf(a: { earlyFinish?: string | null; baselineFinish
 /** The whole-day calculation's rounding of a duration, the same for every caller. */
 export const wholeDays = (days: number): number => Math.max(0, Math.round(Number(days) || 0))
 
+/** What a value in days changed by, to the hundredth shown: 8.91 − 12.79 is −3.88, not −3.879999999999999. */
+export const dayDelta = (before: number, after: number): number => Math.round((after - before) * 100) / 100 || 0
+
+/**
+ * Two readings of a duration to compare: to the hundredth of a day when both updates gave minutes, else in whole days,
+ * because an upload from before RunF9 kept hours holds rounded ones.
+ */
+export function comparableDays(before: Pick<Activity, 'durationMinutes'>, after: Pick<Activity, 'durationMinutes'>): (days: number) => number {
+  return before.durationMinutes != null && after.durationMinutes != null ? d => Math.round(d * 100) / 100 : Math.round
+}
+
 type RemainingFields = Pick<Activity, 'status' | 'activityType' | 'duration' | 'remainingDuration' | 'actualFinish'> & Pick<Activity, 'durationMinutes' | 'remainingMinutes'>
 /**
  * Remaining work days the CPM schedules an open activity on (undefined = its original duration): the

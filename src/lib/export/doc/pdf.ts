@@ -288,7 +288,7 @@ export async function renderDocumentPdf(markdown: string, meta: DocumentMeta): P
     y -= 6
     page.drawLine({ start: { x: MX, y }, end: { x: SHORT - MX, y }, thickness: 0.8, color: HAIR })
     y -= 12
-    if (leavesOut(markdown)) { writeLines(textLines([{ text: LEFT_OUT }], 8.5, width()), 8.5, NOTE, MX); y -= 6 }
+    if (leavesOut(markdown, pdfText(markdown))) { writeLines(textLines([{ text: LEFT_OUT }], 8.5, width()), 8.5, NOTE, MX); y -= 6 }
   }
 
   for (const [n, sec] of sections.entries()) {
