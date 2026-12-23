@@ -12,6 +12,7 @@ import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } 
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
 import { addDaysIso } from '@/lib/parsers/types'
+import { shiftHoursIfDifferent } from '@/lib/parsers/p6-common'
 import { keepInTarget, keepOriginal, readUploadSource } from '@/lib/storage/upload-source'
 import { effectiveUploadLimit, tooLargeMessage } from '@/lib/upload-limit'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
@@ -261,7 +262,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     })
     const warnings = [...parsed.warnings]
     for (const cal of parsed.calendars) {
-      const n = normalizeCalendar({ name: cal.name, workDays: cal.workDays, hoursPerDay: cal.hoursPerDay })
+      // Named by the shift it works: its hours-per-day setting is only how days are shown.
+      const n = normalizeCalendar({ name: cal.name, workDays: cal.workDays, hoursPerDay: (parsed.options && shiftHoursIfDifferent(cal)) || cal.hoursPerDay })
       cal.sourceName = cal.sourceName || cal.name
       cal.canonical = n.canonical
       if (n.conflict) warnings.push(`Calendar "${cal.name}": ${n.conflict}`)
