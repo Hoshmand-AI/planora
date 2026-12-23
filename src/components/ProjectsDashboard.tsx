@@ -50,7 +50,7 @@ const openItems = (r: PortfolioRow) => r.alerts.filter(a => a.severity !== 'info
 
 /** Project ID and Project are always the first two columns; the rest are in the reader's order. */
 const COLS: Record<Col, { label: string; num?: boolean }> = {
-  projectId: { label: 'Project ID' }, name: { label: 'Project' }, status: { label: 'Status' }, open: { label: 'Open items' },
+  projectId: { label: 'Project ID' }, name: { label: 'Project' }, status: { label: 'Status' }, open: { label: 'Schedule warnings' },
   finish: { label: 'Forecast finish', num: true }, required: { label: 'Required finish', num: true }, variance: { label: 'Variance', num: true },
   dataDate: { label: 'Data date', num: true }, start: { label: 'Start', num: true }, progress: { label: 'Complete', num: true }, uploads: { label: 'Uploads', num: true },
   addedBy: { label: 'Added by' }, addedAt: { label: 'Date added', num: true },
@@ -394,15 +394,16 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
         </td>
       )
       case 'status': return <td key={c} className="px-3 py-3 whitespace-nowrap"><span className="inline-flex items-center gap-1.5 text-warm-700"><span className={`w-2 h-2 rounded-full ${st.dot}`} aria-hidden />{st.label}</span></td>
+      // Counts the reasons behind the status, not the alerts of the Daily Brief ("to act on", "to watch"), so it has its own words.
       case 'open': {
-        const act = items.filter(a => a.severity === 'error').length, watch = items.length - act
+        const serious = items.filter(a => a.severity === 'error').length, check = items.length - serious
         return (
           <td key={c} className="px-3 py-3 whitespace-nowrap">
             {items.length === 0 ? <span className="text-warm-600">None</span> : (
               <button type="button" aria-expanded={openFor === key(r)} aria-controls={`open-${key(r)}`} onClick={() => setOpenFor(openFor === key(r) ? null : key(r))}
                 className="pressable inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-warm-100">
-                {act > 0 && <span className="rounded-lg bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">{act} to act on</span>}
-                {watch > 0 && <span className="rounded-lg bg-status-attention-bg px-2 py-0.5 text-caption font-semibold text-status-attention">{watch} to watch</span>}
+                {serious > 0 && <span className="rounded-lg bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">{serious} serious</span>}
+                {check > 0 && <span className="rounded-lg bg-status-attention-bg px-2 py-0.5 text-caption font-semibold text-status-attention">{check} to check</span>}
                 <ChevronDown size={14} aria-hidden="true" className={`text-warm-600 transition-transform ${openFor === key(r) ? 'rotate-180' : ''}`} />
               </button>
             )}
@@ -478,7 +479,7 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
                       <ul className="max-w-[900px] space-y-1.5">
                         {items.map((a, i) => (
                           <li key={`${a.code}-${i}`} className="flex items-start gap-3">
-                            <span className={`mt-px flex-shrink-0 w-[62px] rounded-lg px-2 py-0.5 text-center text-caption font-semibold ${a.severity === 'error' ? 'bg-status-at-risk-bg text-status-at-risk' : 'bg-status-attention-bg text-status-attention'}`}>{a.severity === 'error' ? 'Act' : 'Watch'}</span>
+                            <span className={`mt-px flex-shrink-0 w-[68px] rounded-lg px-2 py-0.5 text-center text-caption font-semibold ${a.severity === 'error' ? 'bg-status-at-risk-bg text-status-at-risk' : 'bg-status-attention-bg text-status-attention'}`}>{a.severity === 'error' ? 'Serious' : 'Check'}</span>
                             <p className="min-w-0 flex-1 text-body leading-snug text-warm-700 pt-0.5 whitespace-normal">{fmtDates(a.text)}</p>
                           </li>
                         ))}

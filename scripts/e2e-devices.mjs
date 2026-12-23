@@ -215,6 +215,35 @@ for (const name of DEVICES) {
     const nav = await page.getByRole('navigation', { name: 'Main (mobile)' }).isVisible()
     if (!nav) fail(name, 'bottom navigation missing'); else console.log('   ✓ bottom navigation visible')
   }
+  // Uploading by keyboard: each step puts the focus on its heading, and Escape closes the window. The file reports progress
+  // and has no data date, so RunF9 asks before it imports. Once is enough: it adds a project.
+  if (name === 'Desktop Chrome') {
+    await page.goto(BASE + '/dashboard', { waitUntil: 'networkidle' })
+    if (await page.getByText(/\d+ to (act on|watch)$/).count()) fail(name, 'Projects uses the words of the Daily Brief for its own count')
+    const dialog = page.getByRole('dialog', { name: /Upload a schedule|Before it is imported|Schedule imported/ })
+    const at = () => page.evaluate(() => { const e = document.activeElement; return `${e.tagName} ${e.tagName === 'H2' ? e.textContent : ''}`.trim() })
+    const open = async () => {
+      await page.goto(BASE + '/dashboard/plan', { waitUntil: 'networkidle' })
+      await page.getByRole('button', { name: 'Choose a file' }).click(); await dialog.waitFor()
+      await dialog.locator('input[type=file]').setInputFiles({ name: 'Keyboard Job.csv', mimeType: 'text/csv', buffer: Buffer.from('Activity ID,Activity Name,Original Duration,Start,Finish,% Complete,Actual Start,Predecessors\nA1,Dig,10,2026-03-02,2026-03-13,50,2026-03-02,\nA2,Pour,10,2026-03-16,2026-03-27,0,,A1\n') })
+      await dialog.getByRole('button', { name: 'Upload', exact: true }).focus(); await page.keyboard.press('Enter')
+      await dialog.getByRole('heading', { name: 'Before it is imported' }).waitFor(); await page.waitForTimeout(300)
+    }
+    await open()
+    if (await at() !== 'H2 Before it is imported') fail(name, `Upload: the focus is on ${await at()} when RunF9 asks a question`)
+    await page.keyboard.press('Shift+Tab')
+    if (!await dialog.evaluate(d => d.contains(document.activeElement))) fail(name, 'Upload: Shift+Tab from the heading leaves the window')
+    await dialog.getByRole('heading', { name: 'Before it is imported' }).focus()
+    await page.keyboard.press('Escape'); await page.waitForTimeout(500)
+    if (await dialog.count()) fail(name, 'Upload: Escape does not close the question')
+    await open()
+    await dialog.getByRole('button', { name: 'Import', exact: true }).focus(); await page.keyboard.press('Enter')
+    await dialog.getByRole('heading', { name: 'Schedule imported' }).waitFor(); await page.waitForTimeout(500)
+    if (await at() !== 'H2 Schedule imported') fail(name, `Upload: the focus is on ${await at()} after the import`)
+    if (out) await page.screenshot({ path: `${out}/Desktop-Chrome-imported.png` })
+    await page.keyboard.press('Escape'); await page.waitForTimeout(500)
+    if (await dialog.count()) fail(name, 'Upload: Escape does not close the result'); else console.log('   ✓ the upload window keeps the keyboard at every step')
+  }
   await ctx.close()
 }
 await browser.close()

@@ -46,9 +46,9 @@ const FROM_PLANNER = new Set(['p6_xer', 'p6_xml', 'ms_xml'])
 const td = 'px-2 py-1.5 border-b border-warm-200 align-top'
 const th = 'px-2 py-1.5 border-b border-warm-300 text-left font-semibold text-warm-600'
 
-export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false, options = null, sourceType = '', onCompared }: {
+export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, hasLogic = true, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false, options = null, sourceType = '', onCompared }: {
   scheduleId: string; progressMode: 'retained' | 'override'; inHistory: boolean; onChanged: () => void
-  version?: string; classification?: string | null; origin?: string | null; historyOverride?: boolean; canEdit?: boolean; editsCount?: number
+  version?: string; classification?: string | null; /** The file has relationships */ hasLogic?: boolean; origin?: string | null; historyOverride?: boolean; canEdit?: boolean; editsCount?: number
   dataDate?: string | null; /** The file has no data date of its own, so it is entered here */ dataDateOpen?: boolean
   /** How the stored schedule is calculated (schedules.schedule_options); null = whole days */
   options?: ScheduleOptions | null; sourceType?: string
@@ -306,7 +306,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
       </Disclosure>
 
       <Disclosure key={`e${linked}`} tone="card" title="Export and original file" id="export" defaultOpen={linked === 'export'}>
-        <ExportFormats scheduleId={scheduleId} classification={classification} basis={basis} editsCount={editsCount} />
+        <ExportFormats scheduleId={scheduleId} classification={classification} hasLogic={hasLogic} basis={basis} editsCount={editsCount} />
       </Disclosure>
 
       <Disclosure key={`s${linked}`} tone="card" title="How RunF9 schedules this file" id="calculation" defaultOpen={linked === 'calculation'}>

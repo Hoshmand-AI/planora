@@ -144,4 +144,13 @@ describe('portfolio', () => {
     // A plan with no published schedule cannot be put on a master schedule.
     expect(plans.find(r => r.id === 'p2')!.scheduleId).toBeNull()
   })
+  it('a project kept apart from another with the same P6 ID shows the ID in its file, without what RunF9 added to the key', () => {
+    const id = (over: Partial<Schedule>) => scheduleRow(sched(over), TODAY).projectId
+    expect(id({ name: 'Harbor Towers', projectCode: 'HTM-BL', projectKey: 'htm-bl#7396a51895b3' })).toBe('HTM-BL')
+    expect(id({ name: 'Harbor Towers', projectCode: 'HTM-BL', projectKey: 'htm-bl#7396a51895b3-2' })).toBe('HTM-BL')
+    expect(id({ name: 'Harbor Towers', projectCode: null, projectKey: 'htm-bl#7396a51895b3' })).toBe('HTM-BL')
+    // A Project ID that has a "#" of its own keeps it.
+    expect(id({ name: 'Harbor Towers', projectCode: 'HTM#2', projectKey: 'htm#2' })).toBe('HTM#2')
+    expect(id({ name: 'Harbor Towers', projectCode: 'HTM#7396a51895b3', projectKey: 'htm#7396a51895b3' })).toBe('HTM#7396a51895b3')
+  })
 })

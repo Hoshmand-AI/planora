@@ -8,6 +8,21 @@ export const projectIdOf = (s: { name: string; projectCode?: string | null }): s
 /** The title with its Project ID, wherever a project is chosen or named among others: several can carry one P6 name. */
 export const nameWithId = (s: { name: string; projectCode?: string | null }): string => (s.projectCode && s.projectCode !== s.name ? `${s.name} (${s.projectCode})` : s.name)
 
+type Listed = { name: string; projectCode?: string | null; projectKey?: string | null; workspaceId?: string | null; dataDate?: string | null }
+/** The first upload listed of each project: one update series in one workspace, or one name and ID for uploads filed under none. */
+export function onePerProject<T extends Listed>(uploads: T[]): T[] {
+  const seen = new Set<string>()
+  return uploads.filter(s => {
+    const k = JSON.stringify(s.projectKey ? [s.workspaceId ?? null, s.projectKey] : [s.name, s.projectCode ?? '', null])
+    return !seen.has(k) && !!seen.add(k)
+  })
+}
+/** What tells a project from others of the list with its name: its Project ID, and the data date where that is the same too. */
+export function toldApartBy(s: Listed, list: Listed[]): { projectCode: string | null; dataDate: string | null } {
+  const same = list.filter(x => x !== s && x.name === s.name)
+  return { projectCode: same.length ? s.projectCode ?? null : null, dataDate: same.some(x => (x.projectCode ?? '') === (s.projectCode ?? '')) ? s.dataDate ?? null : null }
+}
+
 /** Title and Project ID of an upload. An update keeps the name its project already has, so a project is never renamed by a file. */
 export function projectNames(file: { projectName: string; projectsInFile?: { name: string; imported: boolean }[] | null }, project?: { name: string; projectCode?: string | null } | null): { name: string; projectCode: string | null } {
   if (project) return { name: project.name, projectCode: project.projectCode ?? null }

@@ -73,8 +73,11 @@ export interface PortfolioRow {
 export const assignedProjectId = (id: string) => `RF-${id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase()}`
 /** The project ID from the contractor's file, when the upload's series key is one and not just the project's name. */
 function fileProjectId(s: Schedule): string | null {
-  const k = (s.projectKey || '').trim()
-  if (s.projectCode && s.projectCode.trim().toLowerCase() === k) return s.projectCode
+  const code = s.projectCode?.trim().toLowerCase(), own = (s.projectKey || '').trim()
+  if (code && code === own) return s.projectCode!
+  // A project kept apart from another with the same ID has "#" and part of a file hash after it (upload-keys.ts): that part is RunF9's.
+  const k = own.replace(/(#[0-9a-f]{12}(-\d+)?)+$/, '')
+  if (code && code === k) return s.projectCode!
   if (!k || k === s.name.trim().toLowerCase() || k.length > 40) return null
   return k.toUpperCase()
 }
