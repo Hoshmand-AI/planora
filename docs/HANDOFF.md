@@ -1,73 +1,27 @@
-# Handoff: where the work stands (11/18/2026)
+# Handoff: where the work stands (12/23/2026)
 
 Read this first, then `CLAUDE.md` (the shipping rules) and `README.md` (conventions).
 
-## The request being worked on
+## What this release is
 
-The owner's twelve-item list for the public page and the product:
+"Improve RunF9 as far as it can go", ahead of a private beta with professional P6 schedulers: an eight-angle audit (75 confirmed findings), the fixes, the strongest missing features, and several rounds of independent review of the combined build. Schema 35.
 
-1. Headline "Construction schedules, calculated and explained" → "Construction schedules, analyzed and explained."
-2. Remove "Construction Schedule Analysis - Private beta, by invitation".
-3. Users can upload a PDF, Word, Excel or PowerPoint schedule and it is analyzed; the hero text says so.
-4. Pricing: remove the membership plans; enterprise-style "Request a demo" instead.
-5. Remove the hero's "Request access" button and "See the Daily Brief" link.
-6. Every timeline uses three colours: blue completed, green remaining (forecast / not started), red critical (Primavera P6's convention).
-7. Checks beyond DCMA: other industry methods (PSP, PMI-SP, USACE and so on), researched.
-8. Sample report: remove "See plans and request access" and "RunF9 writes this for your own schedule in seconds."
-9. The morning brief gets the showcase format: tabs, RunF9 logo, a higher-end header.
-10. Remove "And 3 more to watch in the product."
-11. Say the product reads meeting transcripts, drawings and daily notes; Procore and Kahua "coming soon".
-12. A project can store one schedule as the baseline (all uploads compared against it) and one more (for example last month) to compare the current schedule with.
+- **Calculation** (`src/lib/planning/cpm.ts`, `minute-calendar.ts`, `cpm-input.ts`): P6 and MS Project files are calculated to the minute on each calendar's own shifts, with the file's lag calendar, second constraints, suspend / resume, external dates and critical definition. Every recalculation builds its input in `cpm-input.ts`; a test fails when a caller does not. Plans built in RunF9 and spreadsheets stay in whole days.
+- **Existing uploads** (`src/lib/server/reread.ts`): an upload read by an older version is read again in place from its kept original the first time it is used. **Raise `ANALYSIS_ENGINE` in `schedule-analysis.ts` whenever a parser or calculation change should correct stored uploads.**
+- **Finish** (`src/lib/analysis/finish-position.ts`): the one source of the forecast, the required date and the days late on every screen, email and report. A file's Must Finish By is held against the last activity; a date typed in RunF9, or the milestone's own constraint, against the contract milestone.
+- **Baseline** (`src/lib/analysis/baseline.ts`, `seriesBaselineFrom`): one rule for the Overview, reports and the master schedule.
+- **Uploads** (`src/lib/server/upload-series.ts`, `schedule-import.ts`): one transaction, compressed sending, questions only when needed, updates join the project they are added to.
+- **Markings** (`src/lib/server/classification.ts`): a CUI or classified marking covers the whole project; use `projectClassification`.
+- **Reports** (`src/lib/export/doc/`): PDF and Word from one block model; monthly update package; PDF Gantt for uploads. Text from files goes through `mdText()`, figures through `src/lib/figures.ts`, downloads through `attachment()`, large answers through `streamedJson()`.
+- **Screens:** Gantt chart in `src/components/gantt/`, Help and feedback in `HelpPanel.tsx`, the guide in `src/app/dashboard/help/page.tsx` (keep it true when behaviour changes).
 
-## Status
+## Not done, worth doing next
 
-### Live in production (PR 176, merged as `ada2405`, schema 29)
-
-Items 1, 2, 3, 4, 5, 8, 10, 11 and 12 are live, plus the parts of 6, 7 and 9 listed below. See https://github.com/Hoshmand-AI/planora/pull/176 for the full table.
-
-- **3:** Word (.docx) and PowerPoint (.pptx) import is new (`src/lib/parsers/office-parser.ts`); PDF, Excel and CSV already worked. Old `.doc`/`.ppt` are refused with a message.
-- **6:** `bar` colour tokens in `tailwind.config.js` (done `#2B63C1`, todo `#12A37F`, critical `#C81E1E`), applied to the Gantt chart, plan builder, Overview ribbon, Excel export and the public page.
-- **7 (first part):** the landing tile reads "DCMA + GAO" and names AACE 52R-06 and EIA-748 with a no-affiliation note. DCMA runs on every upload; GAO runs in the Standards view.
-- **9 (first part):** the public showcase only.
-- **11:** Procore and Kahua are shown as "Coming soon … Not available yet" (no connector code exists).
-- **12:** "Kept for this project" under Analysis tools. Migration 29 adds `project_schedule_roles`; the API is `GET/PUT /api/schedules/{id}/roles`. The baseline applies to uploads dated on or after it, unless an upload has its own chosen baseline. The stored comparison schedule is the default for "what changed" only for uploads that come after it.
-
-### Pushed to `claude/eloquent-tesla-6gzy4k`, NOT merged, NO pull request yet
-
-Head `970ca06`, three changes on top of `main`:
-
-1. **`df26cca` License wording inside the app, and the F9 picture's blue (item 6).**
-   - Members no longer see "Plan: Free", "Enterprise plan" or "Upgrade" text. The Organization tab is now "License and data", and its section is "Your license". The 402 message now says "isn't included in your organization's license. To add it, contact support@hoshmand.ai."
-   - The limits themselves (`src/lib/server/entitlements.ts`) are unchanged; new organizations still start on `free` unless `RUNF9_DEFAULT_PLAN` is set.
-   - On the landing page's hero chart the blue part of each bar is now the share of that work area's activities that are finished, labelled "completed".
-2. **`3c37982` Two new standards rule packs (item 7).**
-   - `USACE_UFGS`: 10 rules drawn from UFGS 01 32 01.00 10 (Aug 2026), paragraphs 3.3.2, 3.3.8, 3.3.8.2, 3.3.11, 3.3.13, 3.3.16 and 3.5.4.3. It adds a new rule kind, `guide_specification`.
-   - `PMI_SCHEDULING`: 9 rules drawn from the PMI Practice Standard for Scheduling, 2nd edition, section 3.4.
-   - Both are run on their own from the Standards panel; the RunF9 Composite is unchanged (still GAO + DCMA, same version hash, pinned by a test).
-   - Files are in `src/lib/standards/` (`usace.ts`, `pmi.ts`, `shared.ts`, tests).
-   - PSP and PMI-SP certify people, not schedules, so they are deliberately not frameworks.
-3. **`1c995c8` The real Daily Brief in the showcase format (item 9).**
-   - `src/components/ProjectBrief.tsx`: a navy header with the logo, then four figures (forecast finish, required finish, % complete, alerts to act on), then tabs: Project manager, Field, Client, Email and meetings, What-ifs.
-   - The email (`src/lib/server/brief-digest.ts`, `email-template.ts`) gets the same header and figures and headed sections.
-   - New helper `src/lib/analysis/brief-figures.ts`.
-
-Checked on this head: `npx tsc --noEmit` is clean, and `npx vitest run` passes (2,523 tests, 19 skipped).
-**Not yet run on it:** `npm run build`, the e2e scripts, and the accessibility and device checks. The new brief layout has not been viewed in a browser or a mail client.
-
-## Next steps, in order
-
-1. **Product card:** add `UPDATES` lines to `src/lib/product-card.ts` (newest first, public-safe) for the USACE/PMI checks and the new brief layout. Then add rows to `docs/marketing/CLAIMS-REGISTER.md` if the landing page starts naming USACE or PMI.
-2. **Landing tile (optional):** say the Standards view can also run "checks drawn from USACE UFGS 01 32 01.00 10 and the PMI Practice Standard for Scheduling".
-   - Wording must be "drawn from", never "compliant with" or "certified".
-   - Keep the no-affiliation note.
-   - The tile is in `src/components/Landing.tsx` around the `DCMA + GAO` figure.
-3. **Run the checks locally against a server with Postgres** (see "Running it locally"): `npm run build`, then `scripts/e2e-smoke.mjs`, `e2e-devices.mjs`, `a11y-check.mjs`, `e2e-rag.mjs`, `e2e-security.mjs` and `e2e-baseline.mjs`. Several of them assert on the brief page and the Organization page.
-4. **Retake the landing pictures** if the Overview or brief screens they show changed (`public/landing/*.webp`).
-5. **Review, then ship:**
-   - Run a review of `git diff origin/main...HEAD`. The brief tabs' accessibility, the email in Gmail and Outlook, and USACE rule correctness deserve the most attention.
-   - Open a PR to `main`, wait for CI and the Vercel preview on its latest commit, read the review comments, then merge with a merge commit.
-   - Confirm https://runf9.ai/api/health shows the new release and `schema.current: true`, and that there are no runtime errors.
-   - Then reset the branch: `git fetch -q origin main && git checkout -q -B claude/eloquent-tesla-6gzy4k origin/main && git push -u origin claude/eloquent-tesla-6gzy4k`.
+- Parsing runs on the request thread. A worker with a time and memory limit would contain any slow file.
+- Nothing has been compared with a real P6 or MS Project installation, only with independent calculations. Beta testers' files are the first real check.
+- Not modelled, and said so at import: As Late As Possible, expected finish, the Actual Dates option, holidays inherited from a base calendar.
+- The landing pictures and `/sample-report` still show the older sample data center.
+- After an Instant Rollback, projects read again by this release can show mixed variances until the release returns; nothing is lost.
 
 ## Points the owner should decide
 
@@ -80,9 +34,7 @@ Checked on this head: `npx tsc --noEmit` is clean, and `npx vitest run` passes (
 5. **Earlier open items:**
    - The aerial picture source for the site map (USGS vs Esri). A 30-day sub-processor notice is needed for USGS; `RUNF9_SITE_IMAGERY=off` holds it.
    - Drawings as PDF.
-   - A Next.js upgrade for the reported vulnerability.
    - The numbers typeface (ask the owner first).
-   - The definition of the "required date" milestone.
 
 ## Known limits in what shipped
 
@@ -95,7 +47,7 @@ Checked on this head: `npx tsc --noEmit` is clean, and `npx vitest run` passes (
 ## Rules that must hold (from CLAUDE.md and the owner)
 
 - **Branch:** work on `claude/eloquent-tesla-6gzy4k` only, then PR to `main`. Never merge a red PR, and never skip or disable a test to get green. Never push an empty commit or close and reopen a PR to kick CI.
-- **Migrations:** additive, numbered migrations only, in `src/lib/migrations.ts`. 30 (`programs`, the master schedule) is the latest; the next is 31. Never edit a shipped one.
+- **Migrations:** additive, numbered migrations only, in `src/lib/migrations.ts`. 35 (`typed_labels_from_audit_log`) is the latest; the next is 36. Never edit a shipped one.
 - **API and audit:** every API handler uses `api({ permission })`, `publicApi()` or `scimApi()`; `audit()` records material actions; never log secrets or prompt content.
 - **Data:** all firm data is scoped by `org_id`; raw SQL via `pg`.
 - **Styling:**
@@ -116,7 +68,7 @@ Checked on this head: `npx tsc --noEmit` is clean, and `npx vitest run` passes (
 service postgresql start
 # a database per run, owned by role runf9 (password runf9)
 su postgres -c "psql -qc 'CREATE DATABASE runf9dev OWNER runf9'"
-npm run build   # ends with a "known security vulnerability, upgrade Next.js" notice after building; the output is usable
+npm run build
 DATABASE_URL=postgres://runf9:runf9@localhost:5432/runf9dev JWT_SECRET=local-only RUNF9_AI_MODE=offline \
 RUNF9_DEFAULT_PLAN=pro RUNF9_SIGNUP=open RUNF9_ALLOW_INSECURE_WEBHOOKS=1 RUNF9_ALLOW_INSECURE_OIDC=1 \
 RUNF9_EMAIL_OUTBOX=/tmp/outbox CRON_SECRET=ci-only-cron-secret RUNF9_BRIEF_HOUR_UTC=0 PORT=3000 npm start &
