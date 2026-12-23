@@ -139,7 +139,7 @@ network, whatever these settings say ([../security/CUI-HANDLING.md](../security/
 | Variable | Default | Purpose |
 |---|---|---|
 | `RUNF9_SIGNUP` | `invite_only` (private beta) | `invite_only`: after the first account, sign-up requires an invitation (SSO or SCIM into a verified domain still provisions members), and signing in requires beta access (accounts that existed when migration 18 ran keep it). `open`: anyone may create an organization and the sign-in gate is off. |
-| `RUNF9_PLATFORM_ADMINS` | — | Comma-separated operator emails. Operators always pass the beta gate and can invite new firms and revoke a person's beta access under **Beta access** (`/dashboard/platform`). |
+| `RUNF9_PLATFORM_ADMINS` | — | Comma-separated operator emails. Operators always pass the beta gate and can invite new firms and revoke a person's beta access under **Beta access** (`/dashboard/platform`). **Set it to read feedback:** what members send from Help and feedback is listed only there, and with no operator nobody can read it (the dialog says so). |
 | `RUNF9_ACCESS_REQUEST_EMAIL` | — | Address for the "Request access" links on the landing and sign-in pages (hidden when unset). |
 | `RUNF9_DEFAULT_PLAN` | `free` | Plan for organizations created from now on (`free`, `pro`, `enterprise`); see `src/lib/server/entitlements.ts`. Change an existing organization with `scripts/set-plan.mjs`. |
 | `NODE_EXTRA_CA_CERTS` | — | Standard Node.js setting: a PEM bundle of private CAs to trust for an on-prem OpenID Connect provider or model host over HTTPS. |
@@ -151,6 +151,7 @@ network, whatever these settings say ([../security/CUI-HANDLING.md](../security/
 |---|---|
 | `RESEND_API_KEY` / `POSTMARK_TOKEN` | Cloud email providers. **Never called in air-gapped mode** (refused even if a key is set). Without a provider nothing is emailed: invitation links are shown to the admin to pass on, and email verification is reported as unavailable instead of blocking anyone. There is no SMTP option today. |
 | `EMAIL_FROM` | Sender address when a provider is set. |
+| `RUNF9_SUPPORT_EMAIL` | Where Help and feedback messages are emailed. Unset, or in air-gapped mode, none is emailed: messages stay in the database and are listed under **Beta access** for `RUNF9_PLATFORM_ADMINS`. Needs an email provider above. Text left on a project marked CUI or classified is never emailed. |
 | `RUNF9_EMAIL_OUTBOX` | Tests only: writes emails as JSON files to a folder. |
 | `RUNF9_ALERT_WEBHOOK_URL` | Security alerts (lockouts, MFA turned off, role/SSO/ownership changes, organization exports, new API keys, failed audit verification). Outside air-gapped mode, webhook and alert destinations must be public HTTPS addresses (private and internal addresses are refused to prevent SSRF). In air-gapped mode the rule is inverted: only HTTPS receivers inside your network that are listed in `RUNF9_ALLOWED_HOSTS`. Unset, each alert is written to the application log as a `security alert` line that your log collector can forward. |
 | `RUNF9_ALLOW_INSECURE_WEBHOOKS` | Tests only: allows `http://` and private webhook destinations. Never set in production. |
