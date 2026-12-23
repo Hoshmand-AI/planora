@@ -37,6 +37,7 @@ import type { BaselineSource } from './baseline'
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber } from '@/lib/planning/calendar'
 import type { ActivityCostRecord, CostSourceKind, EvPercentType } from '@/lib/parsers/costs'
 import { fmtDate } from '@/lib/format'
+import { mdText } from '@/lib/md-text'
 import { seriesPeriods } from './windows'
 import { EVM_PRINCIPLE_NOTE, fmtMoney, percentTypeLabel } from './evm-format'
 
@@ -537,7 +538,7 @@ export function evmMarkdown(e: EvmAnalysis | null | undefined, trend?: EvmTrendP
   if (!e || e.status === 'not_available' || !e.metrics) return []
   const m = e.metrics
   const $ = (n: number | null | undefined) => fmtMoney(n, e.currency)
-  const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/')
+  const cell = (v: unknown) => mdText(String(v ?? '—').replace(/\s+/g, ' '))
   const t = (head: string[], rows: unknown[][]) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n')
   const es = e.earnedSchedule
   const flagged = e.checks.filter(c => c.result === 'flag')

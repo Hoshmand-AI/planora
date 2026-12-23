@@ -16,7 +16,7 @@ export const compareSide = (d: LoadedUpdate): CompareSide => ({
   activities: d.fileActivities, relationships: d.relationships, longestPath: d.analysis.longestPathSet ?? d.analysis.longestPath,
   finishMilestone: d.analysis.finishMilestone ? { code: d.analysis.finishMilestone.code, forecastFinish: d.analysis.finishMilestone.forecastFinish } : null,
   calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId, violations: d.analysis.violations ?? [],
-  logicLongestPath: d.cpm?.logicLongestPath ?? [], logicFinish: d.cpm?.logicFinish ?? null,
+  logicLongestPath: d.cpm?.logicLongestPath ?? [], logicFinish: d.cpm?.logicFinish ?? null, options: d.schedule.options ?? null,
 })
 const windowUpdate = (d: LoadedUpdate): WindowUpdate => ({ schedule: d.schedule, activities: d.activities, relationships: d.relationships, analysis: d.analysis })
 

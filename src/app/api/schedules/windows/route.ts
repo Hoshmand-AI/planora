@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { streamed, streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
@@ -59,14 +60,14 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     // A CSV cannot carry CUI markings.
     if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
     const rows = windowsTableRows(w).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, WINDOWS_COLUMNS.find(c => c.key === k)?.date && typeof v === 'string' ? fmtDate(v) : v])))
-    return new NextResponse(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
+    return streamed(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
   }
   if (format === 'xlsx') {
     const prov = await loadProvenance(auth.orgId, updates.map(d => ({ role: `${d.schedule.version}`, schedule: d.schedule, analysis: d.analysis, editsApplied: basis === 'scenario' ? d.editsApplied : 0 })), auth.settings.quality)
     const buf = await exportWindowsXlsx(w, prov, schedule.name, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
-    return new NextResponse(buf as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
   }
   const superseded = new Set(w.series.flatMap(p => p.superseded.map(x => x.id)))
   const perDate = new Map(w.series.map(p => [p.dataDate, p.uploads]))
-  return NextResponse.json({ basis, windows: w, series: updates.map(d => ({ id: d.schedule.id, version: d.schedule.version, dataDate: d.schedule.dataDate, superseded: superseded.has(d.schedule.id), uploadsWithDataDate: perDate.get(d.schedule.dataDate) ?? 1 })) })
+  return streamedJson({ basis, windows: w, series: updates.map(d => ({ id: d.schedule.id, version: d.schedule.version, dataDate: d.schedule.dataDate, superseded: superseded.has(d.schedule.id), uploadsWithDataDate: perDate.get(d.schedule.dataDate) ?? 1 })) })
 })

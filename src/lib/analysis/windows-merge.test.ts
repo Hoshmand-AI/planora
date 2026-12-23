@@ -47,6 +47,31 @@ describe('windows attribution at a merge', () => {
     expect(w.movement).toBe(14)
     expect(by).toEqual({ B: 14 })
   })
+  it('a predecessor finished late is named on the first open activity, where its days arise', () => {
+    const links: Link[] = [['A', 'B'], ['B', 'F900']]
+    const before = update([{ activityId: 'A', duration: 10 }, { activityId: 'B', duration: 10 }, FIN], links)
+    // Forecast to finish 02/12/2027; it finished 02/19, a week late.
+    const after = update([{ activityId: 'A', duration: 10, status: 'complete', actualStart: '2027-02-01', actualFinish: '2027-02-19', percentComplete: 100, remainingDuration: 0 }, { activityId: 'B', duration: 10 }, FIN], links, '2027-02-22')
+    const { w, by } = shares(before, after)
+    expect(by).toEqual({ B: 7 })
+    expect(w.drivers[0].changes[0].detail).toBe('completed predecessor A finished 02/19/2027, forecast 02/12/2027')
+  })
+  it('a late predecessor that another one outlasted is not named: the activity only did not start', () => {
+    // A was forecast 02/12 and finished 02/19; A2 was forecast 02/26 and finished on 02/26. B waits past both.
+    const links: Link[] = [['A', 'B'], ['A2', 'B'], ['B', 'F900']]
+    const done = (activityId: string, duration: number, actualFinish: string): Partial<Activity> => ({ activityId, duration, status: 'complete', actualStart: '2027-02-01', actualFinish, percentComplete: 100, remainingDuration: 0 })
+    const before = update([{ activityId: 'A', duration: 10 }, { activityId: 'A2', duration: 20 }, { activityId: 'B', duration: 10 }, FIN], links)
+    const reasons = (a: string, a2: string) => shares(before, update([done('A', 10, a), done('A2', 20, a2), { activityId: 'B', duration: 10 }, FIN], links, '2027-03-08')).w.drivers.flatMap(d => d.changes.map(c => c.detail))
+    const waited = 'forecast to start 03/01/2027 but not started by the data date 03/08/2027'
+    expect(reasons('2027-02-19', '2027-02-26')).toEqual([waited])
+    // On the same day as the one that was on time it cost nothing either.
+    expect(reasons('2027-02-26', '2027-02-26')).toEqual([waited])
+    // Finished on the Saturday: work could still start on the Monday it was forecast.
+    expect(reasons('2027-02-27', '2027-02-26')).toEqual([waited])
+    // Past A2 it did hold B, and of two late ones the later is named.
+    expect(reasons('2027-03-03', '2027-02-26')).toEqual(['completed predecessor A finished 03/03/2027, forecast 02/12/2027', waited])
+    expect(reasons('2027-03-02', '2027-03-04')).toEqual(['completed predecessor A2 finished 03/04/2027, forecast 02/26/2027', waited])
+  })
   it('a slip that stays inside the float moves nothing', () => {
     const { by, w } = shares(net(20, 25, 10), net(24, 25, 12))
     expect(w.movement).toBe(4)

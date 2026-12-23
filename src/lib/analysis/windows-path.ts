@@ -61,9 +61,8 @@ function shift(t: number, lag: number, c: CompiledCalendar): number {
   return lag > 0 ? c.add(c.next(t), lag - 1) + 1 : c.add(c.prev(t - 1), lag + 1)
 }
 
-export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare[] {
-  const steps = path.filter(c => dayOf(L.get(c), 'finish') != null && dayOf(L.get(c), 'start') != null)
-  const inE = (c: string) => dayOf(E.get(c), 'finish') != null && dayOf(E.get(c), 'start') != null
+/** Where activities of the earlier update would sit when held by given predecessor dates. */
+function placement(E: PathNet) {
   const cal = (net: PathNet, a: Activity) => compileCalendar(net.calendar(a))
   const floorOf = (net: PathNet) => (net.floor ? toDayNumber(net.floor) : NONE)
 
@@ -111,6 +110,26 @@ export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare
     const off = own - placeRaw(n, at, E.into(n).map(l => gate(l, E)), floorOf(E), false)
     return (gates: ({ start: number; finish: number } | null)[], floor = NONE, free = true) => placeRaw(n, at, gates, floor, free) + (Number.isFinite(off) ? off : 0)
   }
+  return { floorOf, gate, placer }
+}
+
+/**
+ * The relationships that hold `code` in the later update: no other predecessor's later date puts it later, and that
+ * date is past where the earlier update forecast it. Empty when it could still have run as forecast.
+ */
+export function holdingLinks(code: string, E: PathNet, L: PathNet): PathLink[] {
+  const was = dayOf(E.get(code), 'finish')
+  if (was == null || dayOf(E.get(code), 'start') == null) return []
+  const { gate, placer } = placement(E), place = placer(code, 'finish')
+  const held = L.into(code).map(l => ({ l, at: place([gate(l, L)]) }))
+  const latest = Math.max(...held.map(x => x.at))
+  return latest > was ? held.filter(x => x.at === latest).map(x => x.l) : []
+}
+
+export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare[] {
+  const steps = path.filter(c => dayOf(L.get(c), 'finish') != null && dayOf(L.get(c), 'start') != null)
+  const inE = (c: string) => dayOf(E.get(c), 'finish') != null && dayOf(E.get(c), 'start') != null
+  const { floorOf, gate, placer } = placement(E)
   /** Where n would be with its earlier logic (less the `skip` links) and own data, but its predecessors' later dates. */
   const withLaterPredecessors = (n: string, place: ReturnType<typeof placer>, skip: PathLink[] = []) =>
     place(E.into(n).filter(l => !skip.includes(l)).map(l => gate(l, L)), L.get(n)?.actualStart ? floorOf(E) : Math.max(floorOf(E), floorOf(L)), false)

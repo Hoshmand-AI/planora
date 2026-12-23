@@ -5,13 +5,14 @@
 import type { SraResult } from '@/lib/planning/sra'
 import type { GeneratedSchedule } from '@/lib/planning/types'
 import { fmtDates } from '@/lib/format'
+import { mdText } from '@/lib/md-text'
 import { finishPath } from '@/lib/planning/finish-path'
 import { findingsFor, headlineForecast, type Evaluation } from '@/lib/planning/evaluation'
 import type { ExpertReview } from '@/lib/db'
 import { PROJECT_TYPE_LABELS, isCivilType } from '@/lib/planning/types'
 import type { ProjectProfile } from '@/lib/planning/types'
 
-const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ')
+const esc = (s: string) => mdText(s.replace(/\n/g, ' '))
 
 export function basisOfSchedule(opts: {
   planName: string

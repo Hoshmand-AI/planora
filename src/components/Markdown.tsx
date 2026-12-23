@@ -1,10 +1,12 @@
 /**
  * Renders the small Markdown subset RunF9's reports and Ask AI answers use (headings, paragraphs,
  * bullet and numbered lists, pipe tables, **bold**, _italic_ / *italic*, `code`) as React elements.
+ * A backslash makes the next character plain text (src/lib/md-text.ts), so names print as the file writes them.
  * No HTML is ever injected: model output and document text stay plain text nodes.
  */
 import { Fragment, type ReactNode } from 'react'
 import { fmtDates } from '@/lib/format'
+import { hideEscapes, showEscapes } from '@/lib/md-text'
 
 function inline(text: string, keyBase: string): ReactNode[] {
   const out: ReactNode[] = []
@@ -14,14 +16,14 @@ function inline(text: string, keyBase: string): ReactNode[] {
   let m: RegExpExecArray | null
   let i = 0
   while ((m = re.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index))
+    if (m.index > last) out.push(showEscapes(text.slice(last, m.index)))
     const k = `${keyBase}-${i++}`
     if (m[1] !== undefined) out.push(<strong key={k} className="font-semibold text-ink">{inline(m[1], k)}</strong>)
-    else if (m[2] !== undefined) out.push(<code key={k} className="font-mono bg-warm-200/60 rounded px-1">{m[2]}</code>)
+    else if (m[2] !== undefined) out.push(<code key={k} className="font-mono bg-warm-200/60 rounded px-1">{showEscapes(m[2])}</code>)
     else out.push(<em key={k}>{inline(m[3] ?? m[4], k)}</em>)
     last = m.index + m[0].length
   }
-  if (last < text.length) out.push(text.slice(last))
+  if (last < text.length) out.push(showEscapes(text.slice(last)))
   return out
 }
 
@@ -29,7 +31,7 @@ const cells = (row: string) => row.trim().replace(/^\|/, '').replace(/\|$/, '').
 const isTableSep = (l: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l)
 
 export function Markdown({ text, className = '' }: { text: string; className?: string }) {
-  const lines = fmtDates(text).replace(/\r\n/g, '\n').split('\n')
+  const lines = hideEscapes(fmtDates(text)).replace(/\r\n/g, '\n').split('\n')
   const blocks: ReactNode[] = []
   let i = 0
   let para: string[] = []
@@ -47,7 +49,7 @@ export function Markdown({ text, className = '' }: { text: string; className?: s
       i++
       while (i < lines.length && !/^\s*```/.test(lines[i])) { body.push(lines[i]); i++ }
       i++
-      blocks.push(<pre key={`c${blocks.length}`} className="whitespace-pre-wrap font-mono text-caption bg-warm-200/50 rounded-md p-3">{body.join('\n')}</pre>)
+      blocks.push(<pre key={`c${blocks.length}`} className="whitespace-pre-wrap font-mono text-caption bg-warm-200/50 rounded-md p-3">{showEscapes(body.join('\n'))}</pre>)
       continue
     }
     // A line of only dashes, asterisks or underscores is a divider, not text.

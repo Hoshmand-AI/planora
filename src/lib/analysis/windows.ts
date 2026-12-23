@@ -47,8 +47,10 @@ import { completeSchedule, scheduledRemaining, type CompletionResult } from '@/l
 import { comparableDays, dayDelta, isMinutePrecise } from '@/lib/planning/cpm-input'
 import { constraintText, sameConstraints } from '@/lib/planning/uploaded-edits'
 import { countWorkDaysInclusive, defaultCalendar } from '@/lib/planning/calendar'
-import { attributePath, type PathLink, type PathNet } from '@/lib/analysis/windows-path'
+import { attributePath, holdingLinks, type PathLink, type PathNet } from '@/lib/analysis/windows-path'
 import { baselineExecution, roundIndex } from '@/lib/analysis/dcma'
+import { lagIsElapsed, num2 } from '@/lib/figures'
+import { mdText } from '@/lib/md-text'
 import { fmtDate, fmtDates } from '@/lib/format'
 
 export interface WindowUpdate {
@@ -421,9 +423,10 @@ function roundToTotal(parts: number[], total: number): number[] {
   return out
 }
 
-function relsInto(u: WindowUpdate, codeOf: Map<string, string>, code: string): Map<string, number> {
-  const m = new Map<string, number>()
-  for (const r of u.relationships) if (codeOf.get(r.successorId) === code) m.set(`${codeOf.get(r.predecessorId)} ${r.type}`, r.lag)
+/** Links into an activity with their lags in days, "3ed" where the lag runs around the clock. */
+function relsInto(u: WindowUpdate, codeOf: Map<string, string>, code: string): Map<string, string> {
+  const m = new Map<string, string>()
+  for (const r of u.relationships) if (codeOf.get(r.successorId) === code) m.set(`${codeOf.get(r.predecessorId)} ${r.type}`, `${num2(r.lag)}${r.lag && lagIsElapsed(r, u.schedule.options) ? 'ed' : ''}`)
   return m
 }
 
@@ -464,7 +467,7 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
   }
   const bi = relsInto(E, P.eCode, code), ai = relsInto(L, P.lCode, code)
   const lg: string[] = []
-  for (const [k, lag] of ai) if (!bi.has(k)) lg.push(`+${k}${lag ? ` lag ${lag}` : ''}`); else if (bi.get(k) !== lag) lg.push(`lag ${k} ${bi.get(k)} → ${lag}`)
+  for (const [k, lag] of ai) if (!bi.has(k)) lg.push(`+${k}${lag !== '0' ? ` lag ${lag}` : ''}`); else if (bi.get(k) !== lag) lg.push(`lag ${k} ${bi.get(k)} → ${lag}`)
   for (const [k] of bi) if (!ai.has(k)) lg.push(`−${k}`)
   if (lg.length) out.push({ kind: 'logic', detail: `predecessors ${lg.slice(0, 4).join(', ')}${lg.length > 4 ? ` and ${lg.length - 4} more` : ''}` })
   const ck = (a: Activity) => fmtDates(constraintText(a) ?? 'none')
@@ -473,6 +476,24 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
   if (calKey(cn(E, e)) !== calKey(cn(L, l))) out.push({ kind: 'calendar', detail: `calendar "${cn(E, e)}" → "${cn(L, l)}"` })
   return out
 }
+
+/**
+ * The completed predecessor whose late finish (or, for a start link, start) held the activity: of all its predecessors
+ * none held it longer, and it could no longer run as forecast. The driving path holds open work only, so the days such
+ * a finish cost arise at the first open activity after it. A late predecessor that something else outlasted is not named.
+ */
+function latePredecessor(P: Pair, code: string, E: PathNet, L: PathNet): DriverChange | null {
+  for (const l of holdingLinks(code, E, L)) {
+    const a = P.lBy.get(l.p), f = E.get(l.p)
+    if (!a?.actualFinish || !f || P.eBy.get(l.p)?.actualFinish) continue
+    const start = l.type === 'SS' || l.type === 'SF'
+    const now = (start ? a.actualStart : a.actualFinish)?.slice(0, 10), was = (start ? f.actualStart || f.earlyStart : f.actualFinish || f.earlyFinish)?.slice(0, 10)
+    if (now && was && now > was) return { kind: 'progress', detail: `completed predecessor ${l.p} ${start ? 'started' : 'finished'} ${fmtDate(now)}, forecast ${fmtDate(was)}` }
+  }
+  return null
+}
+/** Said only where the activity slipped and nothing about its own work, logic or constraint explains it. */
+const withLatePredecessor = (changes: DriverChange[], days: number, late: DriverChange | null) => (late && days > 0 && changes.every(c => c.kind === 'progress') ? [late, ...changes] : changes)
 
 const pathCodes = (res: CompletionResult, code: string | null): string[] => {
   const ids = res.cpm?.longestPath ?? []
@@ -525,7 +546,7 @@ function pathDrivers(P: Pair, path: string[], e0: Step, l1: Step, hiddenAt: Set<
   const eBy = new Map(e0.res.activities.map(a => [a.activityId, a])), lBy = new Map(l1.res.activities.map(a => [a.activityId, a]))
   return attributePath(path, before, after).map(({ code, days, workDays, absorbed, at }) => ({
     code, name: P.lBy.get(code)?.name ?? P.eBy.get(code)?.name ?? code, days, workDays,
-    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: driverChanges(P, code, eBy),
+    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: withLatePredecessor(driverChanges(P, code, eBy), days, latePredecessor(P, code, before, after)),
     hiddenBy: path.slice(Math.max(0, path.indexOf(at))).find(x => hiddenAt.has(x)) ?? null,
     ...(absorbed ? { absorbed } : {}),
   }))
@@ -766,12 +787,12 @@ export const WINDOWS_COLUMNS: { key: string; label: string; date?: boolean }[] =
 
 /** Markdown section for the variance report (dates via fmt, MM/DD/YYYY). */
 export function windowsMarkdown(w: WindowsAnalysis, fmt: (d: string | null | undefined) => string): string[] {
-  const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
+  const cell = (v: unknown) => mdText(String(v ?? '—').replace(/\s+/g, ' '))
   const table = (head: string[], rows: unknown[][]) => rows.length ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n') : '_None._'
   const out = [
     // First, because these dates differ from the ones the schedule page shows for the same update.
     ...w.windows.filter(x => x.precisionNote).flatMap(x => [`**Window ${x.window}:** ${x.precisionNote}`, '']),
-    `Finish measured on ${w.finishCode ? `${w.finishCode}${w.finishName ? ` ${w.finishName}` : ''}` : 'the project forecast finish'} (logic-driven: mandatory constraints cannot hide delay). Each window applies the later update's progress to the earlier update's logic (half-step) and recalculates, then the later update's added/deleted activities (with the links that replace them), logic, durations, constraints and calendars, credited symmetrically (average of both orders).`, '',
+    `Finish measured on ${w.finishCode ? `${mdText(`${w.finishCode}${w.finishName ? ` ${w.finishName}` : ''}`)}` : 'the project forecast finish'} (logic-driven: mandatory constraints cannot hide delay). Each window applies the later update's progress to the earlier update's logic (half-step) and recalculates, then the later update's added/deleted activities (with the links that replace them), logic, durations, constraints and calendars, credited symmetrically (average of both orders).`, '',
     table(['#', 'Earlier (data date)', 'Later (data date)', 'Finish before → after', 'Movement (cd)', 'As scheduled (cd)', 'Progress', 'Added/deleted', 'Logic', 'Durations', 'Constraints', 'Calendars', 'Driving path (later)'],
       w.windows.map(x => [x.window, `${x.before.version} (${fmt(x.before.dataDate)})`, `${x.after.version} (${fmt(x.after.dataDate)})`, `${fmt(x.before.finish)} → ${fmt(x.after.finish)}`,
         signed(x.movement), signed(x.asScheduled.movement), signed(x.attribution?.progress), signed(x.attribution?.addedDeleted), signed(x.attribution?.revisions.logic), signed(x.attribution?.revisions.durations),
@@ -780,16 +801,16 @@ export function windowsMarkdown(w: WindowsAnalysis, fmt: (d: string | null | und
   const drv = w.windows.filter(x => x.drivers.length || x.unattributed)
   if (drv.length) {
     out.push('', 'Driving activities (calendar days; work days on the activity\'s calendar):', '')
-    for (const x of drv) out.push(`- Window ${x.window}: ${[...x.drivers.map(driverText), ...(x.unattributed ? [`unattributed ${signed(x.unattributed)} cd`] : [])].join('; ')}`)
+    for (const x of drv) out.push(`- Window ${x.window}: ${mdText([...x.drivers.map(driverText), ...(x.unattributed ? [`unattributed ${signed(x.unattributed)} cd`] : [])].join('; '))}`)
   }
-  const notes = w.windows.flatMap(x => x.notes.filter(n => n !== x.precisionNote).map(n => `- Window ${x.window}: ${n}`))
+  const notes = w.windows.flatMap(x => x.notes.filter(n => n !== x.precisionNote).map(n => `- Window ${x.window}: ${mdText(n)}`))
   if (notes.length) out.push('', ...notes)
   return out
 }
 
 /** Markdown table: finish float, lowest float, BEI and missed tasks per update. */
 export function trendMarkdown(rows: TrendRow[], fmt: (d: string | null | undefined) => string): string[] {
-  const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
+  const cell = (v: unknown) => mdText(String(v ?? '—').replace(/\s+/g, ' '))
   if (!rows.length) return ['_None._']
   const head = ['Update', 'Data date', 'Finish forecast', 'Finish float (wd)', 'Lowest float (wd)', 'Negative-float activities', 'BEI', 'Missed tasks']
   return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`,

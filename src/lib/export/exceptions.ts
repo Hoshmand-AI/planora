@@ -101,6 +101,12 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
     if (s.assumptions.length) ex.add({ severity: 'info', entity: 'other', field: 'Assumptions', disposition: 'dropped', count: s.assumptions.length, message: 'Assumptions are in the Basis of Schedule narrative, not in this format' })
   }
 
+  // One constraint per activity is written by the spreadsheet formats, and lags as numbers of days.
+  const second = acts.filter(a => a.constraint2)
+  if (second.length && (format === 'csv' || format === 'xlsx-import' || format === 'xlsx-p6')) ex.add({ severity: 'loss', entity: 'constraint', field: 'Second constraint', disposition: 'dropped', count: second.length, examples: second.map(a => `${a.code} (${a.constraint2!.type} ${a.constraint2!.date})`), message: `P6's secondary constraint is not written to the ${label} export; the P6 XER keeps it` })
+  const around = s.links.filter(l => l.lag !== 0 && lagOptionOf(s, l) === '24h')
+  if (around.length && (format === 'csv' || format === 'xlsx-import')) ex.add({ severity: 'warning', entity: 'relationship', field: 'Elapsed lags', disposition: 'converted', count: around.length, message: 'Lags on a 24-hour calendar are written in elapsed days ("ed", "edays"). MS Project and RunF9 read them that way; in P6 set the lag calendar to 24 hours and enter them by hand' })
+
   switch (format) {
     case 'xer': {
       const extra = s.calendars.filter(c => c.extraWorkDays?.length)

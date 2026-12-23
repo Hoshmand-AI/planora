@@ -2,10 +2,11 @@
 // and the package's cover page. Pure.
 
 import { fmtDate } from '@/lib/format'
+import { mdText } from '@/lib/md-text'
 import { provenanceMarkdown, sourceBasis, sourceSha, type Provenance } from './provenance'
 import { REPORT_TITLES, type ReportType } from './reports'
 
-const cell = (v: string) => v.replace(/\|/g, '/').replace(/\s+/g, ' ')
+const cell = (v: string) => mdText(v.replace(/\s+/g, ' '))
 
 /**
  * One document from several reports: each report's title becomes a section heading and its headings go
@@ -47,7 +48,7 @@ export interface PackageFile { name: string; what: string; sha256: string }
 export function packageCover(o: { project: string; version: string; dataDate: string | null; forecastFinish: string | null; previous: string | null; prov: Provenance; files: PackageFile[]; notes: string[] }): string {
   const s = o.prov.sources[0]
   return [
-    `# Schedule update package — ${o.project} (${o.version})`, '',
+    `# Schedule update package — ${mdText(`${o.project} (${o.version})`)}`, '',
     '| Item | Value |', '|---|---|',
     `| Data date | ${o.dataDate ? fmtDate(o.dataDate) : 'Not set in the file'} |`,
     `| Forecast finish | ${o.forecastFinish ? fmtDate(o.forecastFinish) : '—'} |`,

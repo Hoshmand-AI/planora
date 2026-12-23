@@ -45,8 +45,10 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
   const add = (name: string, what: string, body: Buffer) => { entries.push({ name, data: body }); files.push({ name, what, sha256: sha(body) }) }
 
   const allowed = entitlementsFor(auth.plan).reports
+  const comparison = prev ? comparePair(prev, data) : null
+  const { dcma } = await assessScheduleDcma(data, auth.orgId, auth.settings.quality)
   const reports = []
-  for (const type of NARRATIVE.filter(t => allowed.includes(t))) reports.push({ type, markdown: await ruleBasedReport(auth, data, type, 'submitted') })
+  for (const type of NARRATIVE.filter(t => allowed.includes(t))) reports.push({ type, markdown: await ruleBasedReport(auth, data, type, 'submitted', { prev, comparison, dcma, provenance: prov }) })
   const narrative = combineReports(`Schedule update narrative — ${title}`, reports, prov)
   const meta = { title: `Schedule update narrative — ${title}`, marking, prepared }
   add(`2-${slug}-narrative.pdf`, 'Update narrative: executive summary, critical path, variance', (await renderDocument('pdf', narrative, meta)).body)
@@ -54,16 +56,15 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
 
   const g = data.cpm ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, analysis) : null
   if (g) {
-    const { dcma } = await assessScheduleDcma(data, auth.orgId, auth.settings.quality)
     add(`3-${slug}-gantt.pdf`, 'Schedule layout with the data date and baseline', Buffer.from(await exportUploadGantt(g, title, analysis, { preparedBy: auth.name, marking, dcma })))
   } else notes.push('No schedule layout: the file has no relationships to schedule from.')
 
-  if (prev) {
+  if (prev && comparison) {
     const both = await loadProvenance(auth.orgId, [{ role: 'Earlier update', schedule: prev.schedule, analysis: prev.analysis }, { role: 'Later update', schedule, analysis }], auth.settings.quality)
-    add(`4-${slug}-changes-since-${slugOf(prev.schedule.version)}.xlsx`, `Every change since ${prev.schedule.version}`, await exportComparisonXlsx(comparePair(prev, data), both, marking))
+    add(`4-${slug}-changes-since-${slugOf(prev.schedule.version)}.xlsx`, `Every change since ${prev.schedule.version}`, await exportComparisonXlsx(comparison, both, marking))
   } else notes.push('No comparison: this is the first update of the project in RunF9.')
 
-  if (schedule.dataDate) add(`5-${slug}-3-week-look-ahead.xlsx`, 'Work under way or starting in the next three weeks', await exportLookaheadXlsx(lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21), prov, { project: title, dataDate: schedule.dataDate, days: 21 }, marking))
+  if (schedule.dataDate) add(`5-${slug}-3-week-look-ahead.xlsx`, 'Work under way or starting in the next three weeks', await exportLookaheadXlsx(lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options), prov, { project: title, dataDate: schedule.dataDate, days: 21 }, marking))
   else notes.push('No look-ahead: the file has no data date.')
 
   // The schedule itself: the file exactly as uploaded, or for CUI a P6 file that carries the marking.

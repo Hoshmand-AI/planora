@@ -8,7 +8,7 @@
 import { BUILDING_SCOPE, DATA_CENTER_SCOPE, localDay, type SiteObservation } from './daily-brief'
 import { CIVIL_PROJECT_TYPES, type WorkCalendar } from '@/lib/planning/types'
 import { addCalendarDays, workDaysBetween } from '@/lib/planning/calendar'
-import { damagesFinding } from './liquidated-damages'
+import { damagesFinding, isCapOnly } from './liquidated-damages'
 
 export interface WatchChunk { documentId: string; title: string; docType: string; citation: string; text: string }
 export interface WatchActivity { id: string; code: string; name: string; wbs?: string | null; started: boolean; done: boolean; actualStart?: string | null; actualFinish?: string | null }
@@ -112,7 +112,8 @@ export function projectWatch(chunks: WatchChunk[], activities: WatchActivity[], 
           : ctx.openChangeItems > 0 ? `Written notice is due within ${n} days of a delay or change. ${ctx.openChangeItems} change item${ctx.openChangeItems === 1 ? ' is' : 's are'} open in the register: confirm notice was given for each.`
           : `Written notice is due within ${n} days of a delay or change. Nothing new on the project triggers it today.` })
     }
-    if (LD.test(s)) {
+    // A sentence that only sets the ceiling is read with the rate it follows, not as a clause of its own.
+    if (LD.test(s) && !(isCapOnly(s) && sentences(c.text).some(x => x !== s && LD.test(x) && !isCapOnly(x) && /\$\s?\d/.test(x)))) {
       // The exposure multiplies the daily amount by the days behind the required finish. A clause can tie damages to
       // another milestone ("Ready for Service of Data Hall 1"), so the sentence says what it assumed and points at the quote.
       const behind = Math.max(0, ctx.daysBehind ?? 0)
@@ -123,7 +124,7 @@ export function projectWatch(chunks: WatchChunk[], activities: WatchActivity[], 
       const sameAsTarget = !named || (ctx.target ? [...words(named)].filter(w => words(ctx.target!).has(w)).length >= 2 : /substantial completion|final completion|the work|the project/i.test(named))
       const appliesTo = sameAsTarget ? null : named
       const end = ctx.required && behind ? addCalendarDays(ctx.required.slice(0, 10), behind) : null
-      const f = damagesFinding(s, { behind, workDays: end && ctx.calendar ? workDaysBetween(ctx.required!.slice(0, 10), end, ctx.calendar) : null, calendarName: ctx.calendar?.name ?? null, appliesTo, target: ctx.target ?? null })
+      const f = damagesFinding(s, { behind, workDays: end && ctx.calendar ? workDaysBetween(ctx.required!.slice(0, 10), end, ctx.calendar) : null, calendarName: ctx.calendar?.name ?? null, appliesTo, target: ctx.target ?? null, nearby: c.text })
       push(`ld:${f.key}`, { ...src(c, s), kind: 'damages', perDay: f.perDay, exposure: f.exposure, rate: f.rate, exposureBasis: f.exposureBasis, appliesTo, active: behind > 0, text: f.text })
     }
     if (UPDATE.test(s) && PERIOD.test(s) && !/look[- ]?ahead/i.test(s)) {

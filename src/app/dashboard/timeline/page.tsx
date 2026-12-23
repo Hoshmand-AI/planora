@@ -14,6 +14,7 @@ import { useGanttView } from '@/components/gantt/useGanttView'
 import { cleanColumns, comparator, DEFAULT_COLUMNS, type ColumnId, type SortKey } from '@/lib/gantt/columns'
 import { activitiesByCode, at, buildGroups, DAY, depthOf, FILTERS, finishOf, flatten, hasRow, inWindow, pathTo, progressOf, searchTest, startOf, wbsPaths, windowOf, type Filter, type GanttActivity, type GanttLink, type Group, type Row, type WbsNode } from '@/lib/gantt/model'
 import { drivingChain } from '@/lib/planning/driving'
+import { expandSchedule } from '@/lib/schedule-compact'
 
 interface Impact { windowDays: number; changed: { id: string; code: string; name: string; what: string; before: string; after: string }[]; moved: { id: string; finishDays: number; startDays: number }[]; movedCount: number; finishMovedDays: number | null }
 interface Loaded { id: string; activities: GanttActivity[]; links: GanttLink[]; nodes: WbsNode[]; calendars: { id: string; name: string }[] }
@@ -42,8 +43,8 @@ function Timeline() {
     if (!selectedSchedule) return
     let live = true
     const id = selectedSchedule.id
-    fetch(`/api/schedules?id=${id}`)
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error('load'))))
+    fetch(`/api/schedules?id=${id}&compact=1`)
+      .then(r => (r.ok ? r.json().then(expandSchedule) : Promise.reject(new Error('load'))))
       .then(d => { if (live) setData({ id, activities: d.activities ?? [], links: d.relationships ?? [], nodes: d.wbsNodes ?? d.schedule?.wbsNodes ?? [], calendars: d.schedule?.calendars ?? [] }) })
       // A failed load is not an empty schedule: say so instead of "No activities".
       .catch(() => { if (live) setLoadError(true) })

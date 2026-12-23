@@ -17,7 +17,7 @@ import { orderSeries, pickDefaultBase, type ScheduleComparison } from '@/lib/ana
 import { analyzeWindows, type WindowsAnalysis } from '@/lib/analysis/windows'
 import { computeEvm, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
 import { editsSection, type ReportType } from '@/lib/export/reports'
-import { loadProvenance } from '@/lib/export/provenance'
+import { loadProvenance, type Provenance } from '@/lib/export/provenance'
 import { generateReport } from '@/lib/openai'
 import { fmtDates } from '@/lib/format'
 
@@ -46,11 +46,16 @@ export async function reportClassification(orgId: string, schedule: Pick<LoadedU
   } catch { return 'classified' as const }
 }
 
-export async function loadReportData(auth: Auth, data: LoadedUpdate, reportType: ReportType, basis: ScheduleBasis) {
+/** What several reports of one schedule have in common, worked out once (the monthly package writes three). */
+export interface ReportShared { prev?: LoadedUpdate | null; comparison?: ScheduleComparison | null; dcma?: Awaited<ReturnType<typeof assessScheduleDcma>>['dcma']; provenance?: Provenance }
+
+export async function loadReportData(auth: Auth, data: LoadedUpdate, reportType: ReportType, basis: ScheduleBasis, shared: ReportShared = {}) {
   const { schedule, activities, relationships, brief, hasLogic, analysis } = data
   // The previous upload of the same project, for the "since the last update" sections.
-  const prev = await previousUpdate(auth.orgId, schedule, basis)
-  const comparison: ScheduleComparison | null = prev ? comparePair(prev, data) : null
+  const prev = shared.prev !== undefined ? shared.prev : await previousUpdate(auth.orgId, schedule, basis)
+  const compared = shared.comparison !== undefined ? shared.comparison : prev ? comparePair(prev, data) : null
+  // Its own copy of the summary: the variance report adds a line to it below.
+  const comparison: ScheduleComparison | null = compared && { ...compared, summary: [...compared.summary] }
 
   // Variance report in an update series: windows analysis up to this update, and the float / BEI trend.
   let windows: WindowsAnalysis | null = null
@@ -75,9 +80,9 @@ export async function loadReportData(auth: Auth, data: LoadedUpdate, reportType:
   if (!evm && (reportType === 'variance' || reportType === 'executive_summary')) {
     evm = await evmInputFor(data, new CostCache(auth.orgId)).then(computeEvm).catch(() => null)
   }
-  const { dcma } = await assessScheduleDcma(data, auth.orgId, auth.settings.quality)
+  const dcma = shared.dcma ?? (await assessScheduleDcma(data, auth.orgId, auth.settings.quality)).dcma
   const evidence = {
-    provenance: await loadProvenance(auth.orgId, [{ schedule, analysis, editsApplied: basis === 'scenario' ? data.editsApplied : 0 }], auth.settings.quality),
+    provenance: shared.provenance ?? await loadProvenance(auth.orgId, [{ schedule, analysis, editsApplied: basis === 'scenario' ? data.editsApplied : 0 }], auth.settings.quality),
     windows,
     review: reportType === 'qa_qc' ? await getReviewState(schedule.id, auth.orgId) : null,
     linkFloat: data.cpm?.linkFloat ?? null,
@@ -96,8 +101,8 @@ export function finishReport(generated: string, data: LoadedUpdate, basis: Sched
 }
 
 /** A report written by RunF9's rules only (no model call), as Markdown. */
-export async function ruleBasedReport(auth: Auth, data: LoadedUpdate, reportType: ReportType, basis: ScheduleBasis): Promise<string> {
-  return finishReport(await generateReport(reportType, await loadReportData(auth, data, reportType, basis), { model: false }), data, basis)
+export async function ruleBasedReport(auth: Auth, data: LoadedUpdate, reportType: ReportType, basis: ScheduleBasis, shared?: ReportShared): Promise<string> {
+  return finishReport(await generateReport(reportType, await loadReportData(auth, data, reportType, basis, shared), { model: false }), data, basis)
 }
 
 /* ─── Seal ───────────────────────────────────────────── */

@@ -69,7 +69,7 @@ export function cleanParsedText<T extends ParsedSchedule>(parsed: T, source?: Bu
   let removed = 0
   const examples: string[] = []
   const example = (owner?: string) => { if (owner && examples.length < 5 && !examples.includes(owner)) examples.push(owner) }
-  if (source?.includes(0)) {
+  if (source && ['\u0000', '\ufffe', '\uffff'].some(c => source.includes(c))) {
     const ids = new Set(parsed.activities.map(a => a.activityId))
     for (const line of decodeRaw(source).split(/\r?\n/)) {
       const text = storableText(line)

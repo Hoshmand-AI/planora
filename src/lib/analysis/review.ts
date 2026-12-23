@@ -5,6 +5,7 @@
 // the QA/QC report. Pure validation and text, so it is unit tested.
 
 import { fmtDate, fmtDates } from '@/lib/format'
+import { mdText } from '@/lib/md-text'
 
 export const FINDING_DISPOSITIONS = ['accepted', 'exception', 'needs_revision'] as const
 export type FindingDisposition = typeof FINDING_DISPOSITIONS[number]
@@ -54,7 +55,7 @@ export function reviewMarkdown(
   review: ReviewState | null | undefined,
   labels: { dcma: { id: number; name: string; result: string }[]; questions: { id: string; question: string }[] },
 ): string[] {
-  const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
+  const cell = (v: unknown) => mdText(String(v ?? '—').replace(/\s+/g, ' '))
   if (!review || (!review.submission && !review.items.length)) return ['_No reviewer disposition recorded yet._']
   const out: string[] = []
   const s = review.submission

@@ -33,6 +33,8 @@ import { fmtDate, fmtDates } from '@/lib/format'
 import { finishLimitOf } from '@/lib/planning/contract-target'
 import { constraintText } from '@/lib/planning/uploaded-edits'
 import { fileBaselineLabel } from '@/lib/analysis/baseline'
+import { criticalText, ELAPSED_NOTE, isCriticalBy, lagIsElapsed, lagText, num2 } from '@/lib/figures'
+import { mdText } from '@/lib/md-text'
 
 export type ReportType = 'executive_summary' | 'critical_path' | 'variance' | 'qa_qc'
 export const REPORT_TITLES: Record<ReportType, string> = {
@@ -70,11 +72,15 @@ export interface ReportInput {
 const DAY = 86_400_000
 const calDays = (a: string | null | undefined, b: string | null | undefined) => (a && b ? Math.round((Date.parse(b) - Date.parse(a)) / DAY) : null)
 const d = (v: string | null | undefined) => (v ? fmtDate(v) : '—')
-const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${n}` : String(n))
-const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
-const table = (head: string[], rows: unknown[][]) => rows.length
-  ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n')
+const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${num2(n)}` : String(num2(n)))
+const line = (v: unknown) => String(typeof v === 'number' ? num2(v) : v ?? '—').replace(/\s+/g, ' ')
+/** A table of plain values: names print as the file writes them. `marked` columns hold RunF9's own Markdown (bold). */
+const tableWith = (marked: number[]) => (head: string[], rows: unknown[][]) => rows.length
+  ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map((v, i) => (marked.includes(i) ? line(v) : mdText(line(v)))).join(' | ')} |`)].join('\n')
   : '_None._'
+const table = tableWith([])
+/** Rows printed of a table with one row per activity: about 200 pages. A report stays small enough to send, open and render. */
+export const MAX_ACTIVITY_ROWS = 10_000
 const open = (a: Activity) => a.status !== 'complete' && !a.actualFinish
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
 const STATUS = { on_track: 'On track', attention: 'Watch', at_risk: 'At risk', complete: 'Complete', no_baseline: 'No baseline yet' } as const
@@ -90,7 +96,7 @@ function statusSection(r: ReportInput): string[] {
   const fm = an.finishMilestone
   const pos = finishPosition(an)
   return [
-    `**Status: ${STATUS[an.status] ?? an.status}.** ${an.statusReasons.join(' ') || (an.status === 'no_baseline' ? 'No negative float and no overruled constraints, but there is no baseline and no required finish to measure the forecast against.' : 'No negative float, no overruled constraints and no slip against the baseline.')}`,
+    `**Status: ${STATUS[an.status] ?? an.status}.** ${mdText(an.statusReasons.join(' ')) || (an.status === 'no_baseline' ? 'No negative float and no overruled constraints, but there is no baseline and no required finish to measure the forecast against.' : 'No negative float, no overruled constraints and no slip against the baseline.')}`,
     '',
     table(['Item', 'Value'], [
       ['Baseline', baselineLine(r).replace(/^Baseline:\s*/, '')],
@@ -107,12 +113,12 @@ function statusSection(r: ReportInput): string[] {
       ['Finish milestone', fm ? `${fm.code} ${fm.name}` : '—'],
       ['Finish milestone baseline / forecast', fm ? `${d(fm.baselineFinish)} / ${d(fm.forecastFinish)}` : '—'],
       ['Variance (calendar days, + = late)', signed(an.varianceDays)],
-      ['Lowest total float on open work (work days of that activity\'s calendar)', an.minFloat == null ? '—' : `${an.minFloat}${an.minFloatAt ? ` (${an.minFloatAt.code}, ${an.minFloatAt.calendar === 'own' ? 'own' : an.minFloatAt.calendar} calendar)` : ''}`],
+      ['Lowest total float on open work (work days of that activity\'s calendar)', an.minFloat == null ? '—' : `${num2(an.minFloat)}${an.minFloatAt ? ` (${an.minFloatAt.code}, ${an.minFloatAt.calendar === 'own' ? 'own' : an.minFloatAt.calendar} calendar)` : ''}`],
       ['Activities with negative float', an.negativeFloatCount],
       ['Scheduling of out-of-sequence progress', an.progressMode === 'retained' ? 'Retained logic' : 'Progress override'],
     ]),
     '',
-    `_Variance basis: ${an.varianceBasis}_`,
+    `_Variance basis: ${mdText(an.varianceBasis)}_`,
   ]
 }
 
@@ -176,10 +182,10 @@ function executiveSummary(r: ReportInput): string[] {
   const path = drivingPath(r)
   const failing = r.dcma.checks.filter(c => c.result === 'fail')
   return [
-    ...(r.brief ? ['## 1. Project overview', r.brief.summary, ''] : ['## 1. Project overview', `${r.schedule.name}, ${r.schedule.version}.`, '']),
+    ...(r.brief ? ['## 1. Project overview', mdText(r.brief.summary), ''] : ['## 1. Project overview', `${mdText(`${r.schedule.name}, ${r.schedule.version}`)}.`, '']),
     '## 2. Schedule status', ...statusSection(r), '',
     `Progress: ${done} of ${work.length} activities complete (${work.length ? Math.round((100 * done) / work.length) : 0}%).`, '',
-    ...(r.comparison ? ['## 3. Since the previous update', ...r.comparison.summary.map(x => `- ${x}`), ''] : ['## 3. Since the previous update', '_No earlier upload of this project to compare with._', '']),
+    ...(r.comparison ? ['## 3. Since the previous update', ...r.comparison.summary.map(x => `- ${mdText(x)}`), ''] : ['## 3. Since the previous update', '_No earlier upload of this project to compare with._', '']),
     '## 4. Key milestones', table(MILESTONE_HEAD, milestoneRows(r).slice(0, 15)), '',
     '## 5. Driving path (first 10 open activities)', table(['ID', 'Activity', 'Start', 'Finish', 'Float (wd)'], path.slice(0, 10).map(a => [a.activityId, a.name, d(a.earlyStart), d(a.earlyFinish), a.totalFloat])), '',
     `## 6. Next 14 days (${d(from)}–${d(to)})`, table(['ID', 'Activity', 'Start', 'Float (wd)'], next.slice(0, 15).map(a => [a.activityId, a.name, d(a.earlyStart), a.totalFloat])), '',
@@ -191,8 +197,8 @@ function executiveSummary(r: ReportInput): string[] {
 
 function issues(r: ReportInput, failing: DcmaReport['checks']): string[] {
   const out = [
-    ...r.analysis.violations.map(v => `- ${codeOf(r, v.id)}: mandatory ${v.type === 'MSO' ? 'start' : 'finish'} ${d(v.constraintDate)} overrules logic by ${v.days} work days (logic date ${d(v.logicDate)}).`),
-    ...failing.slice(0, 6).map(c => `- DCMA #${c.id} ${c.name} (${c.metric}): ${c.explanation}`),
+    ...r.analysis.violations.map(v => `- ${mdText(codeOf(r, v.id))}: mandatory ${v.type === 'MSO' ? 'start' : 'finish'} ${d(v.constraintDate)} overrules logic by ${v.days} work days (logic date ${d(v.logicDate)}).`),
+    ...failing.slice(0, 6).map(c => `- DCMA #${c.id} ${c.name} (${c.metric}): ${mdText(c.explanation)}`),
   ]
   if (r.analysis.recalc?.differing) out.push(`- ${r.analysis.recalc.differing} of ${r.analysis.recalc.compared} open activities carry dates or float in the file that differ from RunF9's recalculation${r.analysis.recalc.precision ? '' : ' by more than 1 day'}.`)
   return out.length ? out : ['_None found._']
@@ -206,15 +212,17 @@ function codeOf(r: ReportInput, id: string) {
 function criticalPath(r: ReportInput): string[] {
   const path = drivingPath(r)
   const opens = r.activities.filter(a => isWork(a) && open(a))
-  const critical = opens.filter(a => a.totalFloat <= 0)
+  const opts = r.schedule.options, critical = opens.filter(a => isCriticalBy(a, opts))
   const near = opens.filter(a => a.totalFloat > 0 && a.totalFloat <= 10).sort((x, y) => x.totalFloat - y.totalFloat)
   const constrained = opens.filter(a => constraintText(a))
+  // Work the schedule's own rule already calls critical is not also near-critical.
+  const nearCritical = near.filter(a => !isCriticalBy(a, opts))
   const preds = new Map<string, Relationship[]>()
-  for (const rel of r.relationships) preds.set(rel.successorId, [...(preds.get(rel.successorId) || []), rel])
+  for (const rel of r.relationships) { const l = preds.get(rel.successorId); if (l) l.push(rel); else preds.set(rel.successorId, [rel]) }
   const lf = r.linkFloat ?? null
   // How far the link is from moving its successor: 0 when it drives, an overrun first of all.
   const relGap = (rel: Relationship) => { const l = lf?.find(x => x.from === rel.predecessorId && x.to === rel.successorId && x.type === rel.type); return l ? (l.gap > 0 ? l.gap : Math.min(0, l.freeFloat)) : 1e9 }
-  const fmtRel = (p: Relationship) => `${p.type}${p.lag ? ` ${p.lag > 0 ? '+' : ''}${p.lag}d` : ''}`
+  const fmtRel = (p: Relationship) => [p.type, lagText(p.lag, lagIsElapsed(p, opts))].filter(Boolean).join(' ')
   // The relationship that actually drives each path activity: the one from the previous activity on
   // the path; with several between the same pair, the one that drives, else the closest to it.
   const linkInto = (a: Activity, i: number) => {
@@ -233,19 +241,19 @@ function criticalPath(r: ReportInput): string[] {
   const p6 = an.longestPath.filter(id => { const a = r.activities.find(x => x.id === id); return a && open(a) }).length
   return [
     '## 1. Summary',
-    `- ${dp?.basis === 'logic' ? 'Logic-driven path (mandatory constraints relaxed) to the finish' : 'Longest (driving) path to the finish'}: ${path.length} open activities, from ${path[0] ? `${path[0].activityId} ${path[0].name}` : '—'} to ${path.length ? `${path[path.length - 1].activityId} ${path[path.length - 1].name}` : '—'}.`,
+    `- ${dp?.basis === 'logic' ? 'Logic-driven path (mandatory constraints relaxed) to the finish' : 'Longest (driving) path to the finish'}: ${path.length} open activities, from ${path[0] ? mdText(`${path[0].activityId} ${path[0].name}`) : '—'} to ${path.length ? mdText(`${path[path.length - 1].activityId} ${path[path.length - 1].name}`) : '—'}.`,
     ...(dp?.constraints.length ? [`- Constraints on the driving path (flagged in the table): ${dp.constraints.map(c => `${c.code} (${flagText(c)})`).join('; ')}.${p6 < path.length ? ` P6's longest path stops at the constraint (${p6} open ${p6 === 1 ? 'activity' : 'activities'}); the path is traced back through it to the logic that feeds it.` : ''}`] : []),
     ...(dp?.openEnd ? [`- ${dp.openEnd.code} has no successor but drives the project finish (an open end).`] : []),
-    `- Critical (total float ≤ 0): ${critical.length} of ${opens.length} open activities (${opens.length ? Math.round((100 * critical.length) / opens.length) : 0}%).`,
-    `- Near-critical (1–10 work days of float): ${near.length}.`,
-    `- ${FINISH_LABELS.scheduled}: ${d(an.scheduledFinish ?? an.forecastFinish)}; ${FINISH_LABELS.logic.charAt(0).toLowerCase() + FINISH_LABELS.logic.slice(1)}: ${d(an.logicFinish ?? an.forecastFinish)}${an.mustFinishBy ? `; required ${d(an.mustFinishBy)}` : ''}. Lowest float on open work: ${an.minFloat ?? '—'} work days.`,
+    `- Critical (${opts?.criticalRule ? criticalText(opts) : 'total float ≤ 0'}): ${critical.length} of ${opens.length} open activities (${opens.length ? Math.round((100 * critical.length) / opens.length) : 0}%).`,
+    `- Near-critical (1–10 work days of float): ${nearCritical.length}.`,
+    `- ${FINISH_LABELS.scheduled}: ${d(an.scheduledFinish ?? an.forecastFinish)}; ${FINISH_LABELS.logic.charAt(0).toLowerCase() + FINISH_LABELS.logic.slice(1)}: ${d(an.logicFinish ?? an.forecastFinish)}${an.mustFinishBy ? `; required ${d(an.mustFinishBy)}` : ''}. Lowest float on open work: ${an.minFloat == null ? '—' : num2(an.minFloat)} work days.`,
     `- Out-of-sequence progress scheduled with ${r.analysis.progressMode === 'retained' ? 'retained logic' : 'progress override'}.`,
     '',
-    '## 2. Driving path in sequence', table(['#', 'ID', 'Activity', 'Relationship in', 'Duration (wd)', 'Start', 'Finish', 'Float (wd)', 'Constraint'],
+    '## 2. Driving path in sequence', tableWith([8])(['#', 'ID', 'Activity', 'Relationship in', 'Duration (wd)', 'Start', 'Finish', 'Float (wd)', 'Constraint'],
       path.map((a, i) => {
         const fc = forecastOf(r, a)
         const k = flags.get(a.id)
-        return [i + 1, a.activityId, a.name, linkInto(a, i), a.status === 'in_progress' ? `${a.remainingDuration} rem.` : a.duration,
+        return [i + 1, a.activityId, a.name, linkInto(a, i), a.status === 'in_progress' ? `${num2(a.remainingDuration)} rem.` : a.duration,
           d(fc.start), fc.logic ? `${d(fc.finish)} (logic; ${d(a.earlyFinish)} as scheduled)` : d(fc.finish), a.totalFloat,
           k ? `**${k.type} ${d(k.date)}: ${flagText(k)}**` : fmtDates(constraintText(a))]
       })), '',
@@ -257,8 +265,9 @@ function criticalPath(r: ReportInput): string[] {
         : `${branches.links.length} driving relationships reach the finish along a single chain (no ties).`,
       '',
       table(['Successor', 'Predecessor', 'Relationship', 'Rel. free float (wd)', 'On the path above'], branches.links.map(x => [`${x.succ.activityId} ${x.succ.name}`, `${x.pred.activityId} ${x.pred.name}`, fmtRel(x.rel), x.float, x.onPath ? 'yes' : 'tied branch'])),
+      ...([...path.flatMap(p => preds.get(p.id) ?? []), ...branches.links.map(x => x.rel)].some(x => x.lag && lagIsElapsed(x, opts)) ? ['', `_${ELAPSED_NOTE}_`] : []),
     ] : ['_Relationship free float was not calculated for this schedule (no logic)._']), '',
-    '## 4. Near-critical activities (1–10 work days of float)', table(['ID', 'Activity', 'Finish', 'Float (wd)'], near.slice(0, 30).map(a => [a.activityId, a.name, d(a.earlyFinish), a.totalFloat])), '',
+    '## 4. Near-critical activities (1–10 work days of float)', table(['ID', 'Activity', 'Finish', 'Float (wd)'], nearCritical.slice(0, 30).map(a => [a.activityId, a.name, d(a.earlyFinish), a.totalFloat])), '',
     '## 5. Constraints on open work', table(['ID', 'Activity', 'Constraint', 'Date', 'Float (wd)'], constrained.flatMap(a => [
       ...(a.constraintType && a.constraintDate ? [[a.activityId, a.name, a.constraintType, d(a.constraintDate), a.totalFloat]] : []),
       ...(a.constraint2Type && a.constraint2Date ? [[a.activityId, a.name, `${a.constraint2Type} (second${a.constraintType === 'MSO' || a.constraintType === 'MFO' ? ', not used beside a mandatory one' : ''})`, d(a.constraint2Date), a.totalFloat]] : []),
@@ -335,6 +344,9 @@ function variance(r: ReportInput): string[] {
   }).sort((x, y) => (x.finishVar == null ? 1 : 0) - (y.finishVar == null ? 1 : 0) || (y.finishVar ?? 0) - (x.finishVar ?? 0) || x.a.activityId.localeCompare(y.a.activityId))
   const c = r.comparison
   const w = r.windows
+  const shown = all.slice(0, MAX_ACTIVITY_ROWS), cut = all.length - shown.length
+  const lag = (n: number, elapsed?: boolean) => (elapsed && n ? `${num2(n)}ed` : num2(n))
+  const anyElapsed = !!c && [...c.logicAdded, ...c.logicDeleted, ...c.lagChanged].slice(0, 40).some(x => x.elapsed || ('beforeElapsed' in x && x.beforeElapsed))
   return [
     '## 1. Overall variance', ...statusSection(r), '',
     withBl.length ? `${withBl.length} of ${work.length} activities have a baseline (${baselineLine(r).replace(/^Baseline:\s*/, '')}): ${late.length} forecast or finished late, ${early.length} early, ${withBl.length - late.length - early.length} on time.`
@@ -344,19 +356,20 @@ function variance(r: ReportInput): string[] {
     '', '_Days late vs contract: forecast (or actual) minus the milestone\'s constraint date, or the required finish for the finish milestone; + = late._', '',
     '## 3. Finish variance by top-level WBS', table(['WBS', 'Activities', 'Complete', 'Latest baseline finish', 'Latest forecast finish', 'Finish variance (cd)', 'Activities late', 'Worst activity'],
       wbsRollup(r).map(g => [g.wbs, g.n, g.done, d(g.bl), d(g.forecast), signed(g.v), g.late, g.worst && g.worst.v! > 0 ? `${g.worst.a.activityId} (${signed(g.worst.v)})` : '—'])), '',
-    ...(withBl.length ? [`## 4. Activities finishing latest against baseline (all ${all.length} activities, by finish variance)`, table(['ID', 'Activity', 'WBS', 'BL start', 'Start', 'Start var (cd)', 'BL finish', 'Finish', 'Finish var (cd)', 'Float (wd)'],
-      all.map(x => [x.a.activityId, x.a.name, topWbs(x.a), d(x.a.baselineStart), d(x.s), signed(x.startVar), d(x.a.baselineFinish), d(x.f), signed(x.finishVar), open(x.a) ? x.a.totalFloat : 'done']))]
+    ...(withBl.length ? [`## 4. Activities finishing latest against baseline (${cut ? `first ${shown.length} of ${all.length}` : `all ${all.length}`} activities, by finish variance)`, ...(cut ? [`_The ${shown.length} latest against baseline are listed. The Excel downloads of this schedule have all ${all.length}._`, ''] : []), table(['ID', 'Activity', 'WBS', 'BL start', 'Start', 'Start var (cd)', 'BL finish', 'Finish', 'Finish var (cd)', 'Float (wd)'],
+      shown.map(x => [x.a.activityId, x.a.name, topWbs(x.a), d(x.a.baselineStart), d(x.s), signed(x.startVar), d(x.a.baselineFinish), d(x.f), signed(x.finishVar), open(x.a) ? x.a.totalFloat : 'done']))]
       // Without a baseline every variance would be a dash: say so instead of listing every activity.
       : ['## 4. Activities finishing latest against baseline', '_No activity has a baseline date, so there is no variance to list._']), '',
     '## 5. Change since the previous update',
     ...(c ? [
-      `Compared with ${c.before.version} (data date ${d(c.before.dataDate)}).`, '',
-      ...c.summary.map(x => `- ${x}`), '',
+      `Compared with ${mdText(c.before.version)} (data date ${d(c.before.dataDate)}).`, '',
+      ...c.summary.map(x => `- ${mdText(x)}`), '',
       '### Duration and constraint changes', table(['ID', 'Activity', 'Change', 'Before', 'After', 'Delta'], c.changes.filter(x => x.field === 'duration' || x.field === 'constraint' || x.field === 'calendar').slice(0, 30).map(x => [x.code, x.name, x.field, x.before, x.after, signed(x.delta)])), '',
       '### Largest float erosion', table(['ID', 'Activity', 'Float before (wd)', 'Float after (wd)', 'Change'], c.floatErosion.slice(0, 20).map(x => [x.code, x.name, x.before, x.after, x.delta])), '',
       '### Logic changes', table(['Change', 'Predecessor', 'Successor', 'Type', 'Lag'], [
-        ...c.logicAdded.map(x => ['added', x.pred, x.succ, x.type, x.lag]), ...c.logicDeleted.map(x => ['deleted', x.pred, x.succ, x.type, x.lag]),
-        ...c.lagChanged.map(x => ['lag changed', x.pred, x.succ, x.type, `${x.before} → ${x.after}`])].slice(0, 40)), '',
+        ...c.logicAdded.map(x => ['added', x.pred, x.succ, x.type, lag(x.lag, x.elapsed)]), ...c.logicDeleted.map(x => ['deleted', x.pred, x.succ, x.type, lag(x.lag, x.elapsed)]),
+        ...c.lagChanged.map(x => ['lag changed', x.pred, x.succ, x.type, `${lag(x.before, x.beforeElapsed)} → ${lag(x.after, x.elapsed)}`])].slice(0, 40)), '',
+      ...(anyElapsed ? [`_${ELAPSED_NOTE}_`, ''] : []),
       ...(c.actualsRewritten.length ? ['### Actual dates rewritten after they were reported', table(['ID', 'Activity', 'Field', 'Before', 'After'], c.actualsRewritten.map(x => [x.code, x.name, x.field, d(String(x.before)), d(String(x.after))]))] : []),
     ] : ['_No earlier upload of this project. Upload the next update with the same P6 project ID (or MS Project title) to see what changed._']),
     ...(w && w.windows.length ? [
@@ -379,12 +392,13 @@ const withBlank = (lines: string[]) => (lines.length ? ['', ...lines] : [])
 export function recalcSection(rc: NonNullable<ReportInput['analysis']['recalc']>): string {
   /** Both dates, with their times where only the time differs */
   const pair = (f: string | null | undefined, p: string | null | undefined) => (f && p ? datePair(f, p) : [d(f), d(p)])
-  const rows = rc.samples.map(x => [
+  const cut = Math.max(0, rc.samples.length - MAX_ACTIVITY_ROWS)
+  const rows = rc.samples.slice(0, MAX_ACTIVITY_ROWS).map(x => [
     x.code, x.name, ...pair(x.fileStart, x.runf9Start), ...pair(x.fileFinish, x.runf9Finish), ...pair(x.fileLateStart, x.runf9LateStart),
     ...pair(x.fileLateFinish, x.runf9LateFinish), x.fileFloat ?? '—', x.runf9Float ?? '—',
   ])
   const head = rc.samples.length === rc.differing
-    ? `${rc.differing} of ${rc.compared} open activities differ${rc.precision ? '' : ' by more than 1 day'} in early/late dates or total float${rc.differing ? '; all are listed' : ''}.`
+    ? `${rc.differing} of ${rc.compared} open activities differ${rc.precision ? '' : ' by more than 1 day'} in early/late dates or total float${!rc.differing ? '' : cut ? `; the first ${rows.length} are listed. The download "File vs RunF9" has all of them` : '; all are listed'}.`
     : `${rc.differing} of ${rc.compared} open activities differ by more than 1 day in finish or total float. This upload was analyzed before every difference was kept, so only ${rc.samples.length} are listed; upload the file again to list all ${rc.differing}.`
   return rows.length
     ? `${head}\n\n${table(['ID', 'Activity', 'File ES', 'RunF9 ES', 'File EF', 'RunF9 EF', 'File LS', 'RunF9 LS', 'File LF', 'RunF9 LF', 'File TF', 'RunF9 TF'], rows)}`
@@ -397,13 +411,13 @@ function qaqc(r: ReportInput): string[] {
     '## 1. Score', `${r.dcma.passed} of ${r.dcma.applicable} applicable DCMA 14-point checks pass (score ${r.dcma.score}). Checks that cannot be evaluated are marked n/a and excluded.`, '',
     '## 2. DCMA 14-point results', table(['#', 'Check', 'Metric', 'Threshold', 'Result'], r.dcma.checks.map(c => [c.id, c.name, c.metric, c.threshold, c.result.toUpperCase()])), '',
     '## 3. Findings and the activities involved',
-    ...(fail.length ? fail.map(c => `- **#${c.id} ${c.name} (${c.metric}).** ${c.explanation}${c.offenders.length ? ` Activities (${c.offenders.length}): ${c.offenders.join(', ')}.` : ''}`) : ['_All applicable checks pass._']), '',
+    ...(fail.length ? fail.map(c => `- **#${c.id} ${c.name} (${c.metric}).** ${mdText(c.explanation)}${c.offenders.length ? ` Activities (${c.offenders.length}): ${mdText(c.offenders.join(', '))}.` : ''}`) : ['_All applicable checks pass._']), '',
     '## 4. Mandatory constraints that overrule logic',
     r.analysis.violations.length ? table(['Activity', 'Type', 'Constraint date', 'Logic date', 'Work days hidden'], r.analysis.violations.map(v => [codeOf(r, v.id), v.type, d(v.constraintDate), d(v.logicDate), v.days])) : '_None._', '',
     '## 5. File vs RunF9 recalculation',
     r.analysis.recalc ? recalcSection(r.analysis.recalc) : '_The file carried no calculated dates, so RunF9 scheduled it from logic; there is nothing to compare._', '',
     '## 6. Data questions for the scheduler',
-    ...(r.dataQuestions?.length ? r.dataQuestions.slice(0, 30).map(q => `- (${q.severity}) ${q.question}${q.activityCodes?.length ? ` [${q.activityCodes.slice(0, 8).join(', ')}]` : ''}`) : ['_None._']), '',
+    ...(r.dataQuestions?.length ? r.dataQuestions.slice(0, 30).map(q => `- (${q.severity}) ${mdText(`${q.question}${q.activityCodes?.length ? ` [${q.activityCodes.slice(0, 8).join(', ')}]` : ''}`)}`) : ['_None._']), '',
     '## 7. Reviewer disposition',
     ...reviewMarkdown(r.review, { dcma: r.dcma.checks.map(c => ({ id: c.id, name: c.name, result: c.result })), questions: (r.dataQuestions ?? []).filter(q => q.id).map(q => ({ id: q.id!, question: q.question })) }),
   ]
@@ -438,7 +452,7 @@ export function editsSection(edits: { label: string; before: string; after: stri
  * reviewer's dispositions (QA/QC).
  */
 export function reportSupplement(type: string, r: ReportInput): string {
-  const out: string[] = [`**${baselineLine(r).replace(/\.?$/, '.')}** Variance, milestone and activity tables, BEI and missed tasks all measure against this baseline.`, '']
+  const out: string[] = [`**${mdText(baselineLine(r)).replace(/\.?$/, '.')}** Variance, milestone and activity tables, BEI and missed tasks all measure against this baseline.`, '']
   if (type === 'variance' && r.windows?.windows.length) out.push('## Windows analysis (RunF9 calculation)', ...windowsMarkdown(r.windows, d), '', '## Driving-path float and execution trend', ...trendMarkdown(r.windows.trend, d), '')
   if (type === 'variance' || type === 'executive_summary') { const e = evmMarkdown(r.evm, type === 'variance' ? r.evmTrend : null); if (e.length) out.push(...e, '') }
   if (type === 'qa_qc') out.push('## Reviewer disposition', ...reviewMarkdown(r.review, { dcma: r.dcma.checks.map(c => ({ id: c.id, name: c.name, result: c.result })), questions: (r.dataQuestions ?? []).filter(q => q.id).map(q => ({ id: q.id!, question: q.question })) }), '')
@@ -451,9 +465,9 @@ export function buildReport(type: string, r: ReportInput): string {
   const body = t === 'critical_path' ? criticalPath(r) : t === 'variance' ? variance(r) : t === 'qa_qc' ? qaqc(r) : executiveSummary(r)
   // Analysis reasons, variance basis, comparisons and findings carry ISO dates; people read MM/DD/YYYY.
   return fmtDates([
-    `# ${REPORT_TITLES[t]} — ${r.schedule.name} (${r.schedule.version})`, '',
+    `# ${REPORT_TITLES[t]} — ${mdText(`${r.schedule.name} (${r.schedule.version})`)}`, '',
     `_Prepared by RunF9 from the schedule data (no AI model). Data date ${d(r.schedule.dataDate)}. Dates MM/DD/YYYY; variances in calendar days (cd); float and durations in work days (wd)._`, '',
-    `**${baselineLine(r).replace(/\.?$/, '.')}** Every variance, milestone and activity table, BEI and missed tasks in this report measure against this baseline.`, '',
+    `**${mdText(baselineLine(r)).replace(/\.?$/, '.')}** Every variance, milestone and activity table, BEI and missed tasks in this report measure against this baseline.`, '',
     ...(r.provenance ? provenanceMarkdown(r.provenance) : []),
     ...body,
   ].join('\n'))

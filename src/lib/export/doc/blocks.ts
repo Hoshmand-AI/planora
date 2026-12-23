@@ -1,7 +1,10 @@
 // The one document model behind every written report: a small Markdown subset (what RunF9's report
 // builders and the AI narratives write) parsed into blocks, which ./pdf.ts and ./docx.ts lay out.
 // Headings, paragraphs, quotes, bullet and numbered lists, pipe tables with escaped pipes, **bold**,
-// _italic_, `code` and links. Nothing is interpreted as HTML. Pure.
+// _italic_, `code` and links; a backslash makes the next character plain text (src/lib/md-text.ts). Nothing is
+// interpreted as HTML. Pure.
+
+import { hideEscapes, showEscapes } from '@/lib/md-text'
 
 export interface Run { text: string; bold?: boolean; italic?: boolean; code?: boolean; link?: string }
 export type Block =
@@ -16,9 +19,10 @@ export type Block =
 const INLINE = /\*\*([^*]+?)\*\*|`([^`]+?)`|\[([^\]\n]+)\]\((https?:[^)\s]+)\)|<(https?:[^>\s]+)>|(?<![\w*])_([^_\n]+?)_(?![\w])|(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g
 
 /** Inline Markdown as runs. */
-export function inlineRuns(text: string, style: Omit<Run, 'text'> = {}): Run[] {
+export function inlineRuns(source: string, style: Omit<Run, 'text'> = {}): Run[] {
+  const text = hideEscapes(source)
   const out: Run[] = []
-  const push = (t: string, s: Omit<Run, 'text'>) => { if (t) out.push({ text: t, ...s }) }
+  const push = (t: string, s: Omit<Run, 'text'>) => { if (t) out.push({ text: showEscapes(t), ...s }) }
   let last = 0
   for (const m of text.matchAll(INLINE)) {
     push(text.slice(last, m.index), style)
@@ -40,7 +44,8 @@ export function tableCells(row: string): string[] {
   const out: string[] = []
   let cur = ''
   for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\' && s[i + 1] === '|') { cur += '|'; i++ }
+    if (s[i] === '\\' && s[i + 1] === '\\') { cur += '\\\\'; i++ }
+    else if (s[i] === '\\' && s[i + 1] === '|') { cur += '|'; i++ }
     else if (s[i] === '|') { out.push(cur.trim()); cur = '' }
     else cur += s[i]
   }

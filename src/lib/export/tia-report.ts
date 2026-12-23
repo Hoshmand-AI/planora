@@ -8,13 +8,16 @@
 import ExcelJS from 'exceljs'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { RESPONSIBILITY_LABELS, TIA_DISCLAIMER, type DelayEvent, type TiaResult, type TiaRun } from '@/lib/analysis/tia'
+import { lagCalendarText } from '@/lib/planning/cpm-input'
 import { addProvenance, provenanceMarkdown, type Provenance } from './provenance'
 import { markFilledSheet, type ExportMarking } from './markings'
 import { neutralizeFormula } from './csv'
+import { num2 } from '@/lib/figures'
+import { mdText } from '@/lib/md-text'
 
 const d = (v: string | null | undefined) => (v ? fmtDate(v) : '—')
-const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${n}` : String(n))
-const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
+const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${num2(n)}` : String(num2(n)))
+const cell = (v: unknown) => mdText(String(typeof v === 'number' ? num2(v) : v ?? '—').replace(/\s+/g, ' '))
 const table = (head: string[], rows: unknown[][]) => rows.length
   ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n')
   : '_None._'
@@ -79,8 +82,8 @@ export function tiaMarkdown(input: TiaReportInput): string {
   const { event: e, run } = input
   const r = run.result
   const out: string[] = []
-  out.push(`# Time Impact Analysis — ${run.result.event?.title ?? e.title}`, '')
-  out.push(`**${r.update.name} (${r.update.version})** · data date ${d(r.update.dataDate)} · basis: ${r.update.basis === 'scenario' && r.update.editsApplied ? `with ${r.update.editsApplied} RunF9 edits (a what-if scenario)` : 'as submitted'} · run ${fmtDate(run.createdAt)}${run.createdByName ? ` by ${run.createdByName}` : ''}`, '')
+  out.push(`# Time Impact Analysis — ${mdText(run.result.event?.title ?? e.title)}`, '')
+  out.push(`**${mdText(`${r.update.name} (${r.update.version})`)}** · data date ${d(r.update.dataDate)} · basis: ${r.update.basis === 'scenario' && r.update.editsApplied ? `with ${r.update.editsApplied} RunF9 edits (a what-if scenario)` : 'as submitted'} · run ${fmtDate(run.createdAt)}${run.createdByName ? ` by ${run.createdByName}` : ''}`, '')
   for (const n of input.notes ?? []) out.push(`**Note:** ${n}`, '')
   out.push('## Calculation, not conclusion', '', `> ${TIA_DISCLAIMER}`, '')
   // The event as it was when this run was calculated (the event can be edited afterwards; the run cannot).
@@ -99,9 +102,10 @@ export function tiaMarkdown(input: TiaReportInput): string {
   if (!r.ok) {
     out.push('## Validation', '', ...r.validation.errors.map(x => `- **Error:** ${x}`), ...r.validation.warnings.map(x => `- Warning: ${x}`), '')
   } else {
-    out.push('## Findings (calculated)', '', ...r.findings.map(f => `- ${f}`), '')
+    out.push('## Findings (calculated)', '', ...r.findings.map(f => `- ${mdText(f)}`), '')
     const nar = input.narrative ?? { text: tiaNarrative(r, e), source: 'template' as const }
-    out.push('## Narrative', '', nar.source === 'ai' ? `_Written by an AI model${nar.model ? ` (${nar.model})` : ''} from the computed results only; the tables below are RunF9's calculation and govern._` : '_Template narrative generated from the computed results (no AI model)._', '', nar.text, '')
+    const text = nar.source === 'template' ? mdText(nar.text) : nar.text
+    out.push('## Narrative', '', nar.source === 'ai' ? `_Written by an AI model${nar.model ? ` (${nar.model})` : ''} from the computed results only; the tables below are RunF9's calculation and govern._` : '_Template narrative generated from the computed results (no AI model)._', '', text, '')
     out.push('## Milestone impact', '', 'Impact = after − before (+ = later). "Logic" dates relax mandatory constraints; "as scheduled" dates honour them.', '', ...milestoneTables(r), '')
     out.push('## Project finish', '', table(['', 'Before', 'After', 'Impact cd', `Impact wd (${r.projectFinish.calendar})`], [
       ['Logic-driven', d(r.projectFinish.before.logic), d(r.projectFinish.after.logic), signed(r.projectFinish.impactCd.logic), signed(r.projectFinish.impactWd.logic)],
@@ -110,14 +114,16 @@ export function tiaMarkdown(input: TiaReportInput): string {
     out.push('## Fragnet', '', table(['ID', 'Activity', 'Duration (wd)', 'Calendar', 'Earliest start', 'Start', 'Finish', 'Total float (wd)', 'On driving path'],
       r.fragnet.map(f => [f.code, f.name, f.duration, f.calendar, d(f.startNoEarlierThan), d(f.start), d(f.finish), f.totalFloat ?? '—', f.onDrivingPath ? 'Yes' : 'No'])), '')
     const logic = (e.fragnet.relationships ?? []).map(l => [l.from, l.to, l.type, l.lag])
-    out.push('### Fragnet logic', '', table(['Predecessor', 'Successor', 'Type', 'Lag (wd)'], logic), '')
+    // The schedule counts its lags on a 24-hour calendar (stated in the assumptions): the fragnet's run around the clock too.
+    const onClock = r.assumptions.some(a => a.includes(lagCalendarText({ lagCalendar: '24h' })))
+    out.push('### Fragnet logic', '', table(['Predecessor', 'Successor', 'Type', onClock ? 'Lag (elapsed days)' : 'Lag (wd)'], logic), '')
     const path = (steps: TiaResult['drivingPath']['before']) => table(['#', 'ID', 'Activity', 'Start', 'Finish', 'Float (wd)', 'Fragnet'], steps.map((s, i) => [i + 1, s.code, s.name, d(s.start), d(s.finish), s.totalFloat ?? '—', s.fragnet ? 'Yes' : '']))
     out.push(`## Driving path to ${r.drivingPath.target ?? 'the project finish'}`, '', `### Before (${r.drivingPath.basisBefore === 'logic' ? 'logic-driven' : 'as scheduled'})`, '', path(r.drivingPath.before), '', `### After (${r.drivingPath.basisAfter === 'logic' ? 'logic-driven' : 'as scheduled'})`, '', path(r.drivingPath.after), '')
     out.push('## Concurrency indicators', '', `Basis: ${r.concurrency.basis === 'previous_update' ? `comparison with ${r.concurrency.comparedWith}` : r.concurrency.basis === 'baseline' ? 'baseline dates (no previous update available)' : 'none available'}; period ${d(r.concurrency.period.from)} to ${d(r.concurrency.period.to)}. Each flag is a **potential concurrent delay — requires analyst judgment**.`, '',
       table(['ID', 'Activity', 'Indicator', 'Slip (cd)', 'Overlaps event', 'Detail'], r.concurrency.flags.map(f => [f.code, f.name, INDICATOR[f.indicator], signed(f.slipCd), f.overlapsEvent ? 'Yes' : 'No', f.detail])), '')
-    if (r.validation.warnings.length || r.warnings.length) out.push('## Warnings', '', ...[...r.validation.warnings, ...r.warnings].map(w => `- ${w}`), '')
+    if (r.validation.warnings.length || r.warnings.length) out.push('## Warnings', '', ...[...r.validation.warnings, ...r.warnings].map(w => `- ${mdText(w)}`), '')
   }
-  out.push('## Assumptions', '', ...(r.assumptions.length ? r.assumptions.map(a => `- ${a}`) : ['_The fragnet was not analysed._']), '')
+  out.push('## Assumptions', '', ...(r.assumptions.length ? r.assumptions.map(a => `- ${mdText(a)}`) : ['_The fragnet was not analysed._']), '')
   out.push('## Reproducibility', '', table(['Item', 'Value'], [['Engine', run.engine], ['Inputs hash (SHA-256)', run.inputsHash], ['Result hash (SHA-256)', run.resultHash], ['Run id', run.id]]), '')
   if (input.provenance) out.push(...provenanceMarkdown(input.provenance))
   return fmtDates(out.join('\n'))

@@ -6,6 +6,7 @@ import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { getScheduleFile } from '@/lib/db'
 import { KeptFileUnavailable } from '@/lib/storage/kept'
+import { streamed } from '@/lib/server/stream-response'
 import { basisFrom, loadScheduleData } from '@/lib/planning/service'
 import { uploadedToGenerated } from '@/lib/planning/uploaded'
 import { exportXer, exportXerFromOriginal, xerEditsFrom, xerUpdatesFrom } from '@/lib/export/xer'
@@ -84,7 +85,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     }
     if (!f) return NextResponse.json({ error: 'The original file was not kept for this upload (uploaded before files were retained).' }, { status: 404 })
     await audit({ action: 'schedule.download_original', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, file: f.fileName, sha256: f.sha256 } })
-    return new NextResponse(f.content as unknown as BodyInit, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${f.fileName.replace(/"/g, '')}"`, 'X-Content-SHA256': f.sha256 } })
+    return streamed(f.content, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${f.fileName.replace(/"/g, '')}"`, 'X-Content-SHA256': f.sha256 } })
   }
   if (!['xer', 'xml', 'csv', 'xlsx-p6', 'xlsx-import', 'lookahead-xlsx', 'recalc-xlsx', 'pdf', 'ipmdar'].includes(format)) return NextResponse.json({ error: 'Unknown format. Use xer, xml, csv, xlsx-p6, xlsx-import, lookahead-xlsx, pdf, recalc-xlsx, ipmdar or original.' }, { status: 400 })
   requireFeature(auth.plan, entitlementsFor(auth.plan).exports.includes(format), `${format.toUpperCase()} export`)
@@ -97,18 +98,18 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const prov = async (exceptions?: ReturnType<typeof exportExceptions>) => ({ ...await loadProvenance(auth.orgId, [{ schedule, analysis: data.analysis, editsApplied }], auth.settings.quality), exceptions })
   if (format === 'lookahead-xlsx') {
     if (!schedule.dataDate) return NextResponse.json({ error: 'This schedule has no data date, so a look-ahead cannot be built.' }, { status: 400 })
-    const rows = lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21)
+    const rows = lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options)
     const file = `${slug}-3-week-look-ahead.xlsx`
     const body = await exportLookaheadXlsx(rows, await prov(), { project: `${schedule.name} (${schedule.version})`, dataDate: schedule.dataDate, days: 21 }, marking)
     await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, editsInRunF9: editsApplied, activities: rows.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
-    return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
+    return streamed(body, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
   }
   if (format === 'recalc-xlsx') {
     const rc = data.analysis.recalc ?? null
     const file = `${slug}-file-vs-runf9.xlsx`
     const body = await exportRecalcXlsx(rc, data.activities, schedule, await prov(), marking)
     await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, activities: rc?.samples.length ?? 0, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
-    return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
+    return streamed(body, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
   }
   if (!data.cpm) return NextResponse.json({ error: 'This schedule has no activity relationships to export as a network.' }, { status: 400 })
   if (format === 'pdf') {
@@ -120,7 +121,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     const { dcma } = await assessScheduleDcma({ schedule, activities: loaded.activities, relationships: loaded.relationships }, auth.orgId, auth.settings.quality)
     const body = Buffer.from(await exportUploadGantt(pg, `${schedule.name} (${schedule.version})`, data.analysis, { filter: wanted as GanttFilter, preparedBy: auth.name, marking, dcma }))
     await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, filter: wanted, file, basis, editsInRunF9: editsApplied, activities: pg.activities.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
-    return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${file}"` } })
+    return streamed(body, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${file}"` } })
   }
   // Resources and assignments from the stored file travel with the rebuilt XER and the MS Project XML.
   // (CSV and Excel do not write them; their export exception report says so.)
@@ -135,7 +136,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     const zip = zipIpmdarSpd(spd.files)
     const file = `${slug}-ipmdar-spd.zip`
     await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, editsInRunF9: editsApplied, activities: g.activities.length, warnings: spd.warnings.length, sha256: createHash('sha256').update(zip).digest('hex') } })
-    return new NextResponse(zip as unknown as BodyInit, { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${file}"`, 'X-RunF9-Export-Warnings': String(spd.warnings.length) } })
+    return streamed(zip, { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${file}"`, 'X-RunF9-Export-Warnings': String(spd.warnings.length) } })
   }
   // P6's progress option: written into the export when the scheduler changed it from the file's own.
   const mode = data.analysis.progressMode
@@ -174,5 +175,5 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   }
   const exSummary = summarizeExceptions(exceptions)
   await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, activities: g.activities.length, basis, editsInRunF9: editsApplied, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex'), exportExceptions: { records: exceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
-  return new NextResponse(body as BodyInit, { headers: { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, 'X-RunF9-Basis': editsApplied ? `scenario; ${editsApplied} edits` : 'as-submitted', 'X-RunF9-Export-Exceptions': exceptionHeader(exceptions), 'X-Planora-Basis': editsApplied ? `scenario; ${editsApplied} edits` : 'as-submitted', 'X-Planora-Export-Exceptions': exceptionHeader(exceptions) } })
+  return streamed(body, { headers: { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, 'X-RunF9-Basis': editsApplied ? `scenario; ${editsApplied} edits` : 'as-submitted', 'X-RunF9-Export-Exceptions': exceptionHeader(exceptions), 'X-Planora-Basis': editsApplied ? `scenario; ${editsApplied} edits` : 'as-submitted', 'X-Planora-Export-Exceptions': exceptionHeader(exceptions) } })
 })
