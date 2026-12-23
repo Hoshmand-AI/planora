@@ -39,7 +39,7 @@ export const lagCalendarText = (o: ScheduleOptions | null | undefined): string =
 /** The critical definition in words, for reports and screens. */
 export function criticalRuleText(rule: CriticalRule | null | undefined): string {
   if (rule?.kind === 'longest_path') return 'on the longest path to the project finish'
-  return rule?.kind === 'float' && rule.maxHours > 0 ? `total float of ${rule.maxHours} hours or less` : 'total float of 0 or less'
+  return rule?.kind === 'float' && rule.maxHours > 0 ? `total float of ${rule.maxHours} ${rule.maxHours === 1 ? 'hour' : 'hours'} or less` : 'total float of 0 or less'
 }
 
 /* ─── Values a file leaves open ───────────────────────── */

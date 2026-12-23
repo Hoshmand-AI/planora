@@ -159,6 +159,18 @@ for (const name of DEVICES) {
         const row = await page.locator('button[aria-pressed]').filter({ hasText: /\d{2}\/\d{2}\/\d{4}/ }).first().textContent().catch(() => null)
         if (!row) fail(name, 'Schedule list shows no activity dates on a phone'); else console.log('   ✓ Schedule is a list with dates on a phone')
         if (await page.getByRole('button', { name: 'Zoom in' }).isVisible().catch(() => false)) fail(name, 'zoom control shown on a phone, where there is no chart')
+        // A cut float reads as another number: long values must be whole, whatever the ID and dates give up.
+        const here = page.url(), sidP = new URL(here).searchParams.get('schedule'), long = u => u.pathname === '/api/schedules' && u.searchParams.has('id')
+        await page.route(long, async r => {
+          const res = await r.fetch(), d = await res.json().catch(() => null)
+          for (const a of d?.activities ?? []) { a.activityId = `ACT-LONG-${a.activityId}`; if (!a.actualFinish) a.totalFloat = -1049.75 }
+          await r.fulfill({ response: res, json: d })
+        })
+        await page.goto(`${BASE}/dashboard/timeline?schedule=${sidP}&level=99`, { waitUntil: 'networkidle' }); await page.waitForTimeout(400)
+        const floats = await page.evaluate(() => [...document.querySelectorAll('[data-float]')].map(e => { const b = e.getBoundingClientRect(), row = e.closest('button').getBoundingClientRect(); let cut = b.right > row.right + 0.5; for (let p = e.parentElement; p && !cut; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible' && b.right > p.getBoundingClientRect().right + 0.5) cut = true; return { text: e.textContent, cut } }))
+        if (!floats.length || floats.some(f => f.cut || !/-1049\.75d$/.test(f.text))) fail(name, `Schedule: long floats are not whole (${JSON.stringify(floats)})`)
+        else console.log('   ✓ long float values are whole in the list')
+        await page.unroute(long); await page.goto(here, { waitUntil: 'networkidle' }); await page.waitForTimeout(400)
         // The details are a sheet over the list: the row it is about must stay in sight above it, even the last one.
         for (const which of ['first', 'last']) {
           const act = page.locator('button[data-row][aria-pressed]')[which](), sheet = page.locator('aside[aria-label^="Activity"]')

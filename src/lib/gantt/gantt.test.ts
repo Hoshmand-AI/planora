@@ -1,5 +1,9 @@
 // The Gantt chart's data: the WBS tree, roll-ups, search, windows, sorting, columns, address and virtual rows.
 import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { GanttChart } from '@/components/gantt/GanttChart'
+import { RowMeta } from '@/components/gantt/RowMeta'
 import type { Activity } from '@/lib/db'
 import { lookaheadRows } from '@/lib/export/analysis-xlsx'
 import { cleanColumns, comparator, COLUMN, days2, finishVariance, layoutColumns, MIN_CHART } from './columns'
@@ -193,5 +197,28 @@ describe('part-day values', () => {
     expect(text('float', { totalFloat: 8.91 - 12.79 })).toBe('-3.88d')
     expect(text('float', { totalFloat: 3 })).toBe('3d')
     expect(days2(-0.001)).toBe(0)
+  })
+  it('the float under a name never shrinks; the ID and dates do', () => {
+    const html = renderToStaticMarkup(createElement(RowMeta, { id: 'ACT-00020', dot: '', dates: '01/05/2026 to 01/20/2026', float: 1049.75 }))
+    expect(html).toMatch(/<span data-float="true" class="flex-shrink-0 "> · float 1049\.75d<\/span>/)
+    expect(html).toMatch(/class="min-w-0 overflow-hidden text-ellipsis"[^>]*>ACT-00020</)
+  })
+  it('day columns hold a four-digit float with two decimals (60 px at the chart’s text size)', () => {
+    for (const id of ['float', 'dur', 'rem', 'free'] as const) expect(COLUMN.get(id)!.width - 4).toBeGreaterThanOrEqual(58)
+    expect(COLUMN.get('float')!.width - 4).toBeGreaterThanOrEqual(60)
+  })
+})
+
+describe('group rows', () => {
+  it('large counts have a thousands separator', () => {
+    const wbs = [{ id: 'g', code: 'G', name: 'Area', parentId: null, seq: 0 }]
+    const acts = Array.from({ length: 1000 }, (_, i) => act(`A${i}`, { wbsId: 'g', isCritical: true }))
+    const html = (match: (a: GanttActivity) => boolean) => renderToStaticMarkup(createElement(GanttChart, {
+      rows: [{ kind: 'group', key: 'g', group: buildGroups(acts, { by: 'wbs', nodes: wbs, keep: match, compare })[0], open: false }], span: null, dataDate: null, zoom: 1, columns: [], onDropped: () => {}, sort: null, onSort: () => {},
+      selected: null, onSelect: () => {}, onToggle: () => {}, marks: new Map(), links: [], calendar: () => '', heading: '', empty: '', detail: null,
+    }))
+    expect(html(all)).toMatch(/> 1,000</)
+    expect(html(all)).toMatch(/1,000 critical/)
+    expect(html(a => a.activityId === 'A1')).toMatch(/1 of 1,000/)
   })
 })

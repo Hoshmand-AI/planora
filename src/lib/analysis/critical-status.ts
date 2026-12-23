@@ -4,11 +4,13 @@
 
 import type { Activity } from '@/lib/db'
 import { fmtDate } from '@/lib/format'
+import { criticalRuleText } from '@/lib/planning/cpm-input'
+import type { CriticalRule } from '@/lib/planning/types'
 
 export interface CriticalPathStatus {
   /** false when the critical path cannot be determined (the count is then not shown) */
   determined: boolean
-  /** open activities on the critical path (total float <= 0), as calculated */
+  /** open activities on the critical path (by the file's own rule, else total float <= 0), as calculated */
   count: number
   /** Short line under the number */
   label: string
@@ -28,6 +30,8 @@ export function criticalPathStatus(input: {
   mustFinishBy?: string | null
   /** lowest total float among open activities (work days) */
   minFloat?: number | null
+  /** The file's own critical definition; none = total float of 0 or less */
+  criticalRule?: CriticalRule | null
 }): CriticalPathStatus {
   const work = input.activities.filter(isWork)
   const ids = new Set(work.map(a => a.id))
@@ -45,7 +49,7 @@ export function criticalPathStatus(input: {
     ? open.filter(a => (!hasPred.has(a.id) && a !== startAct) || (!hasSucc.has(a.id) && a !== finishAct)).length
     : open.length
   const count = open.filter(a => a.isCritical).length
-  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
   if (!work.length) return { determined: true, count: 0, label: 'no activities', detail: null, openEnds: 0 }
   if (!open.length) return { determined: true, count: 0, label: 'all work is complete', detail: null, openEnds }
@@ -65,10 +69,13 @@ export function criticalPathStatus(input: {
     ? ` ${plural(openEnds, 'open activity is', 'open activities are')} missing a predecessor or successor (open ends), so float elsewhere may be overstated.`
     : ''
   if (count === 0) {
-    const why = input.mustFinishBy && input.minFloat != null && input.minFloat > 0
-      ? `The required finish ${fmtDate(input.mustFinishBy)} leaves every open activity at least ${input.minFloat} work days of float, so none is at zero float.`
-      : 'No open activity has zero or negative total float.'
-    return { determined: true, count, label: 'none at zero float', detail: `${why}${endsNote}`, openEnds }
+    const rule = input.criticalRule, longest = rule?.kind === 'longest_path'
+    const none = rule ? `${longest ? 'is' : 'has'} ${criticalRuleText(rule)}` : 'is at zero float'
+    const room = input.mustFinishBy && input.minFloat != null && input.minFloat > 0
+      ? `The required finish ${fmtDate(input.mustFinishBy)} leaves every open activity at least ${plural(input.minFloat, 'work day', 'work days')} of float` : null
+    // The longest path is traced whatever the float, so float does not explain it.
+    const why = room && !longest ? `${room}, so none ${none}.` : rule ? `No open activity ${none}.` : 'No open activity has zero or negative total float.'
+    return { determined: true, count, label: !rule ? 'none at zero float' : longest ? 'none on the longest path' : `none with ${criticalRuleText(rule)}`, detail: `${why}${endsNote}`, openEnds }
   }
-  return { determined: true, count, label: `of ${open.length} open`, detail: endsNote.trim() || null, openEnds }
+  return { determined: true, count, label: `of ${open.length.toLocaleString('en-US')} open`, detail: endsNote.trim() || null, openEnds }
 }

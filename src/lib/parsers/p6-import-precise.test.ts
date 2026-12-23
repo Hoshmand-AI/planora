@@ -130,6 +130,41 @@ describe('work driven by other projects', () => {
   })
 })
 
+describe('work other projects wait for', () => {
+  // A (5d) is needed by B1 in P2; B (45d) and C (5d) set the finish of P1.
+  const two = (a: Record<string, string | number> = {}, options: Tables = {}): Tables => {
+    const t = small(options)
+    return {
+      ...t, PROJECT: [...t.PROJECT, { proj_id: 2, proj_short_name: 'P2', last_recalc_date: '2026-01-05 08:00' }],
+      TASK: [{ ...t.TASK[0], external_late_end_date: '', ...a }, { ...t.TASK[1], target_drtn_hr_cnt: 360, remain_drtn_hr_cnt: 360 }, { ...t.TASK[1], task_id: 12, task_code: 'C' }, { ...t.TASK[1], task_id: 90, proj_id: 2, task_code: 'B1', late_start_date: '2026-01-12 08:00' }],
+      TASKPRED: [{ ...t.TASKPRED[0], task_id: 12, pred_task_id: 11 }, { task_pred_id: 5, task_id: 90, pred_task_id: 10, proj_id: 2, pred_proj_id: 1, pred_type: 'PR_FS', lag_hr_cnt: 0 }],
+    }
+  }
+  const read = (t: Tables) => parseXER(xerOf(t), 's', { projectId: '1' })
+  it('without an external late finish the link is not followed, and the upload says float may be larger', () => {
+    const p = read(two())
+    expect(timesOf(p, 'A').totalFloat).toBe(45)
+    expect(p.warnings).toContain('1 relationship leads to work in other projects (A → B1). It is not followed and the file gives no external late finish, so float before it can be larger than in P6.')
+    expect(p.exceptions!.records.find(r => r.field === 'TASKPRED (to other projects)')).toMatchObject({ count: 1, examples: ['A -> B1'] })
+  })
+  it('with one, it limits the float', () => {
+    const p = read(two({ external_late_end_date: '2026-01-09 17:00' }))
+    expect(timesOf(p, 'A').totalFloat).toBe(0)
+    expect(p.warnings.join(' ')).toMatch(/\(A → B1\)\. The work before them is limited by the external late finish in the file\./)
+  })
+  it('nothing is said to be overstated for finished work or when the file ignores other projects', () => {
+    const done = read(two({ status_code: 'TK_Complete', act_start_date: '2025-12-01 08:00', act_end_date: '2025-12-05 17:00', remain_drtn_hr_cnt: 0 }))
+    expect(done.warnings.join(' ')).not.toMatch(/lead/)
+    const ignored = read(two({}, { SCHEDOPTIONS: [{ schedoptions_id: 1, proj_id: 1, sched_retained_logic: 'Y', sched_outer_depend_type: 'SD_None' }] }))
+    expect(ignored.warnings.join(' ')).toMatch(/1 relationship to other projects is left out, as the file's scheduling options say \(A → B1\)/)
+  })
+  it('P6 XML says the same', () => {
+    const act = (oid: number, id: string) => `<Activity><ObjectId>${oid}</ObjectId><Id>${id}</Id><Name>${id}</Name><PlannedDuration>8</PlannedDuration><RemainingDuration>8</RemainingDuration><Type>Task Dependent</Type><Status>Not Started</Status></Activity>`
+    const p = parseP6Xml(`<?xml version="1.0"?><APIBusinessObjects><Project><Id>P1</Id><ObjectId>1</ObjectId>${act(10, 'A')}</Project><Project><Id>P2</Id><ObjectId>2</ObjectId>${act(90, 'B1')}</Project><Relationship><PredecessorActivityObjectId>10</PredecessorActivityObjectId><SuccessorActivityObjectId>90</SuccessorActivityObjectId><Type>Finish to Start</Type><Lag>0</Lag></Relationship></APIBusinessObjects>`, 's')
+    expect(p.warnings.join(' ')).toMatch(/1 relationship leads to work in other projects \(A → B1\)\. It is not followed/)
+  })
+})
+
 describe('messages', () => {
   const t = changed(small(), 'TASK', 0, { complete_pct_type: 'CP_Drtn', phys_complete_pct: 0, target_drtn_hr_cnt: 80, remain_drtn_hr_cnt: 120, status_code: 'TK_Active', act_start_date: '2026-01-05 08:00' })
   it('remaining longer than original is 0% by duration, with nothing to report', () => {

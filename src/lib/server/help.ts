@@ -37,7 +37,7 @@ export async function loadFirstSteps(auth: Pick<AuthContext, 'orgId' | 'userId'>
   const back = exportStep(s.sourceType)
   const [activities, links, answers, exported, feedback] = await Promise.all([
     getActivities(s.id), getRelationships(s.id), getDataQuestionResponses(s.id),
-    query(`SELECT 1 FROM audit_events WHERE org_id=$1 AND actor_id=$2 AND action='schedule.export' AND target_id = ANY($3::text[]) AND detail->>'format' = ANY($4::text[]) LIMIT 1`, [auth.orgId, auth.userId, series.map(x => x.id), back.formats]),
+    query(`SELECT 1 FROM audit_events WHERE org_id=$1 AND actor_id=$2 AND action='schedule.export' AND target_id = ANY($3::text[]) AND ($4::text[] IS NULL OR detail->>'format' = ANY($4::text[])) LIMIT 1`, [auth.orgId, auth.userId, series.map(x => x.id), back.formats]),
     hasSentFeedback(auth.orgId, auth.userId),
   ])
   const answered = new Set(answers.map(a => a.questionId))

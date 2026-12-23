@@ -9,8 +9,9 @@ import { flushSync } from 'react-dom'
 import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
 import { axisTicks } from '@/lib/timeline-axis'
-import { COLUMN, days2, ID_WIDTH, layoutColumns, pctOf, type ColumnId, type Sort, type SortKey } from '@/lib/gantt/columns'
+import { COLUMN, ID_WIDTH, layoutColumns, pctOf, type ColumnId, type Sort, type SortKey } from '@/lib/gantt/columns'
 import { at, DAY, finishOf, isMilestone, offsets, progressOf, startOf, type GanttActivity, type GanttLink, type Row } from '@/lib/gantt/model'
+import { RowMeta } from './RowMeta'
 import { useVirtualRows } from './useVirtualRows'
 
 export interface Mark { changed?: boolean; days?: number }
@@ -37,6 +38,8 @@ interface Props {
   empty: string
   detail: React.ReactNode
 }
+
+const countOf = (g: { shown: number; total: number }) => (g.shown !== g.total ? `${g.shown.toLocaleString()} of ${g.total.toLocaleString()}` : g.total.toLocaleString())
 
 /** `null` until measured. A phone shows a list; everything wider has bars. */
 type Size = { width: number; phone: boolean; coarse: boolean; max: number }
@@ -240,12 +243,12 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                       <span className="flex min-w-0 flex-1 items-center gap-1.5" style={{ paddingLeft: Math.min(g.depth, 6) * step }}>
                         <ChevronRight size={14} aria-hidden="true" className={`flex-shrink-0 text-warm-600 transition-transform ${r.open ? 'rotate-90' : ''}`} />
                         <span className="min-w-0">
-                          <span className="block truncate text-body font-semibold text-ink" title={g.code && g.code !== g.name ? `${g.code} ${g.name}` : g.name}>{g.name}{cols.id && !phone && <span className="font-normal text-warm-600"> {g.shown !== g.total ? `${g.shown} of ${g.total}` : g.total}</span>}</span>
-                          {(phone || !cols.id) && <span className="block truncate text-caption text-warm-600">{g.shown !== g.total ? `${g.shown} of ${g.total}` : g.total} · {g.pct}% done{g.critical ? ` · ${g.critical} critical` : ''}</span>}
+                          <span className="block truncate text-body font-semibold text-ink" title={g.code && g.code !== g.name ? `${g.code} ${g.name}` : g.name}>{g.name}{cols.id && !phone && <span className="font-normal text-warm-600"> {countOf(g)}</span>}</span>
+                          {(phone || !cols.id) && <span className="block truncate text-caption text-warm-600">{countOf(g)} · {g.pct}% done{g.critical ? ` · ${g.critical.toLocaleString()} critical` : ''}</span>}
                         </span>
                       </span>
                       {!phone && cols.shown.map(c => <span key={c} className={`flex-shrink-0 truncate text-caption font-semibold tabular-nums text-ink ${COLUMN.get(c)!.right ? 'text-right' : ''}`} style={{ width: COLUMN.get(c)!.width - 4 }}>{c === 'start' ? (g.start ? fmtDate(g.start) : '') : c === 'finish' ? (g.finish ? fmtDate(g.finish) : '') : c === 'pct' ? `${g.pct}%` : ''}</span>)}
-                      <span className="sr-only">{`, level ${g.depth + 1}${g.start && g.finish ? `, ${fmtDate(g.start)} to ${fmtDate(g.finish)}` : ''}, ${g.pct}% done${g.critical ? `, ${g.critical} critical` : ''}`}</span>
+                      <span className="sr-only">{`, level ${g.depth + 1}${g.start && g.finish ? `, ${fmtDate(g.start)} to ${fmtDate(g.finish)}` : ''}, ${g.pct}% done${g.critical ? `, ${g.critical.toLocaleString()} critical` : ''}`}</span>
                     </span>
                     {!phone && <span aria-hidden="true" className="relative h-full overflow-hidden bg-warm-50/50" style={{ width: chart }}>
                       {g.start && g.finish && span && (() => { const x = px(at(g.start)), w = Math.max(3, px(at(g.finish) + DAY) - x); return (
@@ -266,7 +269,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                     {cols.id && !phone && <span className="flex-shrink-0 truncate text-caption tabular-nums text-warm-600" title={a.activityId} style={{ width: ID_WIDTH - 4 }}>{a.activityId}</span>}
                     <span className={`min-w-0 flex-1 ${cols.id && !phone ? 'pr-1.5' : ''}`} style={{ paddingLeft: Math.min(r.depth, 6) * indent }}>
                       <span className="block truncate text-body text-ink" title={a.name}>{mark && <span className="mr-1.5 inline-block rounded bg-accent-600 px-1 align-[1px] text-caption font-semibold text-white">{mark.changed ? 'Changed' : `${mark.days! > 0 ? '+' : ''}${mark.days}d`}</span>}{!phone && !cols.id && <span className="text-caption tabular-nums text-warm-600">{a.activityId} </span>}{a.name}</span>
-                      {(phone || !cols.id) && <span className="block truncate text-caption tabular-nums text-warm-600"><span aria-hidden="true" className={`mr-1.5 inline-block h-2 w-2 rounded-full md:hidden ${color}`} />{phone ? a.activityId : ''}{s ? `${phone ? ' · ' : ''}${fmtDate(s)}${f && !ms ? ` to ${fmtDate(f)}` : ''}` : ''}{a.totalFloat != null && prog !== 'complete' ? <span className={a.totalFloat < 0 ? 'font-semibold text-status-at-risk' : ''}>{` · float ${days2(a.totalFloat)}d`}</span> : null}</span>}
+                      {(phone || !cols.id) && <RowMeta id={phone ? a.activityId : null} dot={color} dates={s ? `${fmtDate(s)}${f && !ms ? ` to ${fmtDate(f)}` : ''}` : ''} float={prog !== 'complete' ? a.totalFloat : null} />}
                       {/* The bar's meaning in words, so its length and color are not the only signal */}
                       <span className="sr-only">{`, ${s ? `${ms ? 'on' : 'from'} ${fmtDate(s)}` : 'no dates'}${s && f && !ms ? ` to ${fmtDate(f)}` : ''}${prog === 'complete' ? ', complete' : a.isCritical ? ', critical' : ''}`}</span>
                     </span>

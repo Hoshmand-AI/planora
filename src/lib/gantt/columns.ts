@@ -27,14 +27,15 @@ const date = (d: string | null | undefined) => (d ? fmtDate(d) : '')
 export const finishVariance = (a: GanttActivity) => { const f = finishOf(a); return f && a.baselineFinish ? Math.round((Date.parse(f.slice(0, 10)) - Date.parse(a.baselineFinish.slice(0, 10))) / 86_400_000) : null }
 export const pctOf = (a: GanttActivity) => (progressOf(a) === 'complete' ? 100 : Math.floor(a.percentComplete))
 
+// Day columns are wide enough for -1049.75d: a cut number reads as another one.
 export const COLUMNS: readonly Column[] = [
   { id: 'start', label: 'Start', full: 'Start', width: 86, text: a => date(startOf(a)), sort: startOf },
   { id: 'finish', label: 'Finish', full: 'Finish', width: 86, text: a => date(finishOf(a)), sort: finishOf },
-  { id: 'float', label: 'Float', full: 'Total float', width: 58, right: true, text: a => (open(a) ? days(a.totalFloat) : ''), sort: a => (open(a) ? a.totalFloat : null) },
+  { id: 'float', label: 'Float', full: 'Total float', width: 66, right: true, text: a => (open(a) ? days(a.totalFloat) : ''), sort: a => (open(a) ? a.totalFloat : null) },
   { id: 'pct', label: '% done', full: 'Percent complete', width: 58, right: true, text: a => (a.activityType === 'milestone' ? '' : `${pctOf(a)}%`), sort: a => pctOf(a) },
-  { id: 'dur', label: 'Dur.', full: 'Original duration', width: 54, right: true, text: a => days(a.duration), sort: a => a.duration },
-  { id: 'rem', label: 'Rem.', full: 'Remaining duration', width: 54, right: true, text: a => (open(a) ? days(a.remainingDuration) : '0d'), sort: a => (open(a) ? a.remainingDuration : 0) },
-  { id: 'free', label: 'Free', full: 'Free float', width: 54, right: true, text: a => (open(a) ? days(a.freeFloat) : ''), sort: a => (open(a) ? a.freeFloat ?? null : null) },
+  { id: 'dur', label: 'Dur.', full: 'Original duration', width: 62, right: true, text: a => days(a.duration), sort: a => a.duration },
+  { id: 'rem', label: 'Rem.', full: 'Remaining duration', width: 62, right: true, text: a => (open(a) ? days(a.remainingDuration) : '0d'), sort: a => (open(a) ? a.remainingDuration : 0) },
+  { id: 'free', label: 'Free', full: 'Free float', width: 62, right: true, text: a => (open(a) ? days(a.freeFloat) : ''), sort: a => (open(a) ? a.freeFloat ?? null : null) },
   { id: 'lateStart', label: 'Late start', full: 'Late start', width: 94, pad: true, text: a => (open(a) ? date(a.lateStart) : ''), sort: a => (open(a) ? a.lateStart ?? null : null) },
   { id: 'lateFinish', label: 'Late finish', full: 'Late finish', width: 86, text: a => (open(a) ? date(a.lateFinish) : ''), sort: a => (open(a) ? a.lateFinish ?? null : null) },
   { id: 'blFinish', label: 'Baseline', full: 'Baseline finish', width: 94, pad: true, text: a => date(a.baselineFinish), sort: a => a.baselineFinish ?? null },

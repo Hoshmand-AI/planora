@@ -8,7 +8,7 @@ import { randomUUID as uuid } from 'crypto'
 import {
   ParsedSchedule, ParseOptions, makeActivity, isoDatePrefix, serialToIso, round2,
 } from './types'
-import { calendarFrom, criticalRuleFrom, ImportNotes, isoAt, isoAtOrDay, lagCalendarFrom, lagCalendarOf, minutesOf, orderWbs, outsideLinkNote, outsideLinks, p6Constraint, plural, shiftHoursIfDifferent, SHIFT_HOURS_NOTE, spansOf, type Span } from './p6-common'
+import { calendarFrom, criticalRuleFrom, ImportNotes, isoAt, isoAtOrDay, lagCalendarFrom, lagCalendarOf, minutesOf, orderWbs, outgoingLinks, outsideLinkNote, outsideLinks, p6Constraint, plural, shiftHoursIfDifferent, SHIFT_HOURS_NOTE, spansOf, type Span } from './p6-common'
 import { notANumber, readXer, XerCutOffError, type XerRow } from './xer-reader'
 import { xerResourceData } from './resources'
 import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
@@ -58,14 +58,14 @@ export function parseXER(content: string, scheduleId: string, opts: ParseOptions
   const inProject = (r: Row) => !projId || !r['proj_id'] || r['proj_id'] === projId
   const embeddedBaseline = projId ? embeddedBaselineOf(projects, project, tables['TASK'] || []) : null
   if (embeddedBaseline) notes.line('info', `The file carries the P6 project baseline "${embeddedBaseline.name}" (${Object.keys(embeddedBaseline.finishes).length} activities); variance, BEI and missed tasks are measured against it unless an upload of this project is designated as Baseline.`)
+  let outgoing: Row[] = []
   if (projId) {
     const otherTasks = (tables['TASK'] || []).filter(t => !inProject(t))
     if (otherTasks.length) ex.add({ severity: 'warning', entity: 'activity', field: 'TASK (other projects)', disposition: 'preserved_in_raw', count: otherTasks.length, examples: otherTasks.map(t => t['task_code'] || t['task_id']), message: 'Activities of the projects not imported' })
     tables['TASK'] = (tables['TASK'] || []).filter(inProject)
     tables['PROJWBS'] = (tables['PROJWBS'] || []).filter(inProject)
     const keep = new Set(tables['TASK'].map(t => t['task_id']))
-    const outgoing = (tables['TASKPRED'] || []).filter(p => keep.has(p['pred_task_id']) && !keep.has(p['task_id']))
-    if (outgoing.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'TASKPRED (to other projects)', disposition: 'preserved_in_raw', count: outgoing.length, examples: outgoing.map(p => `${taskById.get(p['pred_task_id'])?.['task_code'] ?? p['pred_task_id']} -> ${taskById.get(p['task_id'])?.['task_code'] ?? p['task_id']}`), message: 'Relationships to work in other projects are not followed; the activity\'s external late finish is used when the file gives one' })
+    outgoing = (tables['TASKPRED'] || []).filter(p => keep.has(p['pred_task_id']) && !keep.has(p['task_id']))
     tables['TASKPRED'] = (tables['TASKPRED'] || []).filter(p => keep.has(p['task_id']))
   }
   const projectName = project['proj_short_name'] || project['proj_long_name'] || 'Imported Schedule'
@@ -289,6 +289,8 @@ export function parseXER(content: string, scheduleId: string, opts: ParseOptions
   const relationships: Relationship[] = []
   const calOf = (id: string | null | undefined) => calById.get(id ?? '') ?? calById.get(defaultCalendarId ?? '')
   const linkTypeOf = (p: Row): Relationship['type'] => { const t = (p['pred_type'] || 'PR_FS').replace('PR_', ''); return t === 'SS' || t === 'FF' || t === 'SF' ? t : 'FS' }
+  outgoingLinks({ ignored: ignoresOtherProjects, notes, ex, field: 'TASKPRED (to other projects)', disposition: 'preserved_in_raw' })(
+    outgoing.flatMap(p => { const from = byTaskId.get(p['pred_task_id']); return from ? [{ from, to: taskById.get(p['task_id'])?.['task_code'] ?? p['task_id'] }] : [] }))
   const holdFromOutside = outsideLinks({ ignored: ignoresOtherProjects, lagCalendar, notes, fileTimes, calendarOf: calOf })
   for (const p of tables['TASKPRED'] || []) {
     const pred = byTaskId.get(p['pred_task_id'])
