@@ -35,6 +35,7 @@ import { errorFields, log } from './log'
 import { registerKey } from './register'
 import { lockProject, turnKey } from './schedule-import'
 import { readParsed } from './schedule-reading'
+import { LOW_MATCH, projectShare } from './upload-series'
 import { currentWorkspaceAccess, workspaceClause } from './workspace-scope'
 
 /** Stored by an earlier version and not brought up to date yet: its dates and status are not to be shown. */
@@ -46,16 +47,14 @@ const canRefresh = (s: Schedule) => needsReading(s) && !classifiedCloudRefusal(s
 export type RereadOutcome = 'file' | 'stored' | 'current' | null
 export interface RereadOptions {
   /** Read it again although it is up to date, and why */
-  force?: 'uploaded_again' | 'data_date' | 'progress_mode' | 'asked'
+  force?: 'uploaded_again' | 'data_date' | 'progress_mode' | 'asked' | /** Somebody chose the new reading although it has fewer activities */ 'accepted'
   /** The original, when the caller holds the same bytes (else the kept one is used) */
   file?: { fileName: string; content: Buffer }
-  /** The project of a P6 file with several, when the caller knows it */
-  projectId?: string | null
 }
 
 const running = inFlight<RereadOutcome>()
 export const rereadSchedule = (orgId: string, id: string, o: RereadOptions = {}): Promise<RereadOutcome> =>
-  running(JSON.stringify([orgId, id, o.force ?? null, o.projectId ?? null]), () => reread(orgId, id, o))
+  running(JSON.stringify([orgId, id, o.force ?? null]), () => reread(orgId, id, o))
 
 /** The upload changed while it was being read again. */
 class Changed extends Error {}
@@ -69,8 +68,8 @@ async function reread(orgId: string, id: string, o: RereadOptions): Promise<Rere
     if (!o.force && !needsReading(s)) return 'current'
     try {
       const read = await fromOriginal(orgId, s, o, before)
-      if (typeof read !== 'string') { await record(orgId, s, o, read.saved, read.counts); return 'file' }
-      await record(orgId, s, o, await fromStored(orgId, s, read, before), { kept: read })
+      if ('saved' in read) { await record(orgId, s, o, read.saved, read.counts); return 'file' }
+      await record(orgId, s, o, await fromStored(orgId, s, o, read, before), { ...read })
       return 'stored'
     } catch (e) {
       if (!(e instanceof Changed) || attempt >= 5) throw e
@@ -109,26 +108,29 @@ async function record(orgId: string, s: Schedule, o: RereadOptions, after: Saved
 
 /* ─── From the original file ────────────────────────── */
 
+/** Why the stored rows stay; with 'fewer', how many activities the file gives now. */
+interface Kept { kept: KeptReason; found?: number }
+
 /** Import notes about how the upload came in, not about what the file says: they stay. */
 const CONTEXT_NOTE = /^(Tags carried over from earlier uploads|Added as an update of |This file is a RunF9 export re-imported|Third-party schedules do not calibrate|This schedule is not as-built|Out of order: |This file's data date, |"[^"]*" in this series has the same data date|Rows were renumbered in MS Project)/
 
-async function fromOriginal(orgId: string, s: Schedule, o: RereadOptions, before: string): Promise<KeptReason | { saved: Saved; counts: Record<string, unknown> }> {
-  if (s.sourceType === 'generated') return 'built'
+async function fromOriginal(orgId: string, s: Schedule, o: RereadOptions, before: string): Promise<Kept | { saved: Saved; counts: Record<string, unknown> }> {
+  if (s.sourceType === 'generated') return { kept: 'built' }
   let file: { fileName: string; content: Buffer; sha256?: string } | undefined = o.file
   if (!file) {
-    try { file = await getScheduleFile(s.id, orgId) } catch (e) { log('warn', 'kept original not available', { scheduleId: s.id, ...errorFields(e) }); return 'unreachable' }
+    try { file = await getScheduleFile(s.id, orgId) } catch (e) { log('warn', 'kept original not available', { scheduleId: s.id, ...errorFields(e) }); return { kept: 'unreachable' } }
   }
-  if (!file?.content?.length) return 'no_original'
+  if (!file?.content?.length) return { kept: 'no_original' }
   const stored = await getActivities(s.id)
   let parsed: ParsedSchedule
-  try { parsed = await parseSame(file, s.id, stored, o.projectId) } catch (e) { log('warn', 'kept original not read again', { scheduleId: s.id, error: (e as Error).message }); return 'unreadable' }
+  try { parsed = await parseSame(file, s, stored) } catch (e) { log('warn', 'kept original not read again', { scheduleId: s.id, error: (e as Error).message }); return { kept: 'unreadable' } }
   if (parsed.sourceType === 'ms_xml') alignMspIds(stored, parsed.activities, parsed.rowIds && new Set(parsed.rowIds))
-  if (parsed.activities.length < Math.max(stored.length, s.activityCount)) return 'fewer'
+  // A file with one project is that schedule however differently it reads now (an early version stored a whole PDF as one row).
+  if ((parsed.projectsInFile?.length ?? 0) > 1 && stored.length && projectShare(stored, parsed.activities) < LOW_MATCH) return { kept: 'other_schedule' }
+  if (o.force !== 'accepted' && parsed.activities.length < Math.max(stored.length, s.activityCount)) return { kept: 'fewer', found: parsed.activities.length }
 
   const { rowOf, gone, codesGone } = matchRows(stored, parsed.activities)
-  // A file with one project is that schedule however differently it reads now (an early version stored a whole PDF as one row).
-  if ((parsed.projectsInFile ?? []).filter(p => !p.baseline).length > 1 && rowOf.size < stored.length / 2) return 'other_schedule'
-  if ((gone.length || codesGone.length) && await inUse(orgId, s, gone.map(a => a.id), codesGone)) return 'in_use'
+  if ((gone.length || codesGone.length) && await inUse(orgId, s, gone.map(a => a.id), codesGone)) return { kept: 'in_use' }
   const idOf = (id: string) => rowOf.get(id)?.id ?? id
   parsed.activities.forEach(a => { a.id = idOf(a.id) })
   parsed.relationships.forEach(r => { r.predecessorId = idOf(r.predecessorId); r.successorId = idOf(r.successorId) })
@@ -182,20 +184,21 @@ async function fromOriginal(orgId: string, s: Schedule, o: RereadOptions, before
 const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim() === (b ?? '').trim()
 
 /** The file as it was imported: of a P6 file with several projects, the one whose activities are stored. */
-async function parseSame(file: { fileName: string; content: Buffer }, id: string, stored: Activity[], projectId?: string | null): Promise<ParsedSchedule> {
+async function parseSame(file: { fileName: string; content: Buffer }, s: Schedule, stored: Activity[]): Promise<ParsedSchedule> {
   // Whether to import a cut-off file was answered when it was uploaded.
-  const parse = (projectId: string | null) => parseScheduleFile(file.fileName, file.content, id, { projectId, allowIncomplete: true })
-  const first = await parse(projectId ?? null)
-  if (projectId || !stored.length) return first
-  const others = (first.projectsInFile ?? []).filter(p => !p.imported && !p.baseline)
-  const codes = new Map(stored.map(a => [a.activityId, a.sourceId]))
-  // Copies of a project share their activity codes; P6's own task id tells them apart.
-  const shared = (p: ParsedSchedule) => p.activities.filter(a => codes.has(a.activityId) && (!codes.get(a.activityId) || !a.sourceId || codes.get(a.activityId) === a.sourceId)).length
-  let best = first, most = others.length ? shared(first) : 0
-  for (const p of others) {
-    if (most >= codes.size) break
-    if (p.activityCount < stored.length) continue
-    const next = await parse(p.id).catch(() => null), n = next ? shared(next) : 0
+  const parse = (projectId: string | null) => parseScheduleFile(file.fileName, file.content, s.id, { projectId, allowIncomplete: true })
+  const first = await parse(null)
+  const others = stored.length ? (first.projectsInFile ?? []).filter(p => !p.imported) : []
+  if (!others.length) return first
+  // Without P6's ids in the stored rows, copies of a project differ in their data date at most.
+  const ids = stored.some(a => a.sourceId), day = s.dataDateEntered ? null : s.dataDate?.slice(0, 10)
+  const score = (p: ParsedSchedule) => projectShare(stored, p.activities) + (!ids && day && p.dataDate?.slice(0, 10) === day ? 1 : 0)
+  let best = first, most = score(first)
+  // The likeliest first: each one is a reading of the whole file.
+  const off = (p: typeof others[number]) => (p.baseline ? 1e9 : 0) + Math.abs(p.activityCount - stored.length)
+  for (const p of others.sort((a, b) => off(a) - off(b))) {
+    if (most >= (ids || !day ? 1 : 2)) break
+    const next = await parse(p.id).catch(() => null), n = next ? score(next) : 0
     if (next && n > most) { best = next; most = n }
   }
   return best
@@ -246,14 +249,14 @@ async function inUse(orgId: string, s: Schedule, ids: string[], codes: string[])
 /* ─── From the stored rows ──────────────────────────── */
 
 /** The original cannot be used: what is stored is calculated once more, and says so when an earlier version stored it. */
-async function fromStored(orgId: string, s: Schedule, reason: KeptReason, before: string): Promise<Saved> {
+async function fromStored(orgId: string, s: Schedule, o: RereadOptions, { kept: reason, found }: Kept, before: string): Promise<Saved> {
   const data = await readScheduleData(s.id, orgId, { keep: false })
   if (!data) throw new Changed()
   const was = s.analysis ?? null
   // A plan has no file to go back to: that is only worth saying when its numbers moved.
   const moved = !was || was.forecastFinish !== data.analysis.forecastFinish || was.minFloat !== data.analysis.minFloat || was.varianceDays !== data.analysis.varianceDays
-  const say = ((was?.engine !== 0 && needsReading(s)) || was?.reread?.from === 'stored') && (reason !== 'built' || moved)
-  const note = say ? { reread: { at: new Date().toISOString(), from: 'stored' as const, reason: data.complete ? reason : 'incomplete' as const } } : {}
+  const say = ((was?.engine !== 0 && needsReading(s)) || was?.reread?.from === 'stored' || o.force === 'uploaded_again') && (reason !== 'built' || moved)
+  const note = say ? { reread: { at: new Date().toISOString(), from: 'stored' as const, reason: data.complete ? reason : 'incomplete' as const, ...(found ? { found } : {}) } } : {}
   // Part of a schedule (from before uploads were saved in one step) gives no finish: its stored numbers stay as they are.
   const analysis: ScheduleAnalysis = { ...(data.complete || !was ? data.analysis : was), engine: ANALYSIS_ENGINE, ...note }
   await save(orgId, s, before, s.id, async q => {

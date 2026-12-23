@@ -118,7 +118,7 @@ export default function ProjectPage() {
             RunF9 could not load this schedule&apos;s numbers. <button type="button" onClick={() => { refreshMetrics() }} className="underline font-medium">Try again</button>
           </p>
         )}
-        {!!mx.reread && <RereadNotice scheduleId={selectedSchedule.id} reread={mx.reread as { note: string; again: boolean }} canEdit={can('schedule.write')} onDone={reloadNumbers} />}
+        {!!mx.reread && <RereadNotice scheduleId={selectedSchedule.id} reread={mx.reread as { note: string; again: boolean; accept: boolean }} canEdit={can('schedule.write')} onDone={reloadNumbers} />}
         <FinishHero status={status} position={position}
           projectStart={(mx.projectStart as string) || null} dataDate={selectedSchedule.dataDate ?? null}
           withEdits={Number(mx.editsCount ?? 0) > 0 ? headline?.forecast : null}

@@ -62,6 +62,8 @@ export interface ProjectInput {
   previousActs: Record<string, ActivityDates>
   /** That baseline's dates by activity ID, as the project's own page uses them; null = the newest file's own target dates */
   baselineDates: { starts: Record<string, string>; finishes: Record<string, string> } | null
+  /** No work has started and the baseline is the file's own planned dates: a difference from them is not a slip (as on the project's own page) */
+  noSlip?: boolean
   /** Stored by an earlier version and not brought up to date yet: no date of it is shown */
   updating?: boolean
 }
@@ -257,6 +259,7 @@ export function dataStatus(latest: UploadRef | null, rejected: boolean, asOf: st
 }
 
 function buildRow(p: ProjectInput, dictionary: DictMilestone[], phases: string[], asOf: string): MasterRow {
+  const variance = (baseline: string | null, date: string | null) => { const d = date && baseline ? daysBetween(baseline, date) : null; return d && p.noSlip ? null : d }
   const { status, ageDays } = dataStatus(p.latest, p.latestRejected, asOf)
   const cells: MasterCell[] = dictionary.map(m => {
     const ref = p.mapping[m.key] ?? null
@@ -272,7 +275,7 @@ function buildRow(p: ProjectInput, dictionary: DictMilestone[], phases: string[]
     const previous = prevAct ? readDate(prevAct, ref.use).date : null
     return {
       key: m.key, mapped: ref, missing: false, activityName: a.name, date, actual, baseline, previous,
-      varianceDays: date && baseline ? daysBetween(baseline, date) : null,
+      varianceDays: variance(baseline, date),
       movedDays: date && previous ? daysBetween(previous, date) : null,
       totalFloat: actual ? null : a.totalFloat, critical: !actual && a.isCritical,
       ownerForecast: of, ownerGapDays: of && date ? daysBetween(date, of.date) : null,
@@ -286,7 +289,7 @@ function buildRow(p: ProjectInput, dictionary: DictMilestone[], phases: string[]
     const dated = own.filter(c => c.date)
     return { phase, start, finish, baselineStart, baselineFinish,
       done: dated.length > 0 && dated.length === own.length && dated.every(c => c.actual), started: dated.some(c => c.actual),
-      varianceDays: finish && baselineFinish ? daysBetween(baselineFinish, finish) : null }
+      varianceDays: variance(baselineFinish, finish) }
   })
   const withDates = spans.filter(s => s.start || s.finish)
   const currentPhase = withDates.find(s => !s.done)?.phase ?? (withDates.length ? withDates[withDates.length - 1].phase : null)

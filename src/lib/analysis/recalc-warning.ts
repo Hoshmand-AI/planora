@@ -53,14 +53,25 @@ const KEPT_WHY: Record<Exclude<KeptReason, 'built' | 'incomplete'>, string> = {
   other_schedule: 'most of its stored activities are not in the original file as RunF9 reads it now',
   in_use: 'activities that edits, risk inputs, delay events or a master schedule refer to are no longer found in its original file',
 }
+/** What can change it. Where the same bytes always give the same answer, reading them again is not offered. */
+const NEXT_STEP: Partial<Record<KeptReason, string>> = {
+  unreadable: ' To correct it, upload a new export of this schedule.',
+  fewer: ' To see the file as RunF9 reads it now, choose "Use the new reading" on the Overview.',
+  other_schedule: ' Upload the file again and choose the project to add it as RunF9 reads it now.',
+  in_use: ' Once nothing refers to them any more, read the original file again on the Overview.',
+}
+export const rereadActions = (a: Pick<ScheduleAnalysis, 'reread'>): { again: boolean; accept: boolean } => {
+  const reason = a.reread?.from === 'stored' ? a.reread.reason : null
+  return { again: reason === 'unreachable' || reason === 'in_use', accept: reason === 'fewer' }
+}
 /** What the dates of an upload rest on when an earlier version stored it and its original file could not be used; null when it was read again, or never needed it. */
 export function rereadNote(a: Pick<ScheduleAnalysis, 'reread'>, sourceType?: SourceType | null): string | null {
   if (a.reread?.from !== 'stored') return null
-  const { reason, at } = a.reread
+  const { reason, at, found } = a.reread
   if (reason === 'built') return `This schedule was built in RunF9 with an earlier version. Its dates and float were calculated again on ${fmtDay(at)} and moved.`
   if (reason === 'incomplete') return 'Part of this upload is missing: an earlier version of RunF9 did not finish storing it. Delete it and upload the file again.'
   const lost = sourceType === 'p6_xer' || sourceType === 'p6_xml' || sourceType === 'ms_xml' ? ` That version kept whole days only, so part-day durations and lags${sourceType === 'p6_xml' ? ', and calendar holidays,' : ''} may be missing and the dates can differ from ${sourceType === 'ms_xml' ? 'MS Project' : 'P6'}.` : ''
-  return `This forecast was calculated on ${fmtDay(at)} from what an earlier version of RunF9 stored, because ${KEPT_WHY[reason]}.${lost}`
+  return `This forecast was calculated on ${fmtDay(at)} from what an earlier version of RunF9 stored, because ${reason === 'fewer' && found ? `RunF9 now finds only ${found} activit${found === 1 ? 'y' : 'ies'} in its original file, fewer than were stored` : KEPT_WHY[reason]}.${lost}${NEXT_STEP[reason] ?? ''}`
 }
 
 /** Notes about how RunF9 calculated the dates (src/lib/planning/complete-schedule.ts). */

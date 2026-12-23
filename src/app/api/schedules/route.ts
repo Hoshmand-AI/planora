@@ -9,7 +9,7 @@ import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, setScheduleVersionAutomatic, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, setScheduleVersionAutomatic, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
 import { applyBaseline, resolveBaseline } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
@@ -19,7 +19,7 @@ import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from 
 import { MAX_SCHEDULE_BYTES } from '@/lib/upload-limit'
 import { isDay, missingDataDate, NO_DATA_DATE_WARNING } from '@/lib/planning/data-date'
 import { lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
-import { chooseSeries, refusalFor, type SeriesQuestion } from '@/lib/server/upload-series'
+import { chooseSeries, refusalFor, sameUploads, type SeriesQuestion } from '@/lib/server/upload-series'
 import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { readParsed } from '@/lib/server/schedule-reading'
@@ -29,7 +29,7 @@ import { checkInputs } from '@/lib/analysis/input-checks'
 import { finishPosition, headerFinishNote, headerFinishWarning } from '@/lib/analysis/finish-position'
 import { carryContractTarget } from '@/lib/server/contract-carry'
 import { nearTermOutlook } from '@/lib/analysis/near-term'
-import { recalcWarning, rereadNote } from '@/lib/analysis/recalc-warning'
+import { recalcWarning, rereadActions, rereadNote } from '@/lib/analysis/recalc-warning'
 import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 import { analyzableFromDb, basisFrom, basisLabel, FIRST_UPLOAD_LABEL, isBaselineVersion, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
@@ -134,8 +134,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
         baseline: analysis.baseline?.header ?? null,
         // An upload from an earlier version could be measured against two baselines: the Overview asks which.
         baselineChoice: data.baselineChoice,
-        // Calculated from the rows an earlier version stored, because its original file was not used: what to know, and whether trying again can help.
-        reread: rereadNote(analysis, schedule.sourceType) ? { note: rereadNote(analysis, schedule.sourceType), again: analysis.reread?.from === 'stored' && ['unreachable', 'unreadable', 'fewer', 'other_schedule', 'in_use'].includes(analysis.reread.reason) } : null,
+        // Calculated from the rows an earlier version stored, because its original file was not used: what to know, and what can be done about it.
+        reread: rereadNote(analysis, schedule.sourceType) ? { note: rereadNote(analysis, schedule.sourceType), ...rereadActions(analysis) } : null,
         forecastFinish: analysis.forecastFinish,
         forecastBasis: analysis.forecastBasis ?? 'scheduled',
         scheduledFinish: analysis.scheduledFinish ?? null,
@@ -290,8 +290,9 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const unnamedBefore = !!joined && !joined.projectKey
     // Explicit workspace: the updates of this project inside it. Otherwise the project's own workspace.
     const chosenWorkspace = workspaceInput && !joined ? await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput) : undefined
+    const sent = { sha256, activities: parsed.activities, dataDate: parsed.dataDate, severalProjects: (parsed.projectsInFile?.length ?? 0) > 1 }
     const decision = await chooseSeries({
-      orgId: ctx.orgId, fileKey, fileProject: fileProject || null, activities: parsed.activities, sourceType: parsed.sourceType, sha256,
+      orgId: ctx.orgId, fileKey, fileProject: fileProject || null, sourceType: parsed.sourceType, ...sent,
       joined, separate, confirmed: formData.get('confirmSeries') === 'true', ask, allowDuplicate, workspace: chosenWorkspace,
     })
     if (decision.question && !ask && joined) return NextResponse.json(refusalFor(decision.question, joined), { status: 409 })
@@ -305,9 +306,10 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
 
     // The same bytes uploaded again are not a new update: point at the existing one instead of adding a
     // duplicate to the series (send allowDuplicate=true to store it anyway).
+    // Another project of the same P6 file is another schedule.
     // A file that names no project belongs to no series: its own earlier uploads are the ones with the same bytes.
     const unnamed = projectKey ? [] : await findSchedulesBySha(ctx.orgId, sha256, { unnamed: true })
-    const same = allowDuplicate ? [] : projectKey ? await findScheduleFilesBySha(ctx.orgId, sha256, series.map(s => s.id)) : unnamed.map(s => s.id)
+    const same = allowDuplicate ? [] : await sameUploads(ctx.orgId, sent, (projectKey ? series : unnamed).map(s => s.id))
     // The newest reading of these bytes, when they were imported more than once.
     const earlier = [...series, ...unnamed].filter(s => same.includes(s.id))
     const prior = earlier.find(s => !!s.options) ?? earlier.find(s => s.id === same[0])
@@ -316,10 +318,10 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       // The same bytes read differently now (they were stored by an earlier version, or an importer fix found logic or
       // activities it missed): the upload is read again in place, so its label, roles, edits and records stay with it.
       const readsMore = existing.relationshipCount !== parsed.relationships.length || existing.activityCount !== parsed.activities.length
-      const again = readsMore || needsReading(existing) ? await rereadSchedule(ctx.orgId, existing.id, { force: 'uploaded_again', file: { fileName: file.name, content: bytes }, projectId: projectIdInput }) : null
+      const again = readsMore || needsReading(existing) ? await rereadSchedule(ctx.orgId, existing.id, { force: 'uploaded_again', file: { fileName: file.name, content: bytes } }) : null
       if (again) existing = await getScheduleById(existing.id, ctx.orgId) ?? existing
       const unset = isLessRestrictive(existing.classification, classificationInput) ? ` The ${MARK_NAME[classificationInput!]} marking you chose was not set on it. Set it ${WHERE_TO_MARK.upload}.` : ''
-      const updated = again === 'file' ? ` RunF9 read it again and updated that upload: ${existing.activityCount} activities and ${existing.relationshipCount} relationships.` : again === 'stored' && existing.analysis ? ` ${rereadNote(existing.analysis, existing.sourceType)}` : ''
+      const updated = again === 'file' ? ` RunF9 read it again and updated that upload: ${existing.activityCount} activities and ${existing.relationshipCount} relationships.` : again === 'stored' && existing.analysis ? ` ${rereadNote(existing.analysis, existing.sourceType) ?? ''}`.trimEnd() : ''
       const warning = `This file is identical to ${existing.version} uploaded ${fmtDay(existing.uploadedAt)} (same SHA-256); no new update was created.${updated}${unset}`
       await audit({ action: 'schedule.upload_duplicate', targetType: 'schedule', targetId: existing.id, detail: { name: existing.name, version: existing.version, fileName: file.name, sha256 } })
       return NextResponse.json({
@@ -741,6 +743,9 @@ export const DELETE = api({ permission: 'schedule.write' }, async (req, { auth: 
   const existing = id ? await getScheduleById(id, ctx.orgId) : undefined
   const marking = existing ? await projectClassification(existing.id, ctx.orgId) : null
   const roles = existing ? await getScheduleRoles(ctx.orgId, registerKey(existing)) : null
+  // The uploads measured against this one, whether somebody chose it or its label made it the baseline.
+  const series = existing?.projectKey ? orderSeries(await getScheduleSeries(ctx.orgId, existing.projectKey, existing.workspaceId ?? null)) : []
+  const measured = series.filter(s => s.id !== id && pickSeriesBaseline({ ...s, baselineScheduleId: s.baselineScheduleId ?? roles?.baselineScheduleId ?? null }, series)?.id === id)
   const kept = !id || !existing ? null : await withTransaction(async q => {
     const carried = await keepMarking(q, ctx.orgId, { schedules: [id] }, deploymentKind() === 'commercial_cloud')
     return await deleteSchedule(id, ctx.orgId, q) ? carried : null
@@ -748,6 +753,9 @@ export const DELETE = api({ permission: 'schedule.write' }, async (req, { auth: 
   if (!existing || !kept) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   await audit({ action: 'schedule.delete', targetType: 'schedule', targetId: existing.id, detail: { name: existing.name, version: existing.version, activities: existing.activityCount, marking, ...(kept.marking ? { markingKept: kept } : {}) } })
   const role = roles?.baselineScheduleId === id ? roles.comparisonScheduleId === id ? 'baseline and its comparison schedule' : 'baseline' : roles?.comparisonScheduleId === id ? 'comparison schedule' : null
-  const warning = [carriedMarkingNote(kept, existing.planId ? 'version' : 'upload'), role && `It was the project's ${role}, so the project has none now. Choose another upload under "Kept for this project".`].filter(Boolean).join(' ')
+  const newest = measured.at(-1), now = newest && (await loadScheduleData(newest.id, ctx.orgId).catch(() => null))?.analysis.baseline
+  const measuredNote = newest && `${newest.version}${measured.length > 1 ? ` and ${measured.length - 1} other upload${measured.length > 2 ? 's' : ''} of this project were` : ' was'} measured against it. ${!now ? 'Check on the Overview what the project is measured against now.'
+    : now.source === 'none' ? `${newest.version} has no baseline now, so its variance is not measured.` : `${newest.version} is now measured against ${now.header.replace(/^Baseline: /, '')}.`}`
+  const warning = [carriedMarkingNote(kept, existing.planId ? 'version' : 'upload'), role && `It was kept as the project's ${role}. Choose another upload under "Kept for this project".`, measuredNote].filter(Boolean).join(' ')
   return NextResponse.json({ success: true, ...(warning ? { warning } : {}) })
 })

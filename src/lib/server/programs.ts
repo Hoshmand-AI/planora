@@ -212,13 +212,14 @@ export interface MasterView {
 }
 
 /** The baseline of a project as its own page resolves it (resolveBaseline), for the mapped activities. */
-function masterBaseline(latest: Schedule, measured: Schedule, series: Schedule[], upload: Schedule | null, acts: Map<string, Record<string, ActivityDates>>, progressed: Set<string>): Pick<ProjectInput, 'baseline' | 'baselineDates'> {
+function masterBaseline(latest: Schedule, measured: Schedule, series: Schedule[], upload: Schedule | null, acts: Map<string, Record<string, ActivityDates>>, progressed: Set<string>, started: Set<string>): Pick<ProjectInput, 'baseline' | 'baselineDates' | 'noSlip'> {
   const rows = upload ? Object.values(acts.get(upload.id) ?? {}).map(a => ({ ...a, activityId: a.code, activityType: a.type })) as unknown as Activity[] : []
   const from = upload && seriesBaselineFrom(measured, series, () => rows, { progressed: progressed.has(upload.id) })
   const b = resolveBaseline({ activities: [], seriesBaseline: from, meta: latest.baselineMeta ?? null, sourceType: latest.sourceType })
   if (b.source === 'baseline_upload' && upload) return { baseline: ref(upload), baselineDates: b }
   if (b.source === 'p6_embedded') return { baseline: { id: '', version: `P6 baseline "${b.label}" in the file`, dataDate: b.dataDate, uploadedAt: '' }, baselineDates: b }
-  return b.source === 'file' ? { baseline: { id: '', version: 'Dates in the file', dataDate: null, uploadedAt: '' }, baselineDates: null } : { baseline: null, baselineDates: { starts: {}, finishes: {} } }
+  const noSlip = !started.has(latest.id)
+  return b.source === 'file' ? { baseline: { id: '', version: `Dates in the file${noSlip ? ' (no work has started, so no slip is reported)' : ''}`, dataDate: null, uploadedAt: '' }, baselineDates: null, noSlip } : { baseline: null, baselineDates: { starts: {}, finishes: {} } }
 }
 
 /** The whole master for one program as the reader may see it, on `asOf` (YYYY-MM-DD). */
@@ -263,6 +264,9 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
   const progressed = new Set(baseIds.length ? (await query(`SELECT b.id FROM unnest($2::text[]) AS b(id) JOIN schedules s ON s.id=b.id AND s.org_id=$1
     WHERE EXISTS (SELECT 1 FROM activities a WHERE a.schedule_id=b.id AND (a.actual_start IS NOT NULL OR a.actual_finish IS NOT NULL))`, [orgId, baseIds])).rows.map(r => String(r.id)) : [])
   const latestIds = picks.map(p => p.latest?.id).filter((x): x is string => !!x)
+  // The rule of analyzeSchedule: an unstarted schedule cannot have slipped from its own planned dates.
+  const started = new Set(latestIds.length ? (await query(`SELECT b.id FROM unnest($2::text[]) AS b(id) JOIN schedules s ON s.id=b.id AND s.org_id=$1
+    WHERE EXISTS (SELECT 1 FROM activities a WHERE a.schedule_id=b.id AND COALESCE(a.activity_type,'task') NOT IN ('loe','summary') AND (a.actual_start IS NOT NULL OR a.actual_finish IS NOT NULL OR a.status<>'not_started' OR a.percent_complete>0))`, [orgId, latestIds])).rows.map(r => String(r.id)) : [])
   const rejected = new Set<string>()
   if (latestIds.length) {
     const res = await query(`SELECT schedule_id FROM submission_reviews WHERE org_id=$1 AND schedule_id = ANY($2::text[]) AND disposition='revise_and_resubmit'`, [orgId, latestIds])
@@ -277,7 +281,7 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
   const inputs: ProjectInput[] = picks.map(({ m, s, latest, previous, measured, baseline, updating }) => ({
     id: m.id, name: latest?.name ?? 'Project with no schedule', sector: m.sector, location: m.location, contractor: m.contractor,
     mapping: m.mapping, ownerForecasts: m.ownerForecasts,
-    latest: latest ? ref(latest) : null, previous: previous ? ref(previous) : null, ...(latest && measured && !updating ? masterBaseline(latest, measured, s, baseline, acts, progressed) : { baseline: null, baselineDates: { starts: {}, finishes: {} } }), updating,
+    latest: latest ? ref(latest) : null, previous: previous ? ref(previous) : null, ...(latest && measured && !updating ? masterBaseline(latest, measured, s, baseline, acts, progressed, started) : { baseline: null, baselineDates: { starts: {}, finishes: {} } }), updating,
     latestRejected: !!latest && rejected.has(latest.id),
     latestActs: current(latest, updating), previousActs: current(previous, updating),
   }))

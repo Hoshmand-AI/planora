@@ -13,12 +13,13 @@ export interface BaselineChoice { upload: { id: string; label: string; uploadedA
 const box = 'rounded-[14px] border border-warm-200 bg-white px-4 py-3 text-body text-warm-700'
 const link = 'font-semibold text-accent-600 hover:underline disabled:opacity-60 min-h-[24px]'
 
-export function RereadNotice({ scheduleId, reread, canEdit, onDone }: { scheduleId: string; reread: { note: string; again: boolean }; canEdit: boolean; onDone: () => Promise<unknown> }) {
+export function RereadNotice({ scheduleId, reread, canEdit, onDone }: { scheduleId: string; reread: { note: string; again: boolean; accept: boolean }; canEdit: boolean; onDone: () => Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
-  const again = async () => {
+  const again = async (accept: boolean) => {
+    if (accept && !confirm('Use the new reading?\n\nThe activities RunF9 no longer finds in the original file are taken out of this upload. Edits, reviews and everything else stay. It cannot be undone.')) return
     setBusy(true); setMsg('')
-    const r = await postJson(`/api/schedules/${encodeURIComponent(scheduleId)}/reread`, {})
+    const r = await postJson(`/api/schedules/${encodeURIComponent(scheduleId)}/reread`, accept ? { accept } : {})
     if (!r.ok) setMsg(r.data.error || 'The file was not read again. Try again.')
     else if (r.data.from !== 'file') setMsg('The original file still could not be used, so nothing changed.')
     await onDone()
@@ -27,7 +28,7 @@ export function RereadNotice({ scheduleId, reread, canEdit, onDone }: { schedule
   return (
     <div role="region" aria-label="How this forecast was calculated" className={box}>
       <p>{reread.note}</p>
-      {reread.again && canEdit && <button type="button" onClick={again} disabled={busy} className={`mt-1.5 inline-flex items-center gap-1.5 ${link}`}>{busy && <Loader2 size={14} className="animate-spin" aria-hidden />}Read the original file again</button>}
+      {(reread.again || reread.accept) && canEdit && <button type="button" onClick={() => again(reread.accept)} disabled={busy} className={`mt-1.5 inline-flex items-center gap-1.5 ${link}`}>{busy && <Loader2 size={14} className="animate-spin" aria-hidden />}{reread.accept ? 'Use the new reading' : 'Read the original file again'}</button>}
       {msg && <p role="status" className="mt-1.5 text-status-attention">{msg}</p>}
     </div>
   )
