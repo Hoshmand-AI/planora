@@ -54,6 +54,23 @@ describe('time impact analysis engine', () => {
     expect(result.fragnet[0]).toMatchObject({ code: 'F1', start: '2026-01-19', finish: '2026-01-23', onDrivingPath: true })
   })
 
+  it('SS + FF between the same two activities is accepted, and both ties hold the activity', () => {
+    const f = (extra: Fragnet['relationships']): Fragnet => ({ activities: [{ code: 'X1', name: 'Overlapping repair', duration: 6 }], relationships: [...extra, { from: 'X1', to: 'B', type: 'FS', lag: 0 }] })
+    const ss = { from: 'A', to: 'X1', type: 'SS' as const, lag: 2 }, ff = { from: 'A', to: 'X1', type: 'FF' as const, lag: 2 }
+    const dates = (r: Fragnet['relationships']) => { const { result } = runTia(network(), event(f(r), { eventStart: null })); expect(result.validation.errors).toEqual([]); return result.fragnet[0] }
+    // A runs 01/05 to 01/16. SS+2 alone starts X1 on 01/07; FF+2 alone finishes it on 01/20: together they give 01/13 to 01/20.
+    expect(dates([ss]).start).toBe('2026-01-07')
+    expect(dates([ff]).finish).toBe('2026-01-20')
+    expect(dates([ss, ff]).finish).toBe('2026-01-20')
+    expect(dates([ss, { ...ff, lag: -8 }]).start).toBe('2026-01-07')
+  })
+  it('the same relationship type twice between two activities is refused, whatever the lags', () => {
+    const f: Fragnet = { activities: [{ code: 'X1', name: 'Repair', duration: 6 }], relationships: [{ from: 'A', to: 'X1', type: 'FS', lag: 0 }, { from: 'A', to: 'X1', type: 'FS', lag: 3 }, { from: 'X1', to: 'B', type: 'FS', lag: 0 }] }
+    const { result } = runTia(network(), event(f))
+    expect(result.ok).toBe(false)
+    expect(result.validation.errors.join(' ')).toContain('A → X1 (FS) is listed twice')
+  })
+
   it('a fragnet off the critical path is absorbed by float: no impact, float reduced', () => {
     const { result } = runTia(network(), event(one('F2', 3, 'A', 'C')))
     const sc = result.milestones.find(m => m.code === 'SC')!

@@ -301,8 +301,9 @@ export function validateFragnet(fragnet: Fragnet, net: Pick<TiaNetwork, 'schedul
     const from = fFrom ? fragId(fFrom) : eFrom!.id
     const to = fTo ? fragId(fTo) : eTo!.id
     if (from === to) { errors.push(`Relationship ${label}: an activity cannot be its own predecessor.`); continue }
-    const key = `${from}>${to}`
-    if (seen.has(key)) { errors.push(`Relationship ${label} is listed twice.`); continue }
+    // P6 allows one relationship of each type between two activities: SS + FF is normal for overlapping work.
+    const key = `${from}>${to}|${r.type}`
+    if (seen.has(key)) { errors.push(`Relationship ${label} (${r.type}) is listed twice.`); continue }
     seen.add(key)
     if (eTo && !isOpen(eTo)) {
       warnings.push(`Relationship ${label}: ${eTo.activityId} is complete, so the fragnet cannot delay it; the tie is ignored (completed work is not moved).`)
