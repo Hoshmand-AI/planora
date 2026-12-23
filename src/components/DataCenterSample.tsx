@@ -114,7 +114,7 @@ export function SampleNotice() {
   if (!isSampleKey(selectedSchedule?.projectKey)) return null
   return (
     <div role="region" aria-label="About this sample" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[14px] border border-warm-200 bg-white px-4 py-2.5 text-body text-warm-700">
-      <p className="min-w-0 flex-1 basis-64">Invented data: a baseline and three monthly updates. It is left out of Firm insights.</p>
+      <p className="min-w-0 flex-1 basis-64"><span className="font-semibold text-ink">Sample project.</span> Invented data: a baseline and three monthly updates, left out of Firm insights.</p>
       {can('schedule.write') && <button type="button" disabled={!!busy} onClick={async () => { if (await remove()) router.push('/dashboard') }} className="font-medium text-accent-600 hover:underline disabled:opacity-60">{busy || 'Remove the sample'}</button>}
       {err && <p role="alert" className="basis-full text-status-at-risk">{err}</p>}
     </div>

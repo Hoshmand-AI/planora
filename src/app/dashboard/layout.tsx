@@ -666,7 +666,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <div className="flex items-center gap-x-3 gap-y-1.5 md:flex-wrap">
                         <Link href="/dashboard" aria-label="All projects" className="md:hidden flex-shrink-0 -ml-2 inline-flex items-center justify-center w-9 h-11 text-ink"><ChevronDown size={20} className="rotate-90" aria-hidden="true" /></Link>
                         <h1 className="page-title min-w-0 max-w-full truncate" title={selectedSchedule.name}>{selectedSchedule.name}</h1>
-                        {isSampleKey(selectedSchedule.projectKey) && <SampleTag />}
+                        {isSampleKey(selectedSchedule.projectKey) && <span className="max-md:hidden"><SampleTag /></span>}
                         {(() => {
                           const st = STATUS_PILL[selectedSchedule.analysis?.status ?? '']
                           return st ? <span className={`flex-shrink-0 inline-flex items-center gap-1.5 text-caption font-semibold px-2.5 py-1 rounded-full ${st.cls}`}><span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} aria-hidden="true" />{st.label}</span> : null
