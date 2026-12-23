@@ -30,7 +30,7 @@ export function cleanParsedText(parsed: ParsedSchedule): void {
       for (const k of Object.keys(o)) {
         const key = k.replace(UNSTORABLE, '')
         const value = clean(o[k], owner)
-        if (key !== k) delete o[k]
+        if (key !== k) { delete o[k]; removed += k.length - key.length }
         o[key] = value
       }
     }

@@ -202,6 +202,35 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
     })
   })
 
+  it('requests that share one reading never get an answer older than a change made before they asked', async () => {
+    const { loadScheduleData } = await import('@/lib/planning/service')
+    const id = (await send('share.xer', xer(named('SHARE'), WORK))).data.schedule.id
+    const before = [loadScheduleData(id, A), loadScheduleData(id, A)]
+    await db.setScheduleVersion(id, A, 'Rebaseline')
+    const after = await loadScheduleData(id, A)
+    const [x, y] = await Promise.all(before)
+    expect(after!.schedule.version).toBe('Rebaseline')
+    expect(x!.activities).toEqual(y!.activities)
+    x!.activities.length = 0; x!.schedule.warnings.push('mine')
+    expect(y!.activities).toHaveLength(WORK.length)
+    expect(y!.schedule.warnings).not.toContain('mine')
+    expect(await loadScheduleData(id, B)).toBeNull()
+  })
+
+  it('never keeps a finish worked out from part of a schedule', async () => {
+    const { loadScheduleData } = await import('@/lib/planning/service')
+    const s = (await send('part.xer', xer(named('PART'), WORK))).data.schedule
+    const finish = async () => (await db.getScheduleById(s.id, A))!.projectFinish
+    const whole = await finish()
+    await db.query('DELETE FROM relationships WHERE schedule_id=$1', [s.id])
+    await db.query(`DELETE FROM activities WHERE schedule_id=$1 AND activity_id='T170'`, [s.id])
+    expect((await loadScheduleData(s.id, A))!.analysis.forecastFinish).not.toBe(whole)
+    expect(await finish()).toBe(whole)
+    await db.query('DELETE FROM activities WHERE schedule_id=$1', [s.id])
+    const empty = (await req('GET', `?id=${s.id}&view=summary`)).data
+    expect(empty.metrics).toMatchObject({ status: 'attention', statusReasons: [expect.stringMatching(/did not finish.*Delete it and upload the file again/)] })
+  })
+
   it('measures every update against the P6 baseline in its file unless someone chose another', async () => {
     const p = named('EMB')
     const baseline = Object.fromEntries(WORK.map((t, i) => [t.id, [`2026-03-${String(2 + i * 3).padStart(2, '0')}`, `2026-03-${String(4 + i * 3).padStart(2, '0')}`] as [string, string]]))
