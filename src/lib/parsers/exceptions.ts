@@ -59,6 +59,8 @@ type AddInput = {
   count?: number
   example?: string | null
   examples?: (string | null | undefined)[]
+  /** A guess that changes dates or durations across the file: listed before the other records of its severity */
+  lead?: boolean
 }
 
 /**
@@ -67,6 +69,7 @@ type AddInput = {
  */
 export class ExceptionCollector {
   private readonly records = new Map<string, ExceptionRecord>()
+  private readonly leads = new Set<ExceptionRecord>()
   constructor(readonly direction: ExceptionDirection, readonly format: string) {}
 
   add(r: AddInput): void {
@@ -76,6 +79,7 @@ export class ExceptionCollector {
       rec = { direction: this.direction, format: this.format, severity: r.severity, entity: r.entity, field: r.field, count: 0, examples: [], disposition: r.disposition, message: r.message }
       this.records.set(key, rec)
     } else if (rank(r.severity) > rank(rec.severity)) rec.severity = r.severity
+    if (r.lead) this.leads.add(rec)
     rec.count += r.count ?? 1
     for (const ex of [r.example, ...(r.examples || [])]) {
       if (ex == null || ex === '') continue
@@ -88,7 +92,7 @@ export class ExceptionCollector {
 
   report(): ExceptionReport {
     const records = Array.from(this.records.values()).filter(r => r.count > 0)
-    records.sort((a, b) => rank(b.severity) - rank(a.severity) || EXCEPTION_ENTITIES.indexOf(a.entity) - EXCEPTION_ENTITIES.indexOf(b.entity) || a.field.localeCompare(b.field))
+    records.sort((a, b) => rank(b.severity) - rank(a.severity) || Number(this.leads.has(b)) - Number(this.leads.has(a)) || EXCEPTION_ENTITIES.indexOf(a.entity) - EXCEPTION_ENTITIES.indexOf(b.entity) || a.field.localeCompare(b.field))
     return { direction: this.direction, format: this.format, records }
   }
 }
