@@ -98,6 +98,7 @@ export function normalizeName(name: string): NormalizedName {
   let s = foldText(name)
   const expansions: NormalizedName['expansions'] = []
   for (const m of MULTI) {
+    if (!s.includes(m.abbr)) continue
     const re = new RegExp(`\\b${m.abbr.replace(/[.*+?^${}()|[\]\\/&]/g, '\\$&')}\\b`, 'g')
     if (re.test(s)) { s = s.replace(re, m.full); expansions.push({ abbr: m.abbr, full: m.full }) }
   }

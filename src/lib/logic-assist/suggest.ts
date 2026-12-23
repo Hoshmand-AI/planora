@@ -7,8 +7,9 @@
 
 import type { Activity, Relationship } from '@/lib/db'
 import { classifyName, verb, type Classification, type StageId } from './categories'
-import { compareLocations, extractLocation, type Location } from './locations'
-import { locationFactor, relation, stageDistance, whereText, type Profiled, type RelationRule } from './sequence'
+import { candidateFinder } from './candidates'
+import { extractLocation, type Location } from './locations'
+import { relation, stageDistance, whereText, type Profiled, type RelationRule } from './sequence'
 import { patternIndex, patternNote, type FirmSequencing, type PatternLinkType, type SequencingPattern } from './firm-patterns'
 
 export type LogicActivity = Pick<Activity, 'id' | 'activityId' | 'name'> & Partial<Pick<Activity, 'wbs' | 'activityType' | 'status' | 'milestoneKind'>>
@@ -83,8 +84,12 @@ export interface SuggestOptions {
 }
 
 const CLOSEOUT_STAGES = new Set<StageId>(['punch', 'inspection', 'cx', 'closeoutDocs', 'completion', 'final', 'paving', 'permit', 'start', 'precon'])
+/** Proposals weighed per loose end */
+const MAX_CANDIDATES = 12
 const round2 = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100
 const isWork = (a: LogicActivity) => !a.activityType || a.activityType === 'task' || a.activityType === 'milestone'
+
+const pushTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]) }
 
 /** Classify and locate every activity; unrecognised ones borrow the stage of their neighbours (sequencing context). */
 export function profileActivities(acts: LogicActivity[], links: LogicLink[]): Map<string, Profiled> {
@@ -92,8 +97,8 @@ export function profileActivities(acts: LogicActivity[], links: LogicLink[]): Ma
   for (const a of acts) out.set(a.id, { cls: classifyName(a.name, a.wbs), loc: extractLocation(a.name, a.wbs) })
   const nbrs = new Map<string, string[]>()
   for (const l of links) {
-    nbrs.set(l.predecessorId, [...(nbrs.get(l.predecessorId) ?? []), l.successorId])
-    nbrs.set(l.successorId, [...(nbrs.get(l.successorId) ?? []), l.predecessorId])
+    pushTo(nbrs, l.predecessorId, l.successorId)
+    pushTo(nbrs, l.successorId, l.predecessorId)
   }
   for (const a of acts) {
     const p = out.get(a.id)!
@@ -112,24 +117,43 @@ export function profileActivities(acts: LogicActivity[], links: LogicLink[]): Ma
   return out
 }
 
-/** Directed graph with reachability, updated as proposals are accepted. */
+/**
+ * Directed graph with reachability, updated as proposals are accepted. Activities are numbered by file
+ * order; `seen` marks a visit with a counter, so a search allocates nothing.
+ */
 class Graph {
-  succ = new Map<string, Set<string>>()
-  add(p: string, s: string) { (this.succ.get(p) ?? this.succ.set(p, new Set()).get(p)!).add(s) }
-  reaches(from: string, to: string): boolean {
+  private succ: number[][]
+  private pred: number[][]
+  private seen: Int32Array
+  private visit = 0
+  constructor(n: number) {
+    this.succ = Array.from({ length: n }, () => [])
+    this.pred = Array.from({ length: n }, () => [])
+    this.seen = new Int32Array(n)
+  }
+  add(p: number, s: number) { this.succ[p].push(s); this.pred[s].push(p) }
+  /** Searches forward from `from` and back from `to` in turn, so it ends with the smaller of the two. */
+  reaches(from: number, to: number): boolean {
     if (from === to) return true
-    const seen = new Set<string>([from]); const stack = [from]
-    while (stack.length) {
-      for (const y of this.succ.get(stack.pop()!) ?? []) {
-        if (y === to) return true
-        if (!seen.has(y)) { seen.add(y); stack.push(y) }
+    const seen = this.seen, f = ++this.visit, b = ++this.visit
+    const fwd = [from], back = [to]
+    seen[from] = f; seen[to] = b
+    while (fwd.length && back.length) {
+      for (const y of this.succ[fwd.pop()!]) {
+        if (seen[y] === b) return true
+        if (seen[y] !== f) { seen[y] = f; fwd.push(y) }
+      }
+      for (const y of this.pred[back.pop()!]) {
+        if (seen[y] === f) return true
+        if (seen[y] !== b) { seen[y] = b; back.push(y) }
       }
     }
     return false
   }
 }
 
-interface Candidate { p: string; s: string; score: number; reason: string; rule: LogicSuggestion['rule']; pattern?: SequencingPattern }
+/** A possible link; its wording is only written for the ones proposed */
+interface Candidate { p: string; s: string; score: number; fallback?: { reason: string; rule: LogicSuggestion['rule'] } }
 
 /**
  * Suggest logic fixes for an uploaded schedule. Only task and milestone activities take part
@@ -150,12 +174,13 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
   const prof = profileActivities(acts, links)
   const ref = (id: string): ActivityRef => { const a = byId.get(id)!; return { id, code: a.activityId, name: a.name } }
 
-  const graph = new Graph()
+  const graph = new Graph(acts.length)
+  const at = (id: string) => order.get(id)!
   const preds = new Map<string, string[]>(), succs = new Map<string, string[]>()
   for (const l of links) {
-    graph.add(l.predecessorId, l.successorId)
-    preds.set(l.successorId, [...(preds.get(l.successorId) ?? []), l.predecessorId])
-    succs.set(l.predecessorId, [...(succs.get(l.predecessorId) ?? []), l.successorId])
+    graph.add(at(l.predecessorId), at(l.successorId))
+    pushTo(preds, l.successorId, l.predecessorId)
+    pushTo(succs, l.predecessorId, l.successorId)
   }
   const stageOf = (id: string) => prof.get(id)!.cls.stage
 
@@ -179,50 +204,37 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       && s.every(x => x === finish?.id || completionStages.has(stageOf(x)))
   }).map(a => a.id) : [])
 
-  /** Score one candidate link p → s (before safety checks). */
-  const score = (p: string, s: string): { score: number; reason: string; rule: RelationRule; pattern?: SequencingPattern } | null => {
+  /** The rule and wording for one candidate link p → s. */
+  const explain = (p: string, s: string): { reason: string; rule: RelationRule; pattern?: SequencingPattern } => {
     const P = prof.get(p)!, S = prof.get(s)!
     const pattern = firmFor(p, s)
-    const r = relation(P, S) ?? (pattern && P.loc.key === S.loc.key ? { strength: 0.5, reason: `${cap(S.cls.stageLabel)} follows ${P.cls.stageLabel} in your firm's schedules.`, rule: 'trade_sequence' as RelationRule, location: compareLocations(P.loc, S.loc) } : null)
-    if (!r) return null
-    const confs = Math.sqrt(Math.max(0.05, Math.min(P.cls.confidence, S.cls.confidence)))
-    let v = r.strength * (r.rule === 'next_location' ? 1 : locationFactor(r.location)) * confs
-    const a = byId.get(p)!, b = byId.get(s)!
-    if (a.wbs && a.wbs === b.wbs) v += 0.05                       // same WBS group
-    if (needSucc.has(p) && needPred.has(s)) v += 0.05              // closes two loose ends at once
-    if ((order.get(p) ?? 0) < (order.get(s) ?? 0)) v += 0.03       // agrees with the file's activity order
-    if (pattern) v += 0.1 * pattern.share                          // how the firm itself ties this work
-    return { score: Math.min(0.95, v), reason: pattern ? `${r.reason} ${patternNote(pattern)}` : r.reason, rule: r.rule, pattern }
+    const r = relation(P, S)
+    const reason = r ? r.reason : `${cap(S.cls.stageLabel)} follows ${P.cls.stageLabel} in your firm's schedules.`
+    return { reason: pattern ? `${reason} ${patternNote(pattern)}` : reason, rule: r?.rule ?? 'trade_sequence', pattern }
   }
-  const proximity = (x: string, y: string) => Math.abs((order.get(x) ?? 0) - (order.get(y) ?? 0))
 
   // Candidates per loose end, best first (ties: the nearest activity in the file's order).
   type Need = { subject: string; side: 'pred' | 'succ'; kind: SuggestionKind; cands: Candidate[] }
   const needs: Need[] = []
   const finishLike = (id: string) => id === finish?.id || completionStages.has(stageOf(id))
+  const finder = (forSide: 'pred' | 'succ', pool: LogicActivity[]) => candidateFinder({
+    side: forSide, pool, order, prof, firm, limit: MAX_CANDIDATES, closes: id => (forSide === 'pred' ? needSucc : needPred).has(id),
+  })
+  // Completed work takes no new logic: the calculation ignores a link into it, so it would fix nothing.
+  const openActs = acts.filter(open)
+  const bestPreds = needPred.size ? finder('pred', acts) : null
+  const bestSuccs = needSucc.size ? finder('succ', openActs) : null
+  const bestSuccsNotFinish = completionOnly.size ? finder('succ', openActs.filter(a => !finishLike(a.id))) : null
   for (const s of needPred) {
-    const cands: Candidate[] = []
-    for (const p of acts) {
-      if (p.id === s) continue
-      const sc = score(p.id, s)
-      if (sc) cands.push({ p: p.id, s, ...sc })
-    }
-    cands.sort((x, y) => y.score - x.score || proximity(x.p, s) - proximity(y.p, s))
-    if (start && start.id !== s) cands.push({ p: start.id, s, score: 0.32, rule: 'project_start', reason: 'Nothing drives this activity yet; tying it to the project start keeps it from floating free of the schedule.' })
-    needs.push({ subject: s, side: 'pred', kind: 'missing_predecessor', cands: cands.slice(0, 12) })
+    const cands: Candidate[] = bestPreds!(byId.get(s)!, true).map(c => ({ p: c.id, s, score: c.score }))
+    if (start && start.id !== s) cands.push({ p: start.id, s, score: 0.32, fallback: { rule: 'project_start', reason: 'Nothing drives this activity yet; tying it to the project start keeps it from floating free of the schedule.' } })
+    needs.push({ subject: s, side: 'pred', kind: 'missing_predecessor', cands: cands.slice(0, MAX_CANDIDATES) })
   }
   for (const p of [...needSucc, ...completionOnly]) {
     const kind: SuggestionKind = needSucc.has(p) ? 'missing_successor' : 'completion_only'
-    const cands: Candidate[] = []
-    for (const s of acts) {
-      // Completed work takes no new logic: the calculation ignores a link into it, so it would fix nothing.
-      if (s.id === p || !open(s) || (kind === 'completion_only' && finishLike(s.id))) continue
-      const sc = score(p, s.id)
-      if (sc) cands.push({ p, s: s.id, ...sc })
-    }
-    cands.sort((x, y) => y.score - x.score || proximity(p, x.s) - proximity(p, y.s))
-    if (kind === 'missing_successor' && finish && finish.id !== p && open(finish)) cands.push({ p, s: finish.id, score: 0.32, rule: 'project_finish', reason: 'Nothing follows this activity yet; tying it to the project finish lets a delay show up on the finish date.' })
-    needs.push({ subject: p, side: 'succ', kind, cands: cands.slice(0, 12) })
+    const cands: Candidate[] = (kind === 'completion_only' ? bestSuccsNotFinish! : bestSuccs!)(byId.get(p)!, kind === 'missing_successor').map(c => ({ p, s: c.id, score: c.score }))
+    if (kind === 'missing_successor' && finish && finish.id !== p && open(finish)) cands.push({ p, s: finish.id, score: 0.32, fallback: { rule: 'project_finish', reason: 'Nothing follows this activity yet; tying it to the project finish lets a delay show up on the finish date.' } })
+    needs.push({ subject: p, side: 'succ', kind, cands: cands.slice(0, MAX_CANDIDATES) })
   }
 
   // Greedy: the most confident proposal first; each is checked against the network as it stands with
@@ -234,8 +246,9 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
     .sort((x, y) => y.c.score - x.c.score || x.rank - y.rank)
   for (const { n: need, c } of flat) {
     if (resolved.has(key(need))) continue
-    if (graph.reaches(c.s, c.p) || graph.reaches(c.p, c.s)) continue
-    graph.add(c.p, c.s)
+    if (graph.reaches(at(c.s), at(c.p)) || graph.reaches(at(c.p), at(c.s))) continue
+    graph.add(at(c.p), at(c.s))
+    const { reason, rule, pattern }: { reason: string; rule: LogicSuggestion['rule']; pattern?: SequencingPattern } = c.fallback ?? explain(c.p, c.s)
     const fixes: string[] = []
     if (needSucc.has(c.p) || completionOnly.has(c.p)) { resolved.add(`succ:${c.p}`); fixes.push(c.p) }
     if (needPred.has(c.s)) { resolved.add(`pred:${c.s}`); fixes.push(c.s) }
@@ -245,12 +258,12 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       : need.kind === 'missing_successor' ? `${subj.code} ${subj.name} has no successor.`
         : `${subj.code} ${subj.name} leads only to the finish milestone.`
     // The firm's link type and lag for this kind of work (SF is never proposed; lags stay modest).
-    const fp = c.pattern && c.pattern.type !== 'SF' && Math.abs(c.pattern.lag) <= 30 ? c.pattern : undefined
+    const fp = pattern && pattern.type !== 'SF' && Math.abs(pattern.lag) <= 30 ? pattern : undefined
     accepted.push({
       id: `${c.p}>${c.s}`, kind: need.kind, action: 'add_link', predecessor: ref(c.p), successor: ref(c.s), type: fp?.type ?? 'FS', lag: fp?.lag ?? 0,
-      confidence: round2(c.score), reason: c.reason, problem, rule: c.rule, fixes,
+      confidence: round2(c.score), reason, problem, rule, fixes,
       basis: { predecessor: prof.get(c.p)!.cls.terms, successor: prof.get(c.s)!.cls.terms },
-      ...(c.pattern ? { firm: { projects: c.pattern.projects, of: c.pattern.of, type: c.pattern.type, lag: c.pattern.lag } } : {}),
+      ...(pattern ? { firm: { projects: pattern.projects, of: pattern.of, type: pattern.type, lag: pattern.lag } } : {}),
     })
   }
 
@@ -312,7 +325,7 @@ const cap = (s: string) => (/^[A-Z]{2}/.test(s) ? s : s[0].toUpperCase() + s.sli
 export function redundantLinks(links: LogicLink[], ref: (id: string) => ActivityRef): LogicSuggestion[] {
   const fs = links.filter(l => (l.type ?? 'FS') === 'FS' && (l.lag ?? 0) >= 0)
   const succ = new Map<string, string[]>()
-  for (const l of fs) succ.set(l.predecessorId, [...(succ.get(l.predecessorId) ?? []), l.successorId])
+  for (const l of fs) pushTo(succ, l.predecessorId, l.successorId)
   const out: LogicSuggestion[] = []
   const seenPair = new Set<string>()
   for (const l of fs) {

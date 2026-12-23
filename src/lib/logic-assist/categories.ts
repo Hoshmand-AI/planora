@@ -98,36 +98,48 @@ export interface Classification {
   source: 'name' | 'wbs' | 'taxonomy' | 'neighbours' | 'none'
 }
 
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const phraseRe = new Map<string, RegExp>()
-function has(text: string, phrase: string): boolean {
-  let re = phraseRe.get(phrase)
-  if (!re) { re = new RegExp(`(?:^| )${esc(phrase)}(?= |$)`); phraseRe.set(phrase, re) }
-  return re.test(text)
-}
+/** True when `text` (words separated by single spaces) contains the whole words of `phrase`. */
+const has = (text: string, phrase: string): boolean => ` ${text} `.includes(` ${phrase} `)
 const weightOf = (p: string, w?: number) => w ?? 1 + 0.6 * (p.split(' ').length - 1)
 
 interface Scored { stage: StageDef; score: number; terms: string[] }
-// Longest phrases first, so "structural steel" is counted once and not again as "steel".
-const BY_LENGTH = STAGES.map(st => ({ st, phrases: [...st.phrases].sort((x, y) => y[0].length - x[0].length) }))
+interface Phrase { stage: StageDef; text: string; padded: string; weight: number; rank: number }
+// Every phrase by its first word, so a name is compared only with phrases it could contain. `rank` keeps
+// the stages in order and, within a stage, the longest phrases first ("structural steel" is counted once
+// and not again as "steel").
+const BY_FIRST_WORD = new Map<string, Phrase[]>()
+let rank = 0
+for (const stage of STAGES) {
+  for (const [text, w] of [...stage.phrases].sort((x, y) => y[0].length - x[0].length)) {
+    const first = text.split(' ')[0]
+    const list = BY_FIRST_WORD.get(first) ?? BY_FIRST_WORD.set(first, []).get(first)!
+    list.push({ stage, text, padded: ` ${text} `, weight: weightOf(text, w), rank: rank++ })
+  }
+}
+/** Every phrase in a normalised name, by stage, the longest first. */
+export function phrasesIn(text: string): Phrase[] {
+  const padded = ` ${text} `
+  const found: Phrase[] = []
+  for (const word of new Set(text.split(' '))) for (const p of BY_FIRST_WORD.get(word) ?? []) if (padded.includes(p.padded)) found.push(p)
+  return found.sort((x, y) => x.rank - y.rank)
+}
 function scoreStages(text: string): Scored[] {
   const out: Scored[] = []
-  for (const { st, phrases } of BY_LENGTH) {
-    let score = 0
-    const terms: string[] = []
-    for (const [p, w] of phrases) {
-      // A phrase inside a longer matched phrase of the same stage does not count twice.
-      if (has(text, p) && !terms.some(t => has(t, p))) { score += weightOf(p, w); terms.push(p) }
-    }
-    if (score > 0) out.push({ stage: st, score, terms })
+  for (const p of phrasesIn(text)) {
+    let s = out[out.length - 1]
+    if (s?.stage !== p.stage) { s = { stage: p.stage, score: 0, terms: [] }; out.push(s) }
+    // A phrase inside a longer matched phrase of the same stage does not count twice.
+    if (!s.terms.some(t => has(t, p.text))) { s.score += p.weight; s.terms.push(p.text) }
   }
   return out.sort((x, y) => y.score - x.score)
 }
 
 function modifierOf(text: string): { id: Modifier; term: string } | null {
-  for (const m of MODIFIERS) for (const p of m.phrases) if (has(text, p)) return { id: m.id, term: p }
+  const padded = ` ${text} `
+  for (const m of MODIFIER_PHRASES) if (padded.includes(m.padded)) return { id: m.id, term: m.term }
   return null
 }
+const MODIFIER_PHRASES = MODIFIERS.flatMap(m => m.phrases.map(term => ({ id: m.id, term, padded: ` ${term} ` })))
 
 /** The existing taxonomy's canonical categories, mapped to work stages (second opinion and fallback). */
 const FROM_TAXONOMY: Partial<Record<CanonicalCategory, StageId>> = {
