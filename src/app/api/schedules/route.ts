@@ -363,7 +363,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // Baseline facts judged on the file's own dates, before RunF9 recalculates them: the P6 project
     // baseline exported with the file, and whether its target dates are a baseline or just the planned
     // dates of not-started work (src/lib/analysis/baseline.ts).
-    const baselineMeta: BaselineMeta = { embedded: parsed.embeddedBaseline ?? null, fileTargets: assessFileTargets(parsed.activities) }
+    const baselineMeta: BaselineMeta = { embedded: parsed.embeddedBaseline ?? null, fileTargets: assessFileTargets(parsed.activities, null, parsed.sourceType) }
 
     const options = scheduleOptionsFrom(parsed.options)
     // Recalculate the network (never trust header dates or stored float) and analyze it.
@@ -386,7 +386,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const baseUpload = pickSeriesBaseline({ id: scheduleId, version: versionLabel, dataDate: parsed.dataDate, baselineScheduleId: stored }, series)
     const baseActivities = baseUpload ? await getActivities(baseUpload.id) : []
     const seriesBaseline = seriesBaselineFrom({ id: scheduleId, version: versionLabel, dataDate: parsed.dataDate, baselineScheduleId: stored }, series, () => baseActivities)
-    const baseline = resolveBaseline({ activities: parsed.activities, seriesBaseline, meta: baselineMeta })
+    const baseline = resolveBaseline({ activities: parsed.activities, seriesBaseline, meta: baselineMeta, sourceType: parsed.sourceType })
 
     const analysis = analyzeSchedule({
       activities: applyBaseline(parsed.activities, baseline), links: parsed.relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: completed.cpm,

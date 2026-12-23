@@ -1,9 +1,10 @@
+import { renderDocumentPdf } from './doc/pdf'
 import { describe, expect, it } from 'vitest'
 import ExcelJS from 'exceljs'
 import type { Activity, Relationship } from '@/lib/db'
 import { defaultCalendar } from '@/lib/planning/calendar'
 import { parseDelayEventFields, runTia, TIA_DISCLAIMER, type DelayEvent, type TiaNetwork } from '@/lib/analysis/tia'
-import { exportTiaPdf, exportTiaXlsx, tiaMarkdown, tiaNarrative } from './tia-report'
+import { exportTiaXlsx, tiaMarkdown, tiaNarrative } from './tia-report'
 import { checkAiNarrative, tiaNarrativeWithAi } from './tia-ai'
 import type { Provenance } from './provenance'
 
@@ -72,7 +73,7 @@ describe('TIA report', () => {
     await wb.xlsx.load(buf as unknown as ArrayBuffer)
     expect(wb.worksheets.map(w => w.name)).toEqual(['Provenance', 'Summary', 'Milestone impact', 'Fragnet', 'Fragnet logic', 'Driving path before', 'Driving path after', 'Concurrency', 'Evidence', 'Assumptions'])
     expect(wb.getWorksheet('Evidence')!.getRow(2).getCell(2).value).toBe('https://example.com/rfi-042')
-    const pdf = await exportTiaPdf(tiaMarkdown({ event, run }), 'Time Impact Analysis', { classification: 'cui', banner: 'CUI', designation: ['Controlled by: Test'] })
+    const pdf = await renderDocumentPdf(tiaMarkdown({ event, run }), { title: 'Time Impact Analysis', marking: { classification: 'cui', banner: 'CUI', designation: ['Controlled by: Test'] } })
     expect(Buffer.from(pdf.slice(0, 5)).toString()).toBe('%PDF-')
   })
 

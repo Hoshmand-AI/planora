@@ -1,17 +1,16 @@
 // Time Impact Analysis report: Markdown (the report the app shows and downloads), a deterministic
-// template narrative, Excel (one sheet per table) and PDF. Every format carries the disclaimer that
+// template narrative and Excel (one sheet per table); PDF and Word are the same Markdown rendered by
+// ./doc. Every format carries the disclaimer that
 // separates calculation from conclusion, the assumptions, the evidence references with their links,
 // provenance, and the inputs / result hashes that make the run reproducible.
 // Dates are MM/DD/YYYY; impacts are calendar days (cd) and work days (wd). Pure apart from rendering.
 
 import ExcelJS from 'exceljs'
-import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { RESPONSIBILITY_LABELS, TIA_DISCLAIMER, type DelayEvent, type TiaResult, type TiaRun } from '@/lib/analysis/tia'
 import { addProvenance, provenanceMarkdown, type Provenance } from './provenance'
 import { markFilledSheet, type ExportMarking } from './markings'
 import { neutralizeFormula } from './csv'
-import { pdfSafe } from './pdf'
 
 const d = (v: string | null | undefined) => (v ? fmtDate(v) : '—')
 const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${n}` : String(n))
@@ -27,6 +26,13 @@ export function milestoneRows(r: TiaResult): unknown[][] {
   return r.milestones.map(m => [m.code, m.name, m.kind === 'contract' ? 'Contract' : m.kind === 'interim' ? 'Interim (constrained)' : 'Milestone', m.contractDate ? `${d(m.contractDate)}${m.contractSource ? ` (${m.contractSource})` : ''}` : '—',
     d(m.before.logic), d(m.after.logic), signed(m.impactCd.logic), signed(m.impactWd.logic), d(m.before.scheduled), d(m.after.scheduled), signed(m.impactCd.scheduled),
     m.before.totalFloat ?? '—', m.after.totalFloat ?? '—', signed(m.floatChange), signed(m.lateVsContract.after)])
+}
+
+/** The milestone table in two parts that each fit a portrait page: logic-driven dates and impact, then as-scheduled dates, float and contract lateness. */
+function milestoneTables(r: TiaResult): string[] {
+  const rows = milestoneRows(r)
+  const pick = (...cols: number[]) => table(cols.map(c => MILESTONE_HEAD[c]), rows.map(x => cols.map(c => x[c])))
+  return ['### Logic-driven dates and impact', '', pick(0, 1, 2, 3, 4, 5, 6, 7), '', '### As-scheduled dates, float and contract dates', '', pick(0, 1, 8, 9, 10, 11, 12, 13, 14)]
 }
 
 /**
@@ -96,7 +102,7 @@ export function tiaMarkdown(input: TiaReportInput): string {
     out.push('## Findings (calculated)', '', ...r.findings.map(f => `- ${f}`), '')
     const nar = input.narrative ?? { text: tiaNarrative(r, e), source: 'template' as const }
     out.push('## Narrative', '', nar.source === 'ai' ? `_Written by an AI model${nar.model ? ` (${nar.model})` : ''} from the computed results only; the tables below are RunF9's calculation and govern._` : '_Template narrative generated from the computed results (no AI model)._', '', nar.text, '')
-    out.push('## Milestone impact', '', 'Impact = after − before (+ = later). "Logic" dates relax mandatory constraints; "as scheduled" dates honour them.', '', table(MILESTONE_HEAD, milestoneRows(r)), '')
+    out.push('## Milestone impact', '', 'Impact = after − before (+ = later). "Logic" dates relax mandatory constraints; "as scheduled" dates honour them.', '', ...milestoneTables(r), '')
     out.push('## Project finish', '', table(['', 'Before', 'After', 'Impact cd', `Impact wd (${r.projectFinish.calendar})`], [
       ['Logic-driven', d(r.projectFinish.before.logic), d(r.projectFinish.after.logic), signed(r.projectFinish.impactCd.logic), signed(r.projectFinish.impactWd.logic)],
       ['As scheduled', d(r.projectFinish.before.scheduled), d(r.projectFinish.after.scheduled), signed(r.projectFinish.impactCd.scheduled), signed(r.projectFinish.impactWd.scheduled)],
@@ -160,66 +166,4 @@ export async function exportTiaXlsx(input: TiaReportInput, prov: Provenance, mar
   // CUI marking: banner and designation rows first on every sheet, banner in the print header/footer.
   if (marking) wb.worksheets.forEach(ws => { markFilledSheet(ws, marking) })
   return Buffer.from(await wb.xlsx.writeBuffer())
-}
-
-/* ─── PDF ───────────────────────────────────────────── */
-
-function wrap(text: string, font: PDFFont, size: number, max: number): string[] {
-  const out: string[] = []
-  for (const para of pdfSafe(text).split('\n')) {
-    let line = ''
-    for (const w of para.split(/\s+/)) {
-      const next = line ? `${line} ${w}` : w
-      if (font.widthOfTextAtSize(next, size) > max && line) { out.push(line); line = w } else line = next
-    }
-    out.push(line)
-  }
-  return out
-}
-
-/** The Markdown report laid out as a letter-size PDF (headings, paragraphs, tables as rows). */
-export async function exportTiaPdf(markdown: string, title: string, marking?: ExportMarking | null): Promise<Uint8Array> {
-  const W = 612, H = 792, M = 48
-  const doc = await PDFDocument.create()
-  doc.setTitle(pdfSafe(title))
-  doc.setProducer('RunF9')
-  const font = await doc.embedFont(StandardFonts.Helvetica)
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold)
-  const NAVY = rgb(0.059, 0.129, 0.251), TEXT = rgb(0.2, 0.19, 0.17), GREY = rgb(0.36, 0.34, 0.31)
-  let page = doc.addPage([W, H])
-  let y = H - M
-  let n = 1
-  const decorate = () => {
-    if (marking) {
-      const bw = bold.widthOfTextAtSize(marking.banner, 10)
-      page.drawText(marking.banner, { x: (W - bw) / 2, y: H - 22, size: 10, font: bold, color: rgb(0.48, 0.12, 0.07) })
-      page.drawText(marking.banner, { x: (W - bw) / 2, y: 30, size: 10, font: bold, color: rgb(0.48, 0.12, 0.07) })
-    }
-    page.drawText(pdfSafe(`${title} · RunF9 · page ${n}`).slice(0, 120), { x: M, y: 16, size: 7, font, color: GREY })
-  }
-  decorate()
-  const ensure = (h: number) => {
-    if (y - h < M) { page = doc.addPage([W, H]); n++; y = H - M; decorate() }
-  }
-  const write = (text: string, f: PDFFont, size: number, color = TEXT, indent = 0, gap = 3) => {
-    for (const l of wrap(text, f, size, W - 2 * M - indent)) {
-      ensure(size + gap)
-      page.drawText(l, { x: M + indent, y: y - size, size, font: f, color })
-      y -= size + gap
-    }
-  }
-  if (marking) for (const l of marking.designation) write(l, font, 8, GREY)
-  for (const raw of markdown.split('\n')) {
-    const line = raw.replace(/\*\*/g, '').replace(/<(https?:[^>]+)>/g, '$1')
-    if (!line.trim()) { y -= 5; continue }
-    if (/^\|[-|\s]+\|$/.test(line)) continue
-    if (line.startsWith('# ')) { y -= 4; write(line.slice(2), bold, 16, NAVY); continue }
-    if (line.startsWith('## ')) { y -= 6; write(line.slice(3), bold, 12.5, NAVY); continue }
-    if (line.startsWith('### ')) { y -= 3; write(line.slice(4), bold, 10.5, NAVY); continue }
-    if (line.startsWith('|')) { write(line.split('|').slice(1, -1).map(c => c.trim()).join('  ·  '), font, 8, TEXT, 6, 2); continue }
-    if (line.startsWith('> ')) { write(line.slice(2), font, 9, GREY, 10); continue }
-    if (line.startsWith('- ')) { write(`•  ${line.slice(2)}`, font, 9, TEXT, 6); continue }
-    write(line.replace(/^_(.*)_$/, '$1'), font, 9)
-  }
-  return doc.save()
 }

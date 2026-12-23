@@ -105,8 +105,9 @@ const FIRST_NUMBER = new RegExp(`^\\s*([+-]?\\d[\\d.,]*(?: ?${UNIT}\\??| ?%)?)(?
 const family = (s: string) => s.replace(/[A-Z]+/g, 'A').replace(/\d+/g, '9')
 const firstToken = (line: string) => /^\S+/.exec(line)?.[0] ?? ''
 const idLike = (t: string) => t.length >= 2 && t.length <= 30 && /\d/.test(t) && /[A-Z]/.test(t) && /^[A-Z0-9][A-Z0-9._/#-]*$/.test(t) && !new RegExp(`^${DATE}$`).test(t) && !new RegExp(`^\\d+${UNIT}$`, 'i').test(t)
-/** Words that introduce a date which is not an activity's: a run date, a data date, a page footer. */
-const NOT_A_ROW = /(?:date|printed|run|as of|page|revision|rev\.?|issued|updated?|layout|filter|project (?:start|finish)|must finish by)[\s:\u00b7\u2022|\u2013\u2014-]*$/i
+/** Words that introduce a date which is not an activity's: a run date, a data date, a page footer;
+ * or a bullet, as in the page title "All activities \u00b7 03/02/2026 \u2013 11/20/2026" */
+const NOT_A_ROW = /[\u00b7\u2022]\s*$|(?:date|printed|run|as of|page|revision|rev\.?|issued|updated?|layout|filter|project (?:start|finish)|must finish by)[\s:\u00b7\u2022|\u2013\u2014-]*$/i
 
 /** Puts back together a date or an ID that a narrow column broke at its hyphens ("02-\nNov-\n26", "CIV-\n10100"). */
 function mendBreaks(text: string): string {

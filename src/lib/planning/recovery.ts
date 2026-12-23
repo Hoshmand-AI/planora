@@ -2,6 +2,7 @@
 // Explains the gap in plain terms and models concrete recovery options, each re-scheduled with the
 // real network so the scheduler sees the new finish and the trade-off before deciding.
 
+import { finishPath } from './finish-path'
 import type { Answer, GeneratedSchedule } from './types'
 import { generateSchedule } from './generator'
 import { applyEdit, type Edit } from './overrides'
@@ -77,7 +78,7 @@ export function recoveryPlan(g: GeneratedSchedule, answers: Record<string, Answe
   if (!required || !finish || finish <= required || !g.cpm) return null
   const t = g.cpm.times
   const byId = new Map(g.activities.map(a => [a.id, a]))
-  const cp = g.cpm.criticalPath.map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && a.type === 'task')
+  const cp = finishPath(g.cpm).map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && a.type === 'task')
   const drivers = [...cp].sort((a, b) => b.duration - a.duration).slice(0, 6).map(a => ({ code: a.code, name: a.name, duration: a.duration, kind: kindOf(a) }))
   const field = g.calendars.find(c => c.id === g.defaultCalendarId) || g.calendars[0]
   const gapDays = d(required, finish)

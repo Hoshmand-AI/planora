@@ -16,7 +16,12 @@ import { exportScheduleCsv } from '@/lib/export/csv'
 import { exportImportXlsx, exportP6LayoutXlsx } from '@/lib/export/xlsx'
 import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
 import { scheduleClassification } from '@/lib/server/classification'
+import { reportClassification } from '@/lib/server/report-service'
 import { exportLookaheadXlsx, lookaheadRows } from '@/lib/export/analysis-xlsx'
+import { exportRecalcXlsx } from '@/lib/export/recalc-xlsx'
+import { exportUploadGantt } from '@/lib/export/upload-gantt'
+import { GANTT_FILTERS, type GanttFilter } from '@/lib/export/pdf'
+import { assessScheduleDcma } from '@/lib/planning/dcma-service'
 import { loadProvenance } from '@/lib/export/provenance'
 import { loadScheduleResources } from '@/lib/planning/resource-service'
 import { exportExceptions, type ExportExceptionFormat } from '@/lib/export/exceptions'
@@ -40,6 +45,8 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
  *   ?format=ipmdar   IPMDAR Schedule Performance Dataset v1.0 (ZIP of JSON tables); ?report=1 lists its warnings
  *   ?format=lookahead-xlsx  3-week look-ahead: activities in progress or starting within 21 days of
  *                           the data date, with remaining duration, float and predecessors
+ *   ?format=pdf      PDF Gantt (summary page, WBS bands, data date line, baseline bars); &filter=critical | lookahead
+ *   ?format=recalc-xlsx  every activity whose dates or float in the file differ from RunF9's calculation
  * XLSX downloads carry provenance (source file, SHA-256, release, progress mode, settings, data date).
  *   ?format=original   the file exactly as uploaded (its SHA-256 is in the X-Content-SHA256 header)
  * An uploaded P6 file exports as its original XER with RunF9's recalculated dates and float written
@@ -79,10 +86,12 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     await audit({ action: 'schedule.download_original', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, file: f.fileName, sha256: f.sha256 } })
     return new NextResponse(f.content as unknown as BodyInit, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${f.fileName.replace(/"/g, '')}"`, 'X-Content-SHA256': f.sha256 } })
   }
-  if (!['xer', 'xml', 'csv', 'xlsx-p6', 'xlsx-import', 'lookahead-xlsx', 'ipmdar'].includes(format)) return NextResponse.json({ error: 'Unknown format. Use xer, xml, csv, xlsx-p6, xlsx-import, lookahead-xlsx, ipmdar or original.' }, { status: 400 })
+  if (!['xer', 'xml', 'csv', 'xlsx-p6', 'xlsx-import', 'lookahead-xlsx', 'recalc-xlsx', 'pdf', 'ipmdar'].includes(format)) return NextResponse.json({ error: 'Unknown format. Use xer, xml, csv, xlsx-p6, xlsx-import, lookahead-xlsx, pdf, recalc-xlsx, ipmdar or original.' }, { status: 400 })
   requireFeature(auth.plan, entitlementsFor(auth.plan).exports.includes(format), `${format.toUpperCase()} export`)
   // CUI / classified uploads (or schedules built from such a plan) carry markings on every export.
-  const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+  // The PDF Gantt draws the baseline of another upload, so it is marked like the project's reports: by the
+  // most restrictive upload. The other formats carry this file's own dates only.
+  const classification = format === 'pdf' ? await reportClassification(auth.orgId, schedule) : await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
   const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
   if (marking && format === 'csv') return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
   const prov = async (exceptions?: ReturnType<typeof exportExceptions>) => ({ ...await loadProvenance(auth.orgId, [{ schedule, analysis: data.analysis, editsApplied }], auth.settings.quality), exceptions })
@@ -94,7 +103,25 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, editsInRunF9: editsApplied, activities: rows.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
     return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
   }
+  if (format === 'recalc-xlsx') {
+    const rc = data.analysis.recalc ?? null
+    const file = `${slug}-file-vs-runf9.xlsx`
+    const body = await exportRecalcXlsx(rc, data.activities, schedule, await prov(), marking)
+    await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, activities: rc?.samples.length ?? 0, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
+    return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
+  }
   if (!data.cpm) return NextResponse.json({ error: 'This schedule has no activity relationships to export as a network.' }, { status: 400 })
+  if (format === 'pdf') {
+    const wanted = req.nextUrl.searchParams.get('filter') || 'all'
+    if (!Object.hasOwn(GANTT_FILTERS, wanted)) return NextResponse.json({ error: 'Unknown filter. Use all, critical or lookahead.' }, { status: 400 })
+    // Drawn against the baseline the analysis resolved, the one the variance is measured against.
+    const pg = uploadedToGenerated(schedule, loaded.activities, data.relationships, data.cpm, data.analysis, scenarioEdits)
+    const file = `${slug}-gantt${wanted === 'all' ? '' : `-${wanted}`}.pdf`
+    const { dcma } = await assessScheduleDcma({ schedule, activities: loaded.activities, relationships: loaded.relationships }, auth.orgId, auth.settings.quality)
+    const body = Buffer.from(await exportUploadGantt(pg, `${schedule.name} (${schedule.version})`, data.analysis, { filter: wanted as GanttFilter, preparedBy: auth.name, marking, dcma }))
+    await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, filter: wanted, file, basis, editsInRunF9: editsApplied, activities: pg.activities.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
+    return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${file}"` } })
+  }
   // Resources and assignments from the stored file travel with the rebuilt XER and the MS Project XML.
   // (CSV and Excel do not write them; their export exception report says so.)
   const resources = await loadScheduleResources(schedule, auth.orgId, data.activities).catch(() => null)
@@ -142,7 +169,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     // MS Project XML keeps level-of-effort activities and their relationships (as P6 → MSP does).
     case 'xml': body = exportMspXml(mspG!, schedule.name, { marking }); type = 'application/xml; charset=utf-8'; file = `${slug}.xml`; break
     case 'csv': body = exportScheduleCsv(g); type = 'text/csv; charset=utf-8'; file = `${slug}.csv`; break
-    case 'xlsx-import': body = await exportImportXlsx(g, schedule.name, { marking, prov: await prov(exceptions) }); type = XLSX; file = `${slug}-import.xlsx`; break
+    case 'xlsx-import': body = await exportImportXlsx(g, schedule.name, { marking, prov: await prov(exceptions), progressMode: mode }); type = XLSX; file = `${slug}-import.xlsx`; break
     default: body = await exportP6LayoutXlsx(g, schedule.name, { marking, prov: await prov(exceptions) }); type = XLSX; file = `${slug}-p6-layout.xlsx`
   }
   const exSummary = summarizeExceptions(exceptions)

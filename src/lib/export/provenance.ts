@@ -132,6 +132,7 @@ export function addProvenance(wb: ExcelJS.Workbook, p: Provenance, title: string
   for (const [k, v] of provenanceRows(p)) ws.addRow({ k: neutralizeFormula(k), v: neutralizeFormula(v) })
   ws.getRow(1).font = { bold: true }
   ws.getColumn(2).alignment = { wrapText: true, vertical: 'top' }
+  ws.pageSetup = { ...ws.pageSetup, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' }
   return ws
 }
 

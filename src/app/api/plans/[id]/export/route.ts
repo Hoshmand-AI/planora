@@ -10,6 +10,7 @@ import { exportScheduleCsv } from '@/lib/export/csv'
 import { exportXer } from '@/lib/export/xer'
 import { encodeXer } from '@/lib/parsers/xer-codec'
 import { exportPdf } from '@/lib/export/pdf'
+import { renderDocument } from '@/lib/export/doc'
 import { exportImportXlsx, exportP6LayoutXlsx } from '@/lib/export/xlsx'
 import { calculationSettings, runf9Release, type Provenance } from '@/lib/export/provenance'
 import { exportExceptions, type ExportExceptionFormat } from '@/lib/export/exceptions'
@@ -20,7 +21,7 @@ import { runSra } from '@/lib/planning/sra'
 import { loadFirmHistory } from '@/lib/planning/service'
 import type { ProjectType } from '@/lib/planning/types'
 import { loadPlanContext, planView } from '../context'
-import { CSV_CUI_REFUSAL, exportMarking, markText, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
+import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
 import { classificationFromAnswer } from '@/lib/server/classification'
 
 /** A marked XER that cannot carry its marking is refused with the reason, never sent unmarked. */
@@ -42,7 +43,7 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
  *   ?format=xlsx-p6      Excel laid out like a P6 Gantt (WBS bands, colors, indentation, bars)
  *   ?format=xlsx-import  Excel for importing into MS Project or P6
  *   ?format=csv          flat activity table
- *   ?format=md           Basis of Schedule narrative
+ *   ?format=bos-pdf | docx | md   Basis of Schedule narrative: PDF, Word or Markdown
  * XER, XML, CSV and XLSX downloads carry an export exception report (what the format cannot hold) in the
  * X-RunF9-Export-Exceptions header (also sent as X-Planora-…) (XLSX also in the Provenance sheet); &exceptions=json returns it.
  */
@@ -52,7 +53,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const g = plan.generated
   if (!g) return NextResponse.json({ error: 'Generate the schedule first.' }, { status: 400 })
   const format = req.nextUrl.searchParams.get('format') || 'md'
-  if (['xer', 'xml', 'pdf', 'xlsx-p6', 'xlsx-import', 'csv', 'md'].includes(format)) {
+  if (['xer', 'xml', 'pdf', 'xlsx-p6', 'xlsx-import', 'csv', 'md', 'docx', 'bos-pdf'].includes(format)) {
     requireFeature(ctx.plan, entitlementsFor(ctx.plan).exports.includes(format), `${format.toUpperCase()} export`)
   }
   const slug = plan.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'schedule'
@@ -91,13 +92,14 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
       const view = await planView(plan, ctx.orgId)
       body = await exportPdf(g, plan.name, view.evaluation, { preparedBy: ctx.name, sra: await sraFor(), marking }); type = 'application/pdf'; file = `${slug}-schedule.pdf`; break
     }
-    case 'md': {
+    case 'bos-pdf': case 'docx': case 'md': {
       const view = await planView(plan, ctx.orgId)
-      body = markText(basisOfSchedule({ sra: await sraFor(), decisions: plan.decisions, teamNotes, planName: plan.name, profile: profileFrom(plan.answers), schedule: g, evaluation: view.evaluation!, reviews: plan.reviews, generatedBy: ctx.name, aiMode: view.llm.mode }), marking)
-      type = 'text/markdown; charset=utf-8'; file = `${slug}-basis-of-schedule.md`; break
+      const text = basisOfSchedule({ sra: await sraFor(), decisions: plan.decisions, teamNotes, planName: plan.name, profile: profileFrom(plan.answers), schedule: g, evaluation: view.evaluation!, reviews: plan.reviews, generatedBy: ctx.name, aiMode: view.llm.mode })
+      const doc = await renderDocument(format === 'bos-pdf' ? 'pdf' : format, text, { title: `Basis of Schedule — ${plan.name}`, marking })
+      body = doc.body; type = doc.type; file = `${slug}-basis-of-schedule.${doc.ext}`; break
     }
     default:
-      return NextResponse.json({ error: 'Unknown format. Use xer, xml, pdf, xlsx-p6, xlsx-import, csv or md.' }, { status: 400 })
+      return NextResponse.json({ error: 'Unknown format. Use xer, xml, pdf, xlsx-p6, xlsx-import, csv, bos-pdf, docx or md.' }, { status: 400 })
   }
   const rl = await hit(`export:user:${ctx.userId}`, LIMITS.exportsPerUser.limit, LIMITS.exportsPerUser.windowSec)
   if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })

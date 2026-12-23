@@ -17,6 +17,7 @@ import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { CpmResult, WorkCalendar } from '@/lib/planning/types'
 import { fmtDate } from '@/lib/format'
 import type { DriverChange, WindowRow } from '@/lib/analysis/windows'
+import { absorbedText } from '@/lib/analysis/windows'
 
 export interface CompareSide {
   schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate'> & { forecastFinish: string | null; projectKey?: string | null }
@@ -326,7 +327,7 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
       const dur = d.changes.find(c => c.kind === 'duration' || c.kind === 'remaining')
       finishCauses.push({
         kind, code: d.code, days: d.days, workDays: d.workDays, hiddenBy: d.hiddenBy, ...(dur ? { delta: dur.delta ?? null } : {}),
-        detail: `${d.changes.length ? d.changes.map(c => c.detail).join('; ') : 'driving-path timing (no change recorded on the activity itself)'}${d.hiddenBy ? `; hidden as scheduled by the mandatory constraint on ${d.hiddenBy}` : ''}`,
+        detail: `${d.changes.length ? d.changes.map(c => c.detail).join('; ') : 'driving-path timing (no change recorded on the activity itself)'}${d.absorbed ? `; ${absorbedText(d.absorbed)}` : ''}${d.hiddenBy ? `; hidden as scheduled by the mandatory constraint on ${d.hiddenBy}` : ''}`,
       })
     }
     if (w.unattributed) finishCauses.push({ kind: 'unattributed', code: w.finishCode ?? '', days: w.unattributed, detail: 'not explained along the driving path to the finish' })

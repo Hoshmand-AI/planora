@@ -195,7 +195,7 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
   const useEdits = basis === 'scenario' && activeEdits.length > 0
   const rawActivities = useEdits ? edited.activities : importedActivities
   // The one baseline every view, report, DCMA check and trend measures against (baseline.ts).
-  const baseline = resolveBaseline({ activities: rawActivities, seriesBaseline, meta: schedule.baselineMeta ?? null })
+  const baseline = resolveBaseline({ activities: rawActivities, seriesBaseline, meta: schedule.baselineMeta ?? null, sourceType: schedule.sourceType })
   const relationships = useEdits ? edited.relationships : importedRelationships
   const prior = schedule.analysis ?? null
   // Older uploads stored the file's header finish as projectFinish; keep it as the reported finish.

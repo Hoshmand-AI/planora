@@ -127,7 +127,7 @@ describe('3-week look-ahead', () => {
   })
   it('exports with a provenance sheet and the window in the title row', async () => {
     const wb = await load(await exportLookaheadXlsx(rows, { ...prov, sources: [prov.sources[1]] }, { project: 'Riverside (Update 6)', dataDate: '2026-03-17' }))
-    expect(wb.worksheets.map(w => w.name)).toEqual(['Provenance', '3-Week Look-Ahead'])
+    expect(wb.worksheets.map(w => w.name)).toEqual(['3-Week Look-Ahead', 'Provenance'])
     const ws = wb.getWorksheet('3-Week Look-Ahead')!
     expect(String(ws.getCell(1, 1).value)).toContain('03/17/2026 – 04/07/2026')
     expect(ws.getRow(2).getCell(8).value).toBe('Remaining Duration (wd)')

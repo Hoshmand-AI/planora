@@ -5,6 +5,8 @@
 // before / after, concurrency indicators and assumptions — with downloadable reports. The results are
 // a calculation; entitlement is a contractual determination RunF9 does not make (said on the page).
 
+import { MoreMenu } from '@/components/MoreMenu'
+import { ReportDownloads } from '@/components/ReportDownloads'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Disclosure } from '@/components/Disclosure'
@@ -416,7 +418,7 @@ function EventPanel({ scheduleId, event, overview, canWrite, canAi, onChanged }:
 
 function RunResult({ base, run, canAi }: { base: string; run: TiaRun; canAi: boolean }) {
   const r = run.result
-  const [ai, setAi] = useState<{ text: string; source: string; note: string | null; content: string } | null>(null)
+  const [ai, setAi] = useState<{ text: string; source: string; note: string | null; content: string; seal: string } | null>(null)
   const [aiBusy, setAiBusy] = useState(false)
   useEffect(() => { setAi(null) }, [run.id])
   const cm = r.milestones.find(m => m.kind === 'contract')
@@ -425,15 +427,9 @@ function RunResult({ base, run, canAi }: { base: string; run: TiaRun; canAi: boo
     setAiBusy(true)
     const res = await postJson(base, {})
     setAiBusy(false)
-    if (res.ok) setAi({ text: String(res.data.narrative), source: String(res.data.source), note: (res.data.note as string) ?? null, content: String(res.data.content) })
-    else setAi({ text: res.data.error || 'The narrative could not be produced.', source: 'error', note: null, content: '' })
+    if (res.ok) setAi({ text: String(res.data.narrative), source: String(res.data.source), note: (res.data.note as string) ?? null, content: String(res.data.content), seal: String(res.data.seal ?? '') })
+    else setAi({ text: res.data.error || 'The narrative could not be produced.', source: 'error', note: null, content: '', seal: '' })
   }
-  const downloadMd = () => {
-    const url = URL.createObjectURL(new Blob([ai!.content], { type: 'text/markdown' }))
-    const a = document.createElement('a'); a.href = url; a.download = 'time-impact-analysis.md'; a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
   return (
     <div className="space-y-4 text-body text-warm-700">
       {cm && (
@@ -446,9 +442,10 @@ function RunResult({ base, run, canAi }: { base: string; run: TiaRun; canAi: boo
       <ul className="list-disc pl-5 space-y-1">{r.findings.map((f, i) => <li key={i}>{f}</li>)}</ul>
 
       <div className="flex flex-wrap gap-2">
-        <a className={secondary} href={`${base}?format=pdf`}>Report (PDF)</a>
-        <a className={secondary} href={`${base}?format=xlsx`}>Report (Excel)</a>
-        <a className={secondary} href={`${base}?format=md`}>Report (Markdown)</a>
+        <a className={secondary} href={`${base}?format=pdf`}>Download PDF</a>
+        <a className={secondary} href={`${base}?format=docx`}>Word</a>
+        <a className={secondary} href={`${base}?format=xlsx`}>Excel</a>
+        <MoreMenu label="More formats" trigger="More formats" items={[{ label: 'Markdown (.md)', onSelect: () => { window.location.href = `${base}?format=md` } }]} />
         {canAi && <button type="button" className={secondary} onClick={askAi} disabled={aiBusy}>{aiBusy ? 'Writing…' : 'AI narrative'}</button>}
       </div>
       {ai && (
@@ -456,7 +453,7 @@ function RunResult({ base, run, canAi }: { base: string; run: TiaRun; canAi: boo
           <p className="text-caption text-warm-700 font-semibold">{ai.source === 'ai' ? 'AI-written explanation of the computed results (the tables govern)' : ai.source === 'template' ? 'Template narrative (no AI model)' : 'Narrative'}</p>
           {ai.note && <p className="text-caption text-warm-700">{ai.note}</p>}
           {ai.text.split('\n\n').map((p, i) => <p key={i}>{p}</p>)}
-          {ai.content && <button type="button" className={secondary} onClick={downloadMd}>Download report with this narrative (Markdown)</button>}
+          {ai.content && <><p className="text-caption text-warm-700">The report with this narrative:</p><ReportDownloads scheduleId={base.split('/')[3]} reportType="time_impact" content={ai.content} seal={ai.seal} main={false} /></>}
         </div>
       )}
 

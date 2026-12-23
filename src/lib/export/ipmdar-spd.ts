@@ -13,7 +13,7 @@
 // Left out on purpose: the two optional EVMS acceptance fields of DatasetMetadata (their exact
 // spelling could not be confirmed against the specification), and every field RunF9 has no data for.
 
-import { crc32 as zlibCrc32, deflateRawSync } from 'zlib'
+import { zipFiles } from './zip'
 import type { GeneratedSchedule, PlanActivity, WorkCalendar } from '@/lib/planning/types'
 import type { ResourceKind } from '@/lib/planning/resource-types'
 import { countWorkDaysInclusive, isValidDate, workDaysBetween } from '@/lib/planning/calendar'
@@ -663,23 +663,6 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
 
 /* ─── ZIP ─────────────────────────────────────────────── */
 
-let crcTable: Uint32Array | null = null
-function crc32(buf: Buffer): number {
-  // zlib.crc32 exists from Node 20.15 / 22.2; older runtimes use the table.
-  if (typeof zlibCrc32 === 'function') return zlibCrc32(buf) >>> 0
-  if (!crcTable) {
-    crcTable = new Uint32Array(256)
-    for (let n = 0; n < 256; n++) {
-      let c = n
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-      crcTable[n] = c >>> 0
-    }
-  }
-  let c = 0xffffffff
-  for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
-
 /**
  * Pack the SPD files into a ZIP: every entry DEFLATE-compressed, not encrypted, UTF-8 names (general
  * purpose bit 11), entries at the archive root in the FFS's order (FileType.txt first). The output is
@@ -688,53 +671,5 @@ function crc32(buf: Buffer): number {
 export function zipIpmdarSpd(files: Record<string, string>): Buffer {
   const order = new Map<string, number>(IPMDAR_SPD_FILE_NAMES.map((n, i) => [n, i]))
   const names = Object.keys(files).sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999) || (a < b ? -1 : a > b ? 1 : 0))
-  if (names.length > 0xffff) throw new Error('Too many files for a ZIP archive.')
-  const FLAGS = 0x0800, METHOD = 8, VERSION = 20, DOS_TIME = 0, DOS_DATE = 0x0021
-  const local: Buffer[] = [], central: Buffer[] = []
-  let offset = 0
-  for (const name of names) {
-    if (!name || /[\\\u0000]/.test(name) || name.startsWith('/')) throw new Error(`Invalid ZIP entry name: ${JSON.stringify(name)}`)
-    const nameBuf = Buffer.from(name, 'utf8')
-    const data = Buffer.from(files[name], 'utf8')
-    const comp = deflateRawSync(data)
-    const crc = crc32(data)
-    if (data.length > 0xfffffffe || comp.length > 0xfffffffe || offset > 0xfffffffe) throw new Error('The dataset is too large for a ZIP archive without ZIP64.')
-    const lh = Buffer.alloc(30)
-    lh.writeUInt32LE(0x04034b50, 0)
-    lh.writeUInt16LE(VERSION, 4)
-    lh.writeUInt16LE(FLAGS, 6)
-    lh.writeUInt16LE(METHOD, 8)
-    lh.writeUInt16LE(DOS_TIME, 10)
-    lh.writeUInt16LE(DOS_DATE, 12)
-    lh.writeUInt32LE(crc, 14)
-    lh.writeUInt32LE(comp.length, 18)
-    lh.writeUInt32LE(data.length, 22)
-    lh.writeUInt16LE(nameBuf.length, 26)
-    lh.writeUInt16LE(0, 28)
-    local.push(lh, nameBuf, comp)
-    const ch = Buffer.alloc(46)
-    ch.writeUInt32LE(0x02014b50, 0)
-    ch.writeUInt16LE(VERSION, 4)        // version made by (MS-DOS attribute compatibility)
-    ch.writeUInt16LE(VERSION, 6)        // version needed to extract
-    ch.writeUInt16LE(FLAGS, 8)
-    ch.writeUInt16LE(METHOD, 10)
-    ch.writeUInt16LE(DOS_TIME, 12)
-    ch.writeUInt16LE(DOS_DATE, 14)
-    ch.writeUInt32LE(crc, 16)
-    ch.writeUInt32LE(comp.length, 20)
-    ch.writeUInt32LE(data.length, 24)
-    ch.writeUInt16LE(nameBuf.length, 28)
-    // extra length, comment length, disk number, internal attributes, external attributes: all zero
-    ch.writeUInt32LE(offset, 42)
-    central.push(ch, nameBuf)
-    offset += 30 + nameBuf.length + comp.length
-  }
-  const centralBuf = Buffer.concat(central)
-  const end = Buffer.alloc(22)
-  end.writeUInt32LE(0x06054b50, 0)
-  end.writeUInt16LE(names.length, 8)
-  end.writeUInt16LE(names.length, 10)
-  end.writeUInt32LE(centralBuf.length, 12)
-  end.writeUInt32LE(offset, 16)
-  return Buffer.concat([...local, centralBuf, end])
+  return zipFiles(names.map(name => ({ name, data: files[name] })))
 }

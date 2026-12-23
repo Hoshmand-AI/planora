@@ -21,6 +21,7 @@ import { arrangeRows, isYesNo, type SheetRow } from './sheet-rows'
 import { pickSheet } from './sheet-pick'
 import { spanCheck, type Span } from './span-check'
 import { fmtDate } from '@/lib/format'
+import { isRunF9InfoSheet, readCalendarSheet, readSettingsSheet } from './calendar-sheet'
 
 export { parseDateCell, parseDurationDays } from './field-values'
 
@@ -360,6 +361,11 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const warn = (rank: 0 | 1 | 2, text: string) => { ranked.push({ rank, text }) }
   const ex = new ExceptionCollector('import', isCsv ? 'csv' : 'excel')
 
+  // Calendars and settings from RunF9's own import workbook, when this is one.
+  const ownCalendars = isCsv ? null : readCalendarSheet(sheets)
+  const ownSettings = ownCalendars ? readSettingsSheet(sheets) : null
+  const calendarNamed = (name: string) => ownCalendars?.get(name) ?? inferCalendar(name)
+
   // Logic kept on its own sheet (P6 Excel import/export: TASKPRED with Predecessor, Successor,
   // Relationship Type and Lag columns). Reading only the activity sheet dropped every relationship.
   const relAll = isCsv ? [] : sheets.map(x => ({ x, rows: readRelationshipSheet(x) })).filter((r): r is { x: LoadedSheet; rows: RelRow[] } => !!r.rows && r.rows.length > 0)
@@ -398,7 +404,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     const twins = candidates.filter(c => c !== pick && twin(c))
     for (const c of twins) ex.add({ severity: 'info', entity: 'other', field: `Worksheet "${c.x.name}"`, disposition: 'dropped', message: `The sheet lists the same activities as "${sheet.name}", numbered by row; it was not needed` })
     // P6's USERDATA sheet holds only the exporter's layout settings.
-    const others = sheets.filter(x => x !== sheet && !twins.some(c => c.x === x) && !relSheets.some(r => r.x === x) && !/^userdata$/i.test(x.name.trim()) && x.grid.some(r => r.some(c => cellText(c) !== '')))
+    const others = sheets.filter(x => x !== sheet && !twins.some(c => c.x === x) && !relSheets.some(r => r.x === x) && !/^userdata$/i.test(x.name.trim()) && !(ownCalendars && isRunF9InfoSheet(x.name)) && x.grid.some(r => r.some(c => cellText(c) !== '')))
     if (others.length) ex.add({ severity: 'warning', entity: 'other', field: 'Worksheets', disposition: 'dropped', count: others.length, examples: others.map(x => x.name), message: `Only worksheet${read.length > 1 ? 's' : ''} ${read.map(n => `"${n}"`).join(' and ')} ${read.length > 1 ? 'were' : 'was'} read; the other sheets were not imported` })
     // Sheets that hold activities too: how many rows were left out, and what they look like.
     const unread = candidates.filter(c => c !== pick && !twins.includes(c) && (weights.get(c)?.rows ?? 0) > 0)
@@ -645,7 +651,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     const start = date(row, 'start')
     const finish = date(row, 'finish')
     const calName = txt(row, 'calendar')
-    if (calName && !calendars.has(calName)) calendars.set(calName, inferCalendar(calName))
+    if (calName && !calendars.has(calName)) calendars.set(calName, calendarNamed(calName))
     const cal = (calName && calendars.get(calName)) || DEFAULT_CALENDAR
     const typeLabel = parseTypeLabel(txt(row, 'type'))
     let duration = days(durCell, 'duration', cal, start)
@@ -761,10 +767,11 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     ex.add({ severity: 'warning', entity: 'activity', field: 'WBS headings without a duration', disposition: 'defaulted', count: openHeadings.length, examples: openHeadings, message: 'The WBS code leads the codes of other rows and the duration is blank, but the dates do not sum up those rows; 0 days used' })
   }
   if (filledDurations) warn(1, `${plural(filledDurations, 'blank or unreadable duration')} computed as Mon–Fri days between Start and Finish`)
-  if (calendars.size) {
-    warn(2, `Calendar definitions inferred from names only (${Array.from(calendars.keys()).join(', ')}); verify work days, hours and holidays`)
-    ex.add({ severity: 'warning', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', count: calendars.size, examples: Array.from(calendars.keys()), message: 'Calendars inferred from their names only (work days and hours); no holidays' })
-  } else ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', message: 'No calendar column: activities use the standard Monday–Friday, 8-hour calendar' })
+  const inferred = Array.from(calendars.keys()).filter(n => !ownCalendars?.has(n))
+  if (inferred.length) {
+    warn(2, `Calendar definitions inferred from names only (${inferred.join(', ')}); verify work days, hours and holidays`)
+    ex.add({ severity: 'warning', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', count: inferred.length, examples: inferred, message: 'Calendars inferred from their names only (work days and hours); no holidays' })
+  } else if (!calendars.size) ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', message: 'No calendar column: activities use the standard Monday–Friday, 8-hour calendar' })
 
   /* resolve logic */
   const byCode = new Map<string, Node>()
@@ -905,8 +912,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   if (!F.has('constraint') && F.has('constraintDate')) ex.add({ severity: 'warning', entity: 'constraint', field: 'Constraint Date', disposition: 'dropped', message: 'Constraint dates without a constraint type column were not imported' })
 
   /* data date: stated above the table, or in a column that says the same on every row */
-  let dataDate: string | null = null
-  if (titleDates.length) {
+  let dataDate: string | null = ownSettings?.dataDate ?? null
+  if (!dataDate && titleDates.length) {
     const stated = agreedDataDate(titleDates, v => parseDateCell(v, dateStyle)), titleDate = stated.from ?? titleDates[0]
     dataDate = stated.date
     if (stated.differ.length) {
@@ -945,12 +952,13 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     projectName: baseName || sheet.name || 'Imported Schedule',
     dataDate,
     needsDataDate,
-    projectStart: starts[0] ?? null,
+    projectStart: ownSettings?.projectStart ?? starts[0] ?? null,
+    ...(ownSettings ? { progressMode: ownSettings.progressMode, mustFinishBy: ownSettings.mustFinishBy ?? null } : {}),
     projectFinish: finishes[finishes.length - 1] ?? null,
     activities,
     relationships,
     calendars: calList,
-    defaultCalendarId: calList.length ? mostCommonCalendar(activities) : null,
+    defaultCalendarId: ownSettings?.defaultCalendar && calendars.has(ownSettings.defaultCalendar) ? ownSettings.defaultCalendar : calList.length ? mostCommonCalendar(activities) : null,
     warnings: ranked.sort((a, b) => a.rank - b.rank).map(w => w.text),
     exceptions: ex.report(),
     sourceType: isCsv ? 'csv' : 'excel',

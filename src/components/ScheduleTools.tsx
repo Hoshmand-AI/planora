@@ -7,6 +7,8 @@
 import { useEffect, useState, useRef } from 'react'
 import { Disclosure } from './Disclosure'
 import { FinishDistribution } from './FinishDistribution'
+import type { RiskCurve } from '@/lib/planning/risk-curve'
+import { buttonClass } from './ui'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { EditsPanel, RecoveryPanel, RiskInputsPanel, type RiskInputsView } from './UploadedScheduleEdits'
 
@@ -23,10 +25,10 @@ interface Comparison {
   actualsRewritten: Change[]
   floatErosion: { code: string; name: string; before: number; after: number; delta: number }[]
 }
-interface SraMilestone { id: string; code: string; name: string; contract: boolean; required: string | null; requiredSource: string | null; deterministic: string; p50: string; p80: string; probability: number | null }
+interface SraMilestone { curve?: RiskCurve; id: string; code: string; name: string; contract: boolean; required: string | null; requiredSource: string | null; deterministic: string; p50: string; p80: string; probability: number | null }
 interface Sra {
   method: string; percentiles: { p10: string; p50: string; p80: string; p90: string }; deterministic: string; required?: { date: string; probability: number }
-  histogram?: { from: string; to: string; count: number }[]; iterations?: number
+  histogram?: { from: string; to: string; count: number }[]; iterations?: number; curve?: RiskCurve
   contract?: SraMilestone | null; milestones?: SraMilestone[]; warnings?: string[]
   sensitivity: { code: string; name: string; correlation: number; basis: string }[]; assumptions: string[]
   events?: { id: string; name: string; code: string; probability: number; impactDays: number; occurred: number; finishDeltaDays: number }[]
@@ -235,7 +237,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
                 </div>
               )}
             </dl>
-            {sra.histogram && sra.histogram.length > 0 && <FinishDistribution histogram={sra.histogram} iterations={sra.iterations} required={sra.required?.date} median={sra.percentiles.p50} />}
+            {sra.histogram && sra.histogram.length > 0 && <FinishDistribution histogram={sra.histogram} iterations={sra.iterations} required={sra.required?.date} median={sra.percentiles.p50} curve={sra.curve} milestone={sra.contract?.curve && (sra.contract.p50 !== sra.percentiles.p50 || sra.contract.p80 !== sra.percentiles.p80) ? { label: `${sra.contract.code} ${sra.contract.name}`, curve: sra.contract.curve, required: sra.contract.required } : null} />}
             {sra.warnings && sra.warnings.length > 0 && <ul className="list-disc pl-5 border-l-2 border-status-info">{sra.warnings.map((x, i) => <li key={i}>{x}</li>)}</ul>}
             {/* The contract milestone is spelled out only when its dates differ from the project's: the same dates are not said twice. */}
             {sra.contract && (sra.contract.p50 === sra.percentiles.p50 && sra.contract.p80 === sra.percentiles.p80 && (sra.contract.required ?? null) === (sra.required?.date ?? null)
@@ -278,11 +280,16 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
       </Disclosure>
 
       <Disclosure tone="card" title="Export and original file">
+        <div className="mb-4">
+          <a href={`/api/schedules/${scheduleId}/package`} className={buttonClass.secondary}>Monthly update package (.zip)</a>
+          <p className="text-caption text-warm-600 mt-1.5">Narrative in PDF and Word, PDF Gantt, changes since the previous update, 3-week look-ahead and the schedule file, as submitted.</p>
+        </div>
         <div className="flex flex-wrap gap-2 text-body">
-          {[['xer', 'Primavera P6 (.xer)'], ['xml', 'MS Project (.xml)'], ['xlsx-p6', 'Excel, P6 layout'], ['xlsx-import', 'Excel for import'], ['lookahead-xlsx', 'Excel, 3-week look-ahead'], ...(restricted ? [] : [['csv', 'CSV'], ['ipmdar', 'IPMDAR schedule dataset (.zip)']]), ['original', 'Original file as uploaded']].map(([f, label]) => (
+          {[['pdf', 'PDF Gantt'], ['xer', 'Primavera P6 (.xer)'], ['xml', 'MS Project (.xml)'], ['xlsx-p6', 'Excel, P6 layout'], ['xlsx-import', 'Excel for import'], ['lookahead-xlsx', 'Excel, 3-week look-ahead'], ['recalc-xlsx', 'Excel, file vs RunF9 dates'], ...(restricted ? [] : [['csv', 'CSV'], ['ipmdar', 'IPMDAR schedule dataset (.zip)']]), ['original', 'Original file as uploaded']].map(([f, label]) => (
             <a key={f} href={exp(f)} className="px-3.5 py-1.5 rounded-lg border border-warm-300 text-ink hover:bg-warm-100">{label}</a>
           ))}
         </div>
+        <p className="text-caption text-warm-600 mt-2">PDF Gantt of part of the schedule: <a className="text-accent-600 hover:underline" href={`${exp('pdf')}&filter=critical`}>critical activities</a> or <a className="text-accent-600 hover:underline" href={`${exp('pdf')}&filter=lookahead`}>3-week look-ahead</a>. For a schedule with progress, use the .xer or .xml file rather than Excel for import.</p>
         <p className="text-caption text-warm-600 mt-2">Exports keep the file&apos;s activity IDs, WBS, progress and required finish. {basis === 'scenario' ? `These exports are the what-if scenario with ${editsCount} RunF9 edit${editsCount === 1 ? '' : 's'}; their provenance says they are derived from the original file.` : 'These exports are the schedule as submitted (no RunF9 edits).'} The original file is stored with its SHA-256, recorded in the audit log.</p>
         {!restricted && <p className="text-caption text-warm-600 mt-1">The IPMDAR dataset follows the DoD Schedule Performance Dataset format, version 1.0, and carries the UNCLASSIFIED marking only when this schedule&apos;s classification is set to Unclassified; otherwise the marking is left for you to fill. Run it through the government&apos;s validator and add your contract details before you submit it.</p>}
         {restricted && <p className="text-caption text-warm-700 mt-1">This schedule is marked {classification === 'cui' ? 'CUI' : 'classified'}: every export carries the banner and designation markings, and CSV is not offered because it cannot carry them.</p>}

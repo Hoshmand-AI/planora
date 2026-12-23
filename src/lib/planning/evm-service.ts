@@ -136,7 +136,7 @@ export async function loadScheduleEvm(orgId: string, id: string, opts: { basis?:
       // Each file's own copy of an embedded P6 baseline supplies its budget (so a changed copy is caught).
       const pin = await evmInputFor(pm, cache, pm.schedule.baselineMeta?.embedded ? null : s)
       const pe = computeEvm(pin)
-      if (pe.metrics) prior = { version: pe.version, dataDate: pe.dataDate, bac: pe.metrics.bac, baselineHeader: pe.baseline.header, baselineBudgetByCode: pe.baselineBudgetByCode }
+      if (pe.metrics) prior = { version: pe.version, dataDate: pe.dataDate, bac: pe.metrics.bac, baselineHeader: pe.baseline.header, baselineSource: pe.baseline.source === 'file' ? 'file' : null, baselineBudgetByCode: pe.baselineBudgetByCode }
     }
   }
   const input = await evmInputFor(data, cache)

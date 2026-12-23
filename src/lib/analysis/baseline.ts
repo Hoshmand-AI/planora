@@ -17,7 +17,7 @@
 //   otherwise no baseline (variance, BEI and missed tasks are not measured).
 // Dates in text are MM/DD/YYYY. Pure, so it is unit tested.
 
-import type { Activity, Schedule } from '@/lib/db'
+import type { Activity, Schedule, SourceType } from '@/lib/db'
 import { fmtDate, fmtDay } from '@/lib/format'
 
 export type BaselineSource = 'baseline_upload' | 'p6_embedded' | 'file' | 'none'
@@ -126,17 +126,42 @@ export function baselineFromEmbedded(e: EmbeddedBaseline): ResolvedBaseline | nu
   }
 }
 
+/** What the file's own baseline columns are called in the program that wrote it ("P6 target dates"). */
+function fileDatesName(sourceType?: SourceType | null): string {
+  switch (sourceType) {
+    case 'ms_xml': return 'MS Project baseline'
+    case 'excel': case 'csv': return 'baseline start/finish columns'
+    case 'word': case 'powerpoint': case 'pdf': return 'baseline columns'
+    case 'generated': return 'baseline dates'
+    default: return 'P6 target dates'
+  }
+}
+
+/** "the file's own P6 target dates", in the words of the source the schedule came from. */
+export function fileBaselineLabel(sourceType?: SourceType | null): string {
+  const name = fileDatesName(sourceType)
+  switch (sourceType) {
+    case 'ms_xml': return `the file's ${name}`
+    case 'excel': case 'csv': return `the spreadsheet's ${name}`
+    case 'word': case 'powerpoint': case 'pdf': return `the document's ${name}`
+    case 'generated': return `the plan's ${name}`
+    default: return `the file's own ${name}`
+  }
+}
+
 /**
  * Whether the file's own P6 target dates describe a baseline. `early` gives the file's own planned
  * (early) dates per activity id when they differ from the activity's (stored dates are RunF9's
  * recalculation after import); without it the activity's early dates are used.
  */
-export function assessFileTargets(activities: Activity[], early?: Map<string, { earlyStart: string | null; earlyFinish: string | null }> | null): FileTargetsAssessment {
+export function assessFileTargets(activities: Activity[], early?: Map<string, { earlyStart: string | null; earlyFinish: string | null }> | null, sourceType?: SourceType | null): FileTargetsAssessment {
+  const name = fileDatesName(sourceType)
+  const p6 = name === 'P6 target dates'
   const work = activities.filter(isWork)
   const withT = work.filter(a => a.baselineFinish)
-  if (!withT.length) return { usable: false, withTargets: 0, work: work.length, reason: 'The file has no baseline (P6 target) dates.' }
+  if (!withT.length) return { usable: false, withTargets: 0, work: work.length, reason: p6 ? 'The file has no baseline (P6 target) dates.' : `The file has no ${name}.` }
   if (withT.length < work.length * 0.8) {
-    return { usable: false, withTargets: withT.length, work: work.length, reason: `Only ${withT.length} of ${work.length} activities carry P6 target dates, so they are not used as a baseline.` }
+    return { usable: false, withTargets: withT.length, work: work.length, reason: `Only ${withT.length} of ${work.length} activities carry ${p6 ? name : 'baseline dates'}, so they are not used as a baseline.` }
   }
   const started = work.some(a => a.actualStart || a.actualFinish || a.status !== 'not_started')
   if (started) {
@@ -146,7 +171,7 @@ export function assessFileTargets(activities: Activity[], early?: Map<string, { 
     if (cmp.length >= 3 && equal.length >= cmp.length * 0.9) {
       return {
         usable: false, withTargets: withT.length, work: work.length, plannedEqual: equal.length, compared: cmp.length,
-        reason: `This is an update whose P6 target dates equal the planned dates of its not-started work (${equal.length} of ${cmp.length}), so they are planned dates, not a baseline. Mark an upload of this project as Baseline, or export the P6 project baseline with the update.`,
+        reason: `This is an update whose ${p6 ? name : 'baseline dates'} equal the planned dates of its not-started work (${equal.length} of ${cmp.length}), so they are planned dates, not a baseline. Mark an upload of this project as Baseline${p6 ? ', or export the P6 project baseline with the update' : ''}.`,
       }
     }
     return { usable: true, withTargets: withT.length, work: work.length, plannedEqual: equal.length, compared: cmp.length, reason: null }
@@ -159,14 +184,16 @@ export function resolveBaseline(input: {
   activities: Activity[]
   seriesBaseline?: ResolvedBaseline | null
   meta?: BaselineMeta | null
+  /** The kind of file, so its own baseline dates are named as that program names them */
+  sourceType?: SourceType | null
 }): ResolvedBaseline {
   if (input.seriesBaseline && !input.seriesBaseline.automatic) return input.seriesBaseline
   const emb = input.meta?.embedded ? baselineFromEmbedded(input.meta.embedded) : null
   if (emb) return emb
   if (input.seriesBaseline) return input.seriesBaseline
-  const ft = input.meta?.fileTargets ?? assessFileTargets(input.activities)
+  const ft = input.meta?.fileTargets ?? assessFileTargets(input.activities, null, input.sourceType)
   const empty = { scheduleId: null, label: null, dataDate: null, uploadedAt: null, seriesIndex: null, designated: false, starts: {}, finishes: {} }
-  if (ft.usable) return { ...empty, source: 'file', header: "Baseline: the file's own P6 target dates", note: null }
+  if (ft.usable) return { ...empty, source: 'file', header: `Baseline: ${fileBaselineLabel(input.sourceType)}`, note: null }
   return { ...empty, source: 'none', header: `Baseline: none. ${ft.reason ?? 'The file has no usable baseline.'}`, note: ft.reason }
 }
 

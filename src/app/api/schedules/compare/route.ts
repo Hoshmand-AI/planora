@@ -5,10 +5,10 @@ import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { getScheduleById, getScheduleFileMeta, getScheduleSeries } from '@/lib/db'
 import { basisFrom, basisWarning, loadScheduleData } from '@/lib/planning/service'
-import { compareSchedules, orderSeries, pickDefaultBase, type CompareSide } from '@/lib/analysis/compare'
+import { orderSeries, pickDefaultBase } from '@/lib/analysis/compare'
+import { comparePair } from '@/lib/planning/compare-service'
 import { getScheduleRoles } from '@/lib/server/schedule-roles'
 import { registerKey } from '@/lib/server/register'
-import { analyzeWindow, type WindowRow, type WindowUpdate } from '@/lib/analysis/windows'
 import { exportComparisonCsv } from '@/lib/export/csv'
 import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
 import { isRestrictedClassification, mostRestrictive, scheduleClassification } from '@/lib/server/classification'
@@ -87,19 +87,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   const basis = basisFrom(req.nextUrl.searchParams)
   const [a, b] = await Promise.all([loadScheduleData(after.id, auth.orgId, { basis }), loadScheduleData(before.id, auth.orgId, { basis })])
   if (!a || !b) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const side = (d: NonNullable<typeof a>): CompareSide => ({
-    schedule: { id: d.schedule.id, name: d.schedule.name, version: d.schedule.version, dataDate: d.schedule.dataDate, forecastFinish: d.analysis.forecastFinish, projectKey: d.schedule.projectKey ?? null },
-    // File to file: a change of the file's own target dates (re-baselined in P6) still shows.
-    activities: d.fileActivities, relationships: d.relationships, longestPath: d.analysis.longestPathSet ?? d.analysis.longestPath,
-    finishMilestone: d.analysis.finishMilestone ? { code: d.analysis.finishMilestone.code, forecastFinish: d.analysis.finishMilestone.forecastFinish } : null,
-    calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId, violations: d.analysis.violations ?? [],
-    logicLongestPath: d.cpm?.logicLongestPath ?? [], logicFinish: d.cpm?.logicFinish ?? null,
-  })
-  // The windows attribution of this pair, so compare's finish causes agree with the windows analysis.
-  const wu = (d: NonNullable<typeof a>): WindowUpdate => ({ schedule: d.schedule, activities: d.activities, relationships: d.relationships, analysis: d.analysis })
-  let window: WindowRow | null = null
-  try { window = analyzeWindow(wu(b), wu(a)) } catch { window = null }
-  const comparison = compareSchedules(side(b), side(a), { window })
+  // Causes come from the windows attribution of this pair, as in the written reports.
+  const comparison = comparePair(b, a)
   // Say which network each side is: as submitted, or the scenario with its RunF9 edits.
   const basisNotes = [basisWarning(basis, b.editsApplied, b.schedule.version), basisWarning(basis, a.editsApplied, a.schedule.version)].filter((x): x is string => !!x)
   if (basisNotes.length) { comparison.warnings.unshift(...basisNotes); comparison.summary.unshift(...basisNotes) }
