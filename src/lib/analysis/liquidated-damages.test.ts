@@ -40,6 +40,49 @@ describe('liquidated damages', () => {
     expect(x.exposure).toBe(500000)
     expect(x.text).toContain('stated cap of $500,000')
   })
+  it('"the first day" is when the damages start, not a stepped rate', () => {
+    for (const t of [
+      'The Contractor shall pay liquidated damages of $5,000 per calendar day commencing on the first day after the Substantial Completion date.',
+      'The Contractor shall pay liquidated damages of $5,000 per day starting the first day of delay.',
+      'Liquidated damages of $5,000 per day begin on the first calendar day after the Completion Date.',
+      'Liquidated damages are $5,000 per day for the first day of delay and for each and every day thereafter.',
+    ]) expect(ld(t, 150), t).toMatchObject({ perDay: 5000, exposure: 750000 })
+  })
+  it('a counted first period is still a stepped rate', () => {
+    for (const t of [
+      'Liquidated damages are $1,000 per day for the first 10 days of delay.',
+      'Liquidated damages are $1,000 per calendar day for the first thirty (30) calendar days of delay.',
+      'Liquidated damages are $1,000 per day for the first twenty-one consecutive days of delay.',
+      'Liquidated damages are $1,000 per day for the first two weeks of delay.',
+      'Liquidated damages are $1,000 per day for the first week of delay.',
+      'Liquidated damages are $1,000 for the first day and $5,000 for each day thereafter.',
+    ]) expect(ld(t, 150), t).toMatchObject({ perDay: null, exposure: null })
+  })
+  it('the cap is read however "exceed" is written', () => {
+    for (const t of [
+      'Liquidated damages of $5,000 per calendar day; total liquidated damages shall not exceed $500,000.',
+      'Liquidated damages of $5,000 per calendar day shall not exceed $500,000 in total.',
+      'Liquidated damages are $5,000 per day, not exceeding $500,000.',
+      'Liquidated damages are $5,000 per day, in no event exceeding $500,000.',
+      'Liquidated damages are $5,000 per day and in no event shall the total exceed $0.5 million.',
+      'Liquidated damages are $5,000 per day, which shall not exceed $500,000.',
+      'If the Work is late the liquidated damages of $5,000 per day will not exceed $500,000.',
+      'Liquidated damages are $5,000 per day and may not exceed, in the aggregate, $500,000.',
+      'Liquidated damages are $5,000 per day but shall not exceed a total amount of Five Hundred Thousand Dollars ($500,000).',
+    ]) {
+      const x = ld(t, 150)
+      expect(x, t).toMatchObject({ perDay: 5000, exposure: 500000 })
+      expect(x.text).toContain('stated cap of $500,000')
+    }
+    expect(readDamages('Liquidated damages are $5,000 per day, in no event exceeding $300,000.').cap).toBe(300000)
+  })
+  it('an amount per day or week after "not exceed" is the rate, and a contract size is not a cap', () => {
+    expect(readDamages('Liquidated damages shall not exceed $5,000 per day.')).toMatchObject({ amount: 5000, cap: null, tiers: null })
+    expect(readDamages('Liquidated damages of up to $5,000 per calendar day apply.')).toMatchObject({ amount: 5000, cap: null })
+    expect(readDamages('Liquidated damages shall not exceed $70,000 per week.')).toMatchObject({ amount: 70000, unit: 'week', cap: null })
+    expect(readDamages('Where the Contract Price does not exceed $1,000,000, liquidated damages are $500 per day.')).toMatchObject({ amount: 500, cap: null })
+    expect(readDamages('For contracts not exceeding $1,000,000 the liquidated damages are $500 per day.')).toMatchObject({ amount: 500, cap: null })
+  })
   it('an amount without a day or week stays unread', () => {
     expect(readDamages('Liquidated damages of $500,000 apply to late completion.').amount).toBeNull()
   })

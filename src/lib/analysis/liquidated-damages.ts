@@ -9,9 +9,20 @@ const RATE = new RegExp(`${AMOUNT}(?:${UNIT}|\\s+(daily|weekly)\\b)`, 'gi')
 /** A unit somewhere else in the sentence: "for each calendar day of delay, the sum of $5,000", "a daily amount of $5,000". */
 const LOOSE_UNIT = /\b(?:per|each|every|a)\s+(?:(calendar|working|business|work)[\s-]+)?(day|week)\b|\b(daily|weekly)\b/i
 const WORKING_AFTER = /\bfor\s+(?:each|every)\s+(?:working|business|work)[\s-]+day\b/i
-/** A ceiling on the damages ("not to exceed $500,000"): never the daily amount. */
-const CAP = /\b(?:not to exceed|up to|maximum(?: of)?|capped at|cap of|limit(?:ed to| of)|aggregate(?: of)?|in no event (?:more|greater) than)\s+(?:an?\s+)?(?:total\s+(?:of\s+)?|aggregate\s+(?:of\s+)?)?\$\s?([\d,]+(?:\.\d+)?)\s*(k|thousand|million|m)?\b/gi
-const TIERED = /\bthereafter\b|\b(?:the\s+)?first\s+(?:[a-z-]+\s+)?\(?\d*\)?\s*(?:calendar\s+|working\s+|business\s+)?(?:days?|weeks?)\b|\bdays?\s+\d+\s*(?:through|thru|to|-|–)\s*\d+\b|\bafter\s+(?:day\s+)?\d+\s*(?:calendar\s+|working\s+)?days?\b/i
+const CAP_AMOUNT = String.raw`(?:\s*\$\s?([\d,]*\d(?:\.\d+)?)(?![\d,]*\d)(?:\s*(k|thousand|million|m)\b)?)`
+/** "not exceed", also with a few words between ("in no event shall the total exceed"), never across a day, a week or an amount. */
+const NOT_EXCEED = String.raw`(?:not|never|cannot|no\s+(?:event|case))\b(?:(?!\b(?:days?|daily|weeks?|weekly|not)\b)[^.;$]){0,80}?\bexceed(?:ing)?`
+/** A ceiling on the damages ("not to exceed $500,000", "shall not exceed", "in no event exceeding"). With a day or week right after the amount it is a rate: see `capsIn`. */
+const CAP = new RegExp(String.raw`\b(?:${NOT_EXCEED}|up to|maximum(?: of)?|capped at|cap of|limit(?:ed to| of)|aggregate(?: of)?|in no event (?:more|greater) than)\b(?:[\s,]+(?:in|an?|the|of|total|aggregate|cumulative|combined|maximum|sum|amount)\b){0,8},?(?:\s+[a-z][a-z\s-]{0,60}\bdollars\s*\()?${CAP_AMOUNT}`, 'gi')
+const UNIT_NEXT = new RegExp(`^(?:${UNIT}|\\s*\\)?\\s+(?:daily|weekly)\\b)`, 'i')
+/** "Where the Contract Price does not exceed $1,000,000": a size of contract, not a ceiling on the damages. */
+const THRESHOLD = /\b(?:if|where|when|whose)\b[^.;,]*\b(?:does|do)\s*$|\bcontracts\s*$/i
+const COUNT = String.raw`(?:\(?\d+\)?|(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|and)[\s-]+)+(?:\(\d+\))?)`
+/** A rate that steps. "first" needs a count ("first 10 days", "first thirty (30) days"): "the first day after completion" is only when the damages start. */
+const TIERED = new RegExp(String.raw`\bthereafter\b|\bfirst\s+${COUNT}[\s-]*(?:(?:full|consecutive|calendar|working|business|work)\s+)*(?:days?|weeks?)\b|\b(?:for|during)\s+the\s+first\s+(?:full\s+|calendar\s+)?week\b|\bdays?\s+\d+\s*(?:through|thru|to|-|–)\s*\d+\b|\bafter\s+(?:day\s+)?\d+\s*(?:calendar\s+|working\s+)?days?\b`, 'i')
+/** "for the first day ... and for each day thereafter": two rates only when the sentence has two amounts. */
+const FIRST_DAY = /\b(?:for|during)\s+the\s+first\s+(?:calendar\s+|working\s+|business\s+|work\s+)?day\b/i
+const EACH_AFTER = /\b(?:each|every)\s+(?:(?:and|every|additional|succeeding|calendar|working|business|work)\s+)*day\s+thereafter\b/gi
 const LD = /liquidated damages|\bLDs\b/i
 
 export type DamagesUnit = 'calendar' | 'working' | 'week'
@@ -37,14 +48,29 @@ function value(num: string, scale: string | undefined): number | null {
 const unitOf = (kind: string | undefined, span: string | undefined): DamagesUnit =>
   /^week/i.test(span ?? '') ? 'week' : /^(working|business|work)$/i.test(kind ?? '') ? 'working' : 'calendar'
 
+/** The lowest cap in the sentence, and the sentence without its caps. */
+function capsIn(sentence: string): { cap: number | null; rest: string } {
+  const caps: number[] = []
+  const rest = sentence.replace(CAP, (m: string, num: string, scale: string | undefined, at: number) => {
+    const n = value(num, scale)
+    if (n == null || UNIT_NEXT.test(sentence.slice(at + m.length)) || (/exceed/i.test(m) && THRESHOLD.test(sentence.slice(0, at)))) return m
+    caps.push(n)
+    return ' '
+  })
+  return { cap: caps.length ? Math.min(...caps) : null, rest }
+}
+/** True when the sentence says its rate changes over time. */
+function steps(s: string): boolean {
+  if ((s.match(/\$\s?\d/g) ?? []).length > 1) return TIERED.test(s) || FIRST_DAY.test(s)
+  return TIERED.test(s.replace(EACH_AFTER, ' '))
+}
+
 /** Read the rate, its unit, tiers and cap from one sentence. */
 export function readDamages(sentence: string): DamagesClause {
-  const caps = [...sentence.matchAll(CAP)].map(m => value(m[1], m[2])).filter((x): x is number => x != null)
-  const cap = caps.length ? Math.min(...caps) : null
-  const s = sentence.replace(CAP, ' ')
+  const { cap, rest: s } = capsIn(sentence)
   const rates = [...s.matchAll(RATE)].map(m => ({ text: m[0].trim(), amount: value(m[1], m[2]), unit: unitOf(m[3], m[4] ?? m[5]), stated: !!m[3] })).filter(r => r.amount != null)
   const distinct = new Set(rates.map(r => `${r.amount}|${r.unit}`))
-  if (distinct.size > 1 || (rates.length && TIERED.test(s))) return { amount: null, unit: rates[0].unit, unitStated: rates[0].stated, tiers: rates.map(r => r.text), cap }
+  if (distinct.size > 1 || (rates.length && steps(s))) return { amount: null, unit: rates[0].unit, unitStated: rates[0].stated, tiers: rates.map(r => r.text), cap }
   if (rates.length) {
     const r = rates[0]
     // "$5,000 per day for each working day of delay": the days that count are the working ones.
