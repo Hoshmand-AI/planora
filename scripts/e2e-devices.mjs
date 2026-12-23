@@ -84,6 +84,9 @@ for (const name of DEVICES) {
         const lab = await page.getByText(/^Data date \d/).first().boundingBox().catch(() => null)
         const line = await page.locator('span.absolute.inset-y-0.w-0\\.5').first().boundingBox().catch(() => null)
         if (lab && line) { if (line.x < lab.x - 2 || line.x > lab.x + lab.width + 2) fail(name, `Schedule data-date line at ${Math.round(line.x)} is not under its label (${Math.round(lab.x)}–${Math.round(lab.x + lab.width)})`); else console.log('   ✓ Schedule data-date line is under its label') }
+        // Bars are background colours, which a browser leaves out of a print unless told to keep them.
+        const kept = await page.evaluate(() => ['.bg-bar-critical', '.bg-bar-todo', '.bg-bar-done'].flatMap(c => [...document.querySelectorAll('main ' + c)]).every(e => getComputedStyle(e).printColorAdjust === 'exact'))
+        if (!kept) fail(name, 'Schedule: the bars or their key would print blank')
         await tap(page.getByRole('button', { name: 'Zoom in' })); await page.waitForTimeout(300)
         await fits('Schedule zoomed')
         await tap(page.getByRole('button', { name: 'Zoom out' })); await page.waitForTimeout(300)

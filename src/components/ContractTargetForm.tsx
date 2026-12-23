@@ -42,7 +42,7 @@ export function ContractTargetForm({ scheduleId, fromPlan = false, position: p, 
     const r = await postJson('/api/schedules', { id: scheduleId, finishMilestoneId: milestone, requiredFinish: date || null }, 'PATCH')
     if (!r.ok) { setBusy(false); setErr(r.data.error || 'The change was not saved.'); return }
     await onSaved()
-    setBusy(false); setOpen(false); setSaved('Saved. The dates and days on this page are measured on it now.')
+    setBusy(false); setOpen(false); setSaved('Saved. The dates on this page use it now.')
   }
   const file = p.required?.file
   return (
