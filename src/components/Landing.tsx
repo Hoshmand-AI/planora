@@ -152,7 +152,7 @@ export default function Landing({ inviteOnly, accessRequestEmail }: { inviteOnly
       {/* Pricing: licensed per organization, quoted after a demo on the firm's own schedule */}
       <Pricing inviteOnly={inviteOnly} demoHref={demoHref} questionHref={questionHref} />
 
-      <Faq />
+      <Faq inviteOnly={inviteOnly} />
 
       <Closing inviteOnly={inviteOnly} primaryHref={primaryHref} />
       <Footer />

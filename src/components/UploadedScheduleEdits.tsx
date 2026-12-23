@@ -97,11 +97,10 @@ export function EditsPanel({ scheduleId, canEdit, onChanged, refreshKey }: { sch
     const why = await askText({ title: fmtDates(`Revert "${e.label}" (${e.before} → ${e.after})`), label: 'Reason (kept in the audit log)', required: true, confirmLabel: 'Revert' })
     if (!why) return
     setBusy(true)
-    const r = await fetch(`/api/schedules/${scheduleId}/edits?${new URLSearchParams({ editId: e.id, reason: why })}`, { method: 'DELETE' })
-    const d = await r.json().catch(() => ({}))
+    const r = await postJson(`/api/schedules/${scheduleId}/edits?${new URLSearchParams({ editId: e.id, reason: why })}`, {}, 'DELETE')
     setBusy(false)
-    if (!r.ok) { setErr(d.error || 'Could not revert the edit.'); return }
-    setData(d); onChanged()
+    if (!r.ok) { setErr(r.data.error || 'Could not revert the edit.'); return }
+    setData(r.data as unknown as EditsData); onChanged()
   }
 
   const previewText = async (instruction: string): Promise<EditPreview | { error: string }> => {

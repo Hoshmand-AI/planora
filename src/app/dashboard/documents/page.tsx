@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { digitsFont } from '@/app/fonts/digits'
 import { Loader2, Search, ShieldAlert, Trash2, Upload, X } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
 import { MoreMenu } from '@/components/MoreMenu'
@@ -36,6 +35,14 @@ const TrustBadge = ({ trust }: { trust: string }) => trust === 'approved'
 
 const ADD_WAYS = [{ id: 'file', label: 'Upload a file' }, { id: 'paste', label: 'Paste text' }, { id: 'inbox', label: 'Connect an inbox' }] as const
 
+/** Reads the address once: the named parameters are taken out of it, and the rest (?schedule=…) stays. */
+function takeFromAddress(...names: string[]): URLSearchParams {
+  const q = new URLSearchParams(window.location.search), rest = new URLSearchParams(q)
+  for (const n of names) rest.delete(n)
+  if (rest.size !== q.size) window.history.replaceState(window.history.state, '', `${window.location.pathname}${rest.size ? `?${rest}` : ''}`)
+  return q
+}
+
 export default function DocumentsPage() {
   const { selectedSchedule, can, openUpload } = useApp()
   const [data, setData] = useState<Listing | null>(null)
@@ -49,12 +56,25 @@ export default function DocumentsPage() {
   const [openId, setOpenId] = useState<string | null>(null)
   useEffect(() => { setOpenId(null) }, [selectedSchedule?.id])
   const addClose = useRef<HTMLButtonElement>(null)
-  // "Add to project → Project record" in the header lands here with ?add=1: open the dialog (with no records yet the page is already the form).
-  useEffect(() => { if (new URLSearchParams(window.location.search).get('add') === '1') setAdding(true) }, [selectedSchedule?.id])
+  // "Add to project → Project record" in the header lands here with ?add=1: open the dialog, once.
+  useEffect(() => { if (takeFromAddress('add').get('add') === '1') setAdding(true) }, [selectedSchedule?.id])
+  // The same choice pressed while this page is already open.
+  useEffect(() => {
+    const open = () => setAdding(true)
+    window.addEventListener('runf9:add-record', open)
+    return () => window.removeEventListener('runf9:add-record', open)
+  }, [])
+  // Microsoft sends the admin back to this page with the outcome of a mailbox sign-in in the address.
+  useEffect(() => {
+    const q = takeFromAddress('mailbox', 'folder', 'mailbox_error')
+    if (q.get('mailbox') === 'connected') setNotice({ tone: 'success', text: `Connected. RunF9 is reading the folder “${q.get('folder') || 'you named'}”.` })
+    else if (q.get('mailbox_error')) setNotice({ tone: 'error', text: q.get('mailbox_error')! })
+  }, [])
   useEffect(() => {
     if (!adding) return
     addClose.current?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setAdding(false) }
+    // A question on top of this dialog (the name of a new inbox) takes its own Escape.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setAdding(false) }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [adding])
@@ -203,7 +223,7 @@ export default function DocumentsPage() {
       {/* The page is the list of records; adding one is a dialog over it, whether or not there are any yet. */}
       {libraryBlock}
       {can('schedule.write') && data && adding && createPortal(
-        <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start`} onMouseDown={e => { if (e.target === e.currentTarget) setAdding(false) }}>
+        <div className="font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start" onMouseDown={e => { if (e.target === e.currentTarget) setAdding(false) }}>
         <div id="upload-documents" role="dialog" aria-modal="true" aria-labelledby="add-h"
           className={'relative w-full max-w-3xl rounded-2xl bg-warm-50 border border-warm-200 p-5 md:p-6 space-y-5 shadow-[0_24px_60px_-20px_rgb(29_33_37/0.45)]'}>
           {<button ref={addClose} type="button" onClick={() => setAdding(false)} aria-label="Close" className="absolute right-3 top-3 inline-flex items-center justify-center w-10 h-10 rounded-lg text-ink hover:bg-warm-200"><X size={18} aria-hidden="true" /></button>}
@@ -281,7 +301,7 @@ function RecordPane({ base, doc, typeLabel, actions, onClose }: { base: string; 
   )
 }
 
-function UploadForm({ base, data, canOrg, onDone, show = 'both' }: { base: string; data: Listing; canOrg: boolean; show?: 'both' | 'file' | 'paste'; onDone: (n: { tone: 'success' | 'warning' | 'error'; text: string }) => void }) {
+function UploadForm({ base, data, canOrg, onDone, show }: { base: string; data: Listing; canOrg: boolean; show: 'file' | 'paste'; onDone: (n: { tone: 'success' | 'warning' | 'error'; text: string }) => void }) {
   const [title, setTitle] = useState('')
   const [docType, setDocType] = useState('scheduling_spec')
   const [orgStandard, setOrgStandard] = useState(false)
@@ -326,7 +346,7 @@ function UploadForm({ base, data, canOrg, onDone, show = 'both' }: { base: strin
       const res = await fetch(base, { method: 'POST', body: fd })
       const d = await res.json().catch(() => ({}))
       if (!res.ok) onDone({ tone: 'error', text: d.error || 'The text was not added.' })
-      else { onDone({ tone: d.warning ? 'warning' : 'success', text: `"${d.document.title}" was added (${passages(d.document.chunkCount)}). Anything in it that affects the schedule shows on the Today tab, quoted with its source.${d.warning ? ` ${d.warning}` : ''}` }); setPasted(''); setPasteTitle('') }
+      else { onDone({ tone: d.warning ? 'warning' : 'success', text: `"${d.document.title}" was added (${passages(d.document.chunkCount)}). Anything in it that affects the schedule shows on the Overview, quoted with its source.${d.warning ? ` ${d.warning}` : ''}` }); setPasted(''); setPasteTitle('') }
     } catch { onDone({ tone: 'error', text: 'Network error. Check your connection and try again.' }) }
     setBusy(false)
   }
@@ -335,7 +355,7 @@ function UploadForm({ base, data, canOrg, onDone, show = 'both' }: { base: strin
     <>
     {pasteTypes.length > 0 && (
       <div hidden={show === 'file'}>
-      <Section title="Paste an email, meeting notes or a field report" description="RunF9 reads it for delays, changes, risks and commitments, ties them to activities, and shows them on the Today tab with the sentence quoted. Nothing is sent to an AI model for this.">
+      <Section title="Paste an email, meeting notes or a field report" description="RunF9 reads it for delays, changes, risks and commitments, ties them to activities, and shows them on the Overview with the sentence quoted. Nothing is sent to an AI model for this.">
         <form onSubmit={submitPaste} className="grid md:grid-cols-2 gap-3">
           <Field label="Title" hint="Defaults to the type and today’s date.">{p => <input {...p} value={pasteTitle} maxLength={150} onChange={e => setPasteTitle(e.target.value)} className={inputClass} placeholder="e.g. OAC meeting 11/10 minutes" />}</Field>
           <Field label="What it is">{p => (
@@ -352,7 +372,7 @@ function UploadForm({ base, data, canOrg, onDone, show = 'both' }: { base: strin
       </div>
     )}
     <div hidden={show === 'paste'}>
-    <Section title="Add a document" description={`PDF with selectable text, Word (.docx), text or Markdown, a saved email (.eml) or a meeting transcript from Teams, Zoom or Meet (.vtt, .srt), up to ${formatMb(data.limits.maxBytes)}. Scanned PDFs need OCR first.`}>
+    <Section title="Add a document" description={`PDF, Word (.docx), text or Markdown, a saved email (.eml) or a meeting transcript from Teams, Zoom or Meet (.vtt, .srt), up to ${formatMb(data.limits.maxBytes)}. Scanned PDFs are read with AI where AI is allowed; otherwise they need OCR first.`}>
       <form key={formKey} onSubmit={submit} className="grid md:grid-cols-2 gap-3">
         <div className="md:col-span-2">
           <FileSourcePicker accept=".pdf,.docx,.txt,.md,.eml,.vtt,.srt" canManage={canOrg} keepValue="none" keepLabel="Not kept (RunF9 keeps only the extracted text)" inputClassName={inputClass} />
@@ -516,7 +536,7 @@ function ProjectInbox({ base, onReceived }: { base: string; onReceived: () => vo
   -H "Content-Type: message/rfc822" \\
   --data-binary @message.eml` : ''
   return (
-    <Section title="Project inbox" description="Connect the project mailbox and the meeting recorder once. Each email, transcript or daily report they send lands here as a project document, and the Today tab reads it for delays, changes, risks and commitments the same morning.">
+    <Section title="Project inbox" description="Connect the project mailbox and the meeting recorder once. Each email, transcript or daily report they send lands here as a project document, and the Overview reads it for delays, changes, risks and commitments the same morning.">
       {!data.available ? <p className="text-body text-warm-700">CUI and classified projects have no inbox. Add their documents by hand.</p> : (
         <div className="space-y-3">
           {error && <Alert tone="error">{error}</Alert>}
@@ -569,16 +589,6 @@ function ProjectMailbox({ base, onReceived }: { base: string; onReceived: () => 
     if (r.ok) setData(await r.json())
   }, [base])
   useEffect(() => { setData(null); load() }, [load])
-  // Microsoft sends the admin back to this page with the outcome in the address.
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search)
-    if (q.get('mailbox') === 'connected') setNote({ tone: 'success', text: `Connected. RunF9 is reading the folder “${q.get('folder') || 'you named'}”.` })
-    else if (q.get('mailbox_error')) setNote({ tone: 'error', text: q.get('mailbox_error')! })
-    else return
-    window.history.replaceState(null, '', window.location.pathname)
-    onReceived()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   const connect = async (e: React.FormEvent) => {
     e.preventDefault()

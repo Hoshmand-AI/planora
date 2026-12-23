@@ -6,10 +6,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Camera, Check, Loader2, MapPin, Mic, X } from 'lucide-react'
-import { digitsFont } from '@/app/fonts/digits'
 import { EmptyState } from '@/components/EmptyState'
 import { MoreMenu } from '@/components/MoreMenu'
-import { Alert } from '@/components/ui'
+import { Alert, postJson } from '@/components/ui'
 import { CaptureSheet } from '@/components/site/CaptureSheet'
 import { PlanSetup, type SiteImagery } from '@/components/site/PlanSetup'
 import { SiteMap } from '@/components/site/SiteMap'
@@ -139,9 +138,8 @@ export default function SitePage() {
   }
   async function remove(c: SiteCapture) {
     if (!window.confirm('Delete this capture? Its photos, voice note and words are erased. This cannot be undone.')) return
-    const res = await fetch(`${base}/${encodeURIComponent(c.id)}`, { method: 'DELETE' })
-    const d = await res.json().catch(() => null)
-    if (!res.ok) { setNotice({ tone: 'error', text: d?.error || 'The capture could not be deleted.' }); return }
+    const r = await postJson(`${base}/${encodeURIComponent(c.id)}`, {}, 'DELETE')
+    if (!r.ok) { setNotice({ tone: 'error', text: r.data.error || 'The capture could not be deleted.' }); return }
     setNotice({ tone: 'success', text: 'The capture was deleted.' })
     load()
   }
@@ -348,7 +346,7 @@ function PhotoViewer({ capture, index, url, onIndex, onClose }: { capture: SiteC
   if (!p) return null
   const where = placeLabel(capture)
   return createPortal(
-    <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 flex flex-col bg-navy-950`} role="dialog" aria-modal="true" aria-label={`Photo ${index + 1} of ${photos.length}`}>
+    <div className="font-sans fixed inset-0 z-50 flex flex-col bg-navy-950" role="dialog" aria-modal="true" aria-label={`Photo ${index + 1} of ${photos.length}`}>
       <div className="flex items-center gap-3 px-4 py-2 text-white">
         <p className="min-w-0 flex-1 truncate text-body"><span className="font-semibold">{CAPTURE_STATUS_LABELS[capture.status]}</span>{where ? ` · ${where}` : ''} · <span className="tabular-nums">{fmtDateTime(capture.takenAt)}</span> · {capture.createdByName || 'A member'}</p>
         {photos.length > 1 && <span className="flex-shrink-0 text-body tabular-nums text-navy-200">{index + 1} of {photos.length}</span>}

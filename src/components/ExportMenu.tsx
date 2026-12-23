@@ -18,22 +18,23 @@ export const isRestricted = (classification: string | null | undefined) => class
 export const exportFormats = (classification: string | null | undefined) => FORMATS.filter(f => !f.unmarkedOnly || !isRestricted(classification))
 export const exportUrl = (scheduleId: string, format: string, basis: ExportBasis) => format === 'package' ? `/api/schedules/${encodeURIComponent(scheduleId)}/package` : `/api/schedules/${encodeURIComponent(scheduleId)}/export?${new URLSearchParams({ format, ...(basis === 'scenario' && format !== 'original' ? { basis } : {}) })}`
 
-/** Saves the file, or says why it could not be made: a plain link would replace the page with the error. */
-function useDownload() {
+/** Saves the file (true once it is saved), or says why it could not be made: a plain link would replace the page with the error. */
+export function useDownload() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  const save = async (format: string, url: string) => {
-    if (busy) return
+  const save = async (format: string, url: string): Promise<boolean> => {
+    if (busy) return false
     setBusy(format); setError('')
     try {
       const r = await fetch(url)
-      if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error || 'The file could not be made. Try again.'); return }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error || 'The file could not be made. Try again.'); return false }
       const name = fileNameOf(r.headers.get('content-disposition')) ?? 'schedule'
       const href = URL.createObjectURL(await r.blob())
       const a = document.createElement('a')
       a.href = href; a.download = name; a.click()
       setTimeout(() => URL.revokeObjectURL(href), 10_000)
-    } catch { setError('Could not reach RunF9. Check your connection and try again.') } finally { setBusy('') }
+      return true
+    } catch { setError('Could not reach RunF9. Check your connection and try again.'); return false } finally { setBusy('') }
   }
   return { busy, error, save }
 }

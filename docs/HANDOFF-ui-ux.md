@@ -67,7 +67,7 @@ Ranked roughly by how often they appear:
 3. **Phone.** Header plus two tab rows take about 30% of the first screen; the Schedule has no chart on a phone.
 4. **Half-empty screens.** Reports, Delays and Ask at desktop width.
 5. **Schedule.** No dependency lines; the first milestone draws as a triangle where others are diamonds.
-6. **Numerals.** Digits use a separate Inter face (`src/app/fonts/digits.ts`) and read as a different typeface from the DM Sans text. Changing this is a look change the owner has not decided on.
+6. **Numerals.** Done since: digits use the app's one typeface (`src/app/fonts/app-font.ts`), like the text.
 7. **Figures that are right but read as wrong** and need clearer labels:
    - Procurement's peak is above its limit yet shows zero over-allocated, because the peak has passed.
    - Quality counts three missed tasks (against the baseline) where Today counts two overdue (against today).

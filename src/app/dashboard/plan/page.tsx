@@ -79,7 +79,7 @@ export default function PlansPage() {
         </section>
         <section aria-labelledby="upload-h" className="bg-white border border-warm-200 rounded-[14px] p-5 md:p-6 flex flex-col">
           <h2 id="upload-h" className="text-heading font-semibold text-ink flex items-center gap-2"><Upload size={16} aria-hidden className="text-accent-600" /> Upload a schedule</h2>
-          <p className="text-body text-warm-600 mt-1.5 leading-relaxed">Primavera P6 (XER or XML), Microsoft Project XML, Excel, CSV or PDF.</p>
+          <p className="text-body text-warm-600 mt-1.5 leading-relaxed">Primavera P6 (XER or XML), Microsoft Project XML, Excel, CSV, PDF, Word or PowerPoint.</p>
           {can('schedule.write') ? (
             <button type="button" onClick={openUpload} className="pressable mt-4 lg:mt-auto self-start inline-flex items-center gap-1.5 rounded-lg border border-warm-300 bg-white text-ink hover:bg-warm-100 px-4 py-2 text-body font-semibold">
               <Upload size={14} aria-hidden /> Choose a file

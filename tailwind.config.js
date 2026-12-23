@@ -54,17 +54,6 @@ module.exports = {
           600: '#4D4D4D',
           700: '#363636',
         },
-        // Legacy aliases so existing class names don't break
-        surface: {
-          50:  '#F9F9F9',
-          100: '#F3F3F3',
-          200: '#EDEDED',
-          300: '#D9D9D9',
-          400: '#666666',
-          500: '#5C5C5C',
-          600: '#4D4D4D',
-          700: '#363636',
-        },
         status: {
           'on-track':     '#2F7358',
           // Needs attention: the palette's deep blue (no amber in the RunF9 palette); distinct from at-risk red and on-track green.

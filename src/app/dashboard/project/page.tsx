@@ -40,7 +40,7 @@ export default function ProjectPage() {
   useEffect(() => { setHeadline(undefined) }, [selectedSchedule?.id])
   // Bumped when the contract milestone or the required date changes, so the brief below is read again.
   const [briefRev, setBriefRev] = useState(0)
-  // DCMA pass count for the Quality tile (the Quality tab has the detail).
+  // DCMA pass count for the Quality tile (the Health tab has the detail).
   const [quality, setQuality] = useState<{ passed: number; applicable: number; failing: number } | null>(null)
   const empty = metrics != null && Number(metrics.totalActivities ?? 0) === 0
   useEffect(() => {

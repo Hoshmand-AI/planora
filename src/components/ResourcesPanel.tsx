@@ -34,17 +34,19 @@ export function ResourcesPanel({ kind, id, canEdit }: { kind: 'schedule' | 'plan
 
   // Figures belong to one schedule or plan: a different one starts empty.
   useEffect(() => { setData(null) }, [base])
+  // Only the day view asks for one resource; the other views answer with every histogram, so choosing one asks nothing new.
+  const asked = bucket === 'day' ? selected : null
   useEffect(() => {
     let live = true
     setLoading(true); setError('')
-    const q = new URLSearchParams({ bucket, ...(basis === 'scenario' ? { basis } : {}), ...(selected && bucket === 'day' ? { resource: selected } : {}), ...(Object.keys(staffing).length ? { availability: JSON.stringify(staffing) } : {}) })
+    const q = new URLSearchParams({ bucket, ...(basis === 'scenario' ? { basis } : {}), ...(asked ? { resource: asked } : {}), ...(Object.keys(staffing).length ? { availability: JSON.stringify(staffing) } : {}) })
     fetch(`${base}?${q}`).then(async r => {
       const d = await r.json().catch(() => ({}))
       if (!live) return
       if (!r.ok) setError(d.error || 'Could not load the resource analysis.'); else setData(d)
     }).catch(() => live && setError('Network error. Check your connection and try again.')).finally(() => live && setLoading(false))
     return () => { live = false }
-  }, [base, bucket, basis, selected, staffing, refresh])
+  }, [base, bucket, basis, asked, staffing, refresh])
 
   const resources = useMemo(() => data?.resources ?? [], [data])
   const current = resources.find(r => r.id === selected) ?? resources.find(r => r.overAllocatedDays > 0) ?? resources[0] ?? null
@@ -349,10 +351,9 @@ function Leveling({ base, kind, canEdit, hasLogic, staffing, selected, bucket, l
   const remove = async () => {
     const why = await askText({ title: 'Remove the leveled scenario', label: 'Reason (kept in the audit log)', required: true, confirmLabel: 'Remove' })
     if (!why) return
-    const res = await fetch(`${base}/level?reason=${encodeURIComponent(why)}`, { method: 'DELETE' })
-    const d = await res.json().catch(() => ({}))
-    if (!res.ok) setErr(d.error || 'Could not remove the leveled scenario.')
-    else { setMsg(`Leveled scenario removed (${d.reverted} edit(s) reverted).`); onSaved() }
+    const r = await postJson(`${base}/level?reason=${encodeURIComponent(why)}`, {}, 'DELETE')
+    if (!r.ok) setErr(r.data.error || 'Could not remove the leveled scenario.')
+    else { setMsg(`Leveled scenario removed (${r.data.reverted} edit(s) reverted).`); onSaved() }
   }
   const res = preview?.result
   return (

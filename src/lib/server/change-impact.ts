@@ -1,6 +1,6 @@
 // What the recent changes made in RunF9 did to the schedule: which activities were changed in the last
 // few days, and which activities moved because of the edits (the schedule with the edits against the
-// file as submitted). The Schedule tab and the Daily Brief highlight these while the changes are recent.
+// file as submitted). The Gantt chart and the Daily Brief highlight these while the changes are recent.
 
 import { finishMove } from '@/lib/analysis/finish-position'
 import { loadScheduleData } from '@/lib/planning/service'

@@ -217,6 +217,109 @@ for (const name of DEVICES) {
   }
   await ctx.close()
 }
+// Actions on a desktop that once did nothing, landed in the wrong place or answered with a raw error page.
+{
+  console.log('\nActions (desktop)')
+  const D = 'Actions', { defaultBrowserType, ...desc } = devices['Desktop Chrome']
+  const ctx = await browser.newContext({ ...desc, storageState }), page = await ctx.newPage()
+  const check = (ok, m, why = '') => (ok ? console.log(`   ✓ ${m}`) : fail(D, `${m}${why ? ` (${why})` : ''}`))
+  const shown = loc => loc.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false)
+  const at = () => { const u = new URL(page.url()); return u.pathname + u.search }
+  const refuse = (status, error) => r => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ error }) })
+  const sid = (await (await page.request.get(`${BASE}/api/schedules`)).json()).schedules[0].id, records = `/dashboard/documents?schedule=${sid}`
+  const add = page.locator('#upload-documents')
+
+  // The mailbox sign-in ends here, with its outcome in the address.
+  await page.goto(`${BASE}/dashboard/documents?mailbox=connected&folder=RunF9&schedule=${sid}`, { waitUntil: 'networkidle' })
+  check(await shown(page.getByText('RunF9 is reading the folder “RunF9”')) && at() === records, 'a mailbox sign-in says it worked and keeps the project in the address', at())
+  await page.goto(`${BASE}/dashboard/documents?mailbox_error=The+folder+was+not+found.&schedule=${sid}`, { waitUntil: 'networkidle' })
+  check(await shown(page.getByText('The folder was not found.')) && at() === records, 'a failed mailbox sign-in says why', at())
+
+  // Adding a record from the header: on the page itself, and from another page (once: a reload does not open it again).
+  const addRecord = async () => { await page.getByRole('button', { name: 'Add to project' }).click(); await page.getByText('Project record (email, minutes, contract)').click() }
+  await addRecord()
+  check(await shown(add) && at() === records, '"Add to project > Project record" opens the dialog on the page itself', at())
+  // Escape answers the question on top, not the dialog under it.
+  await add.getByRole('tab', { name: 'Connect an inbox' }).click(); await add.getByRole('button', { name: 'Create the project inbox' }).click()
+  const question = page.locator('dialog[open]')
+  await question.waitFor(); await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+  check(await question.count() === 0 && await add.isVisible(), 'Escape closes the question and leaves the dialog under it open')
+  await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+  check(await add.count() === 0, 'a second Escape closes the dialog')
+  await page.goto(`${BASE}/dashboard/project?schedule=${sid}`, { waitUntil: 'networkidle' })
+  await addRecord()
+  check(await shown(add) && at() === records, '"Project record" from another page opens the dialog and leaves no trace in the address', at())
+
+  // A plan: its frozen header stays under the app's bar, and an export that is refused says so in the menu.
+  const plan = (await (await page.request.post(`${BASE}/api/plans`, { data: { sample: true }, headers: { origin } })).json()).plan
+  await page.goto(`${BASE}/dashboard/plan/${plan.id}`, { waitUntil: 'networkidle' })
+  await page.mouse.wheel(0, 600); await page.waitForTimeout(500)
+  const top = await page.evaluate(() => {
+    const crumb = document.querySelector('nav[aria-label="Breadcrumb"]'), b = [...crumb.querySelectorAll('a')].at(-1).getBoundingClientRect()
+    return { scrolled: window.scrollY, seen: crumb.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)) }
+  })
+  check(top.scrolled > 100 && top.seen, 'the breadcrumb of a plan can be seen and pressed while the plan is scrolled', JSON.stringify(top))
+  await page.route('**/api/plans/*/export*', refuse(402, 'PDF export is not included.'))
+  const planAt = at()
+  await page.getByRole('button', { name: 'Export', exact: true }).click(); await page.getByText('PDF schedule report').click()
+  check(await shown(page.getByRole('alert').filter({ hasText: 'PDF export is not included.' })) && at() === planAt, 'a refused plan export says why and keeps the page', at())
+  await page.unroute('**/api/plans/*/export*')
+  const saved = page.waitForEvent('download', { timeout: 20000 }).then(d => d.suggestedFilename(), () => '')
+  await page.getByText('CSV activity table').click()
+  const file = await saved
+  check(/\.csv$/.test(file) && await page.getByText('CSV activity table').waitFor({ state: 'hidden', timeout: 5000 }).then(() => true, () => false), 'a plan export saves the file and closes the menu', file)
+
+  // The Standards view shows the framework that is chosen, whatever order the answers arrive in.
+  await page.route('**/standards?frameworks=GAO*', async r => { await new Promise(done => setTimeout(done, 1500)); await r.continue().catch(() => {}) })
+  await page.goto(`${BASE}/dashboard/quality?schedule=${sid}&tab=standards`, { waitUntil: 'networkidle' })
+  const picker = page.getByLabel('Framework', { exact: true }), late = page.waitForResponse(/frameworks=GAO/), dcma = page.waitForResponse(/frameworks=DCMA/)
+  await picker.selectOption('GAO_SCHEDULE_GUIDE'); await picker.selectOption('DCMA_14')
+  await dcma; await late; await page.waitForTimeout(500)
+  const results = await page.locator('#quality-panel-standards h2').allTextContents()
+  check(results.some(t => /DCMA/.test(t)) && !results.some(t => /GAO/.test(t)), 'a slow answer for one framework is not shown under another', results.join(' | '))
+  await page.unroute('**/standards?frameworks=GAO*')
+
+  // Choosing a resource in the week view asks the server nothing new, and the AI status is asked once for all pages.
+  const asked = []
+  page.on('request', r => { const u = new URL(r.url()); if (/\/resources$|\/api\/(system|programs)$/.test(u.pathname)) asked.push(u.pathname) })
+  const costs = await page.request.post(`${BASE}/api/schedules`, { headers: { origin }, multipart: { file: { name: 'evm-costs.xer', mimeType: 'application/octet-stream', buffer: fs.readFileSync(path.join(process.cwd(), 'src/lib/parsers/__fixtures__/evm-costs.xer')) } } })
+  const cid = (await costs.json()).schedule?.id ?? (await (await page.request.get(`${BASE}/api/schedules`)).json()).schedules.find(s => s.id !== sid).id
+  await page.goto(`${BASE}/dashboard/resources?schedule=${cid}`, { waitUntil: 'networkidle' })
+  const before = asked.filter(p => p.endsWith('/resources')).length
+  await page.getByRole('button', { name: /^Show the\s*Histogram/ }).first().click(); await page.waitForTimeout(800)
+  check(before > 0 && asked.filter(p => p.endsWith('/resources')).length === before, 'choosing a resource does not repeat the analysis', `${before} then ${asked.filter(p => p.endsWith('/resources')).length}`)
+  asked.length = 0
+  await page.goto(`${BASE}/dashboard/project?schedule=${cid}`, { waitUntil: 'networkidle' })
+  for (const [tab, view] of [['Reports'], ['Health', 'Delays']]) {
+    await page.getByRole('navigation', { name: 'Project' }).getByRole('link', { name: tab, exact: true }).click(); await page.waitForLoadState('networkidle')
+    if (view) await page.getByRole('navigation', { name: `${tab} views` }).getByRole('link', { name: view, exact: true }).click()
+    await page.waitForLoadState('networkidle')
+  }
+  await page.locator('aside').getByRole('link', { name: 'Ask', exact: true }).click(); await page.waitForURL(/dashboard\/ask/); await page.waitForLoadState('networkidle')
+  const system = asked.filter(p => p === '/api/system').length
+  check(system === 1, 'the AI status is read once for all pages', `${system} requests`)
+
+  // Two-step verification set up a moment ago: what waited for it arrives without a reload.
+  let required = true
+  await page.route('**/api/auth', async r => { const res = await r.fetch(), d = await res.json(); await r.fulfill({ response: res, json: { ...d, security: { ...d.security, mfaSetupRequired: required } } }) })
+  asked.length = 0
+  await page.goto(`${BASE}/dashboard/account`, { waitUntil: 'networkidle' })
+  const early = asked.length
+  required = false
+  await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Projects', exact: true }).click()
+  await page.waitForURL(/\/dashboard$/); await page.waitForTimeout(1500)
+  check(early === 0 && asked.includes('/api/system') && asked.includes('/api/programs'), 'limits, AI status and the master schedule arrive once two-step verification is set up', `${early} before, ${asked.join(' ')}`)
+  await page.unroute('**/api/auth')
+
+  // The organization export gives its button back and says what went wrong.
+  await page.goto(`${BASE}/dashboard/org?tab=plan`, { waitUntil: 'networkidle' })
+  const exporting = page.getByRole('button', { name: 'Export organization data' }), post = answer => r => (r.request().method() === 'POST' ? answer(r) : r.continue())
+  await page.route('**/api/org', post(r => r.abort())); await exporting.click()
+  check(await shown(page.getByText('Network error. Check your connection')) && await exporting.isEnabled(), 'an export cut off by the network can be tried again')
+  await page.unroute('**/api/org'); await page.route('**/api/org', post(refuse(403, 'Confirm your email address first.'))); await exporting.click()
+  check(await shown(page.getByText('Confirm your email address first.')) && await exporting.isEnabled(), 'a refused export gives the reason')
+  await ctx.close()
+}
 await browser.close()
 console.log(failures ? `\n${failures} problem(s)` : '\nAll device journeys passed')
 process.exit(failures ? 1 : 0)

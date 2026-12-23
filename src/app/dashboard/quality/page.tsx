@@ -15,7 +15,7 @@ import { ImportExceptions } from '@/components/ImportExceptions'
 import { ActivityTable, type FoundActivity, type FoundLink } from '@/components/ActivityTable'
 import { useUrlTab } from '@/components/useUrlTab'
 import { Disclosure } from '@/components/Disclosure'
-import { MoodTile, Robot, type RobotMood } from '@/components/Robot'
+import { MoodTile, Robot } from '@/components/Robot'
 import type { ExceptionReport } from '@/lib/parsers/exceptions'
 
 interface QuestionRow extends DataQuestion { response: { response: string; note: string | null } | null }
@@ -137,7 +137,6 @@ function QualityView() {
   const open = data.dataQuestions.filter(q => !q.response)
   const shown = hideAnswered ? open : data.dataQuestions
 
-  const failing = data.dcma.checks.filter(c => c.result === 'fail').length
   const reviewer = can('plan.review') && data.schedule.sourceType !== 'generated'
   const review = data.review ?? { items: [], submission: null }
   const dispositionOf = (id: string) => review.items.find(x => x.itemId === id) ?? null
@@ -152,7 +151,6 @@ function QualityView() {
     setSelected(id)
     requestAnimationFrame(() => document.getElementById('dcma-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
   }
-  const grade = gradeOf(data.dcma, open.length)
   const importNotes = data.schedule.warnings.length + (data.schedule.importExceptions ? 1 : 0)
   return (
     <div className="max-w-6xl mx-auto px-5 md:px-8 pb-8">
@@ -168,7 +166,7 @@ function QualityView() {
             <div className="flex max-sm:flex-col items-center gap-5">
               <ScoreRing passed={data.dcma.passed} applicable={data.dcma.applicable} />
               <div className="min-w-0">
-                <h2 className="text-heading font-semibold text-ink leading-snug">{grade.short}</h2>
+                <h2 className="text-heading font-semibold text-ink leading-snug">{gradeOf(data.dcma)}</h2>
                 {/* Each outcome counted on its own: a check that could not run is never shown as passed */}
               <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption">
                 {([['pass', 'Pass', 'text-status-on-track'], ['fail', 'Fail', 'text-status-at-risk'], ['warn', 'Warning', 'text-status-attention'], ['n/a', 'Not applicable', 'text-warm-600']] as const)
@@ -263,7 +261,7 @@ function QualityView() {
             <li>It counts the DCMA 14-Point checks that <strong>apply</strong> to this schedule and pass. Checks marked “Not applicable” are left out of the count, never counted as passes; a check that needs data the file doesn&apos;t have says so instead of passing.</li>
             <li>Thresholds are the DCMA defaults, as adjusted by an admin under Organization → “Quality check thresholds (DCMA 14-point)”.</li>
             <li>A high score is not an approval. Each finding still needs a decision (accept with a reason, or mark to fix), and the submission review records the reviewer&apos;s verdict.</li>
-            <li>Unless you choose the “With RunF9 edits” scenario, the score is for the file as submitted; edits made in RunF9 don&apos;t change it.</li>
+            <li>The score is for the file as submitted; edits made in RunF9 don&apos;t change it.</li>
             <li>This file: {data.schedule.calendars.length} calendar{data.schedule.calendars.length === 1 ? '' : 's'} imported and normalized; {data.classification.classifiedPct}% of activities mapped to standard work categories.</li>
           </ul>
         </Disclosure>
@@ -346,17 +344,13 @@ function QualityView() {
   )
 }
 
-/** A one-sentence read of the DCMA grade: all good, a few things to fix, or needs work. */
-function gradeOf(dcma: DcmaReport, openQuestions: number): { mood: RobotMood; short: string; title: string; sub: string } {
+/** The DCMA grade in a few words: all good, a few things to fix, or needs work. */
+function gradeOf(dcma: DcmaReport): string {
   const fail = dcma.checks.filter(c => c.result === 'fail').length
   const warn = dcma.checks.filter(c => c.result === 'warn').length
-  const questions = openQuestions ? `${openQuestions} question${openQuestions === 1 ? '' : 's'} about the data ${openQuestions === 1 ? 'is' : 'are'} waiting for you.` : 'No open questions about the data.'
-  if (fail === 0 && warn === 0) return { mood: 'done', short: 'In good shape', title: `In good shape: all ${dcma.applicable} applicable DCMA checks pass.`, sub: questions }
-  if (fail <= 3 && dcma.passed >= 0.7 * dcma.applicable) {
-    const n = fail + warn
-    return { mood: 'waiting', short: `Good, with ${n} to fix`, title: `A few things to fix: ${n} of ${dcma.applicable} checks need${n === 1 ? 's' : ''} attention.`, sub: `Start with the first item under “What to fix”. ${questions}` }
-  }
-  return { mood: 'worried', short: 'Needs work', title: `This schedule needs work: ${fail} of ${dcma.applicable} checks fail.`, sub: `Start with “What to fix”. ${questions}` }
+  if (fail === 0 && warn === 0) return 'In good shape'
+  if (fail <= 3 && dcma.passed >= 0.7 * dcma.applicable) return `Good, with ${fail + warn} to fix`
+  return 'Needs work'
 }
 
 /** No schedule yet: an idle status and one clear next step. */
@@ -551,13 +545,13 @@ function QualityTabs({ tab, onChange }: { tab: QualityTab; onChange: (t: Quality
   )
 }
 
-/** Checks passing as a ring that fills on load. The passing share is always green and the failing share
- *  red, so the colour says what the arc counts (it used to take the page's mood, which drew passes in red). */
+/** Checks passing as a ring that fills on load. The passing share is always green and the rest (failures
+ *  and warnings) red, so the colour says what the arc counts (it used to take the page's mood, which drew passes in red). */
 function ScoreRing({ passed, applicable }: { passed: number; applicable: number }) {
   const r = 48, c = 2 * Math.PI * r
   const share = applicable ? passed / applicable : 0
   return (
-    <svg width="112" height="112" viewBox="0 0 112 112" className="flex-shrink-0" role="img" aria-label={`${passed} of ${applicable} checks pass (green), ${applicable - passed} fail (red)`}>
+    <svg width="112" height="112" viewBox="0 0 112 112" className="flex-shrink-0" role="img" aria-label={`${passed} of ${applicable} checks pass (green); ${applicable - passed} fail or have a warning (red)`}>
       <circle cx="56" cy="56" r={r} fill="none" stroke={applicable && passed < applicable ? '#A64848' : '#EDEDED'} strokeWidth="10" />
       <circle cx="56" cy="56" r={r} fill="none" stroke="#2F7358" strokeWidth="10" strokeLinecap="round" transform="rotate(-90 56 56)"
         strokeDasharray={c} strokeDashoffset={c * (1 - share)} className="ring-draw" style={{ ['--ring-c' as string]: c }} />
