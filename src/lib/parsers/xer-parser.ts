@@ -355,7 +355,6 @@ export function parseXER(content: string, scheduleId: string, opts: ParseOptions
     sourceType: 'p6_xer', embeddedBaseline,
     resourceCounts: tables['TASKRSRC'] ? resourceCountsFrom(tables['TASKRSRC'], tasks) : undefined,
     resources: xerResourceData(tables, byTaskId, dataDate),
-    sourceTables: Object.keys(tables),
   }
 }
 
@@ -405,7 +404,7 @@ export function progressModeFromSchedOptions(opt: Row | undefined | null): Progr
 }
 
 /**
- * True when the XER was written by RunF9's own exporter (its ERMHDR names RunF9, or RunF9 for files
+ * True when the XER was written by RunF9's own exporter (its ERMHDR names RunF9, or Planora for files
  * exported before the rename, as the exporting application), so a re-import is recognized as RunF9's
  * output rather than the project's record.
  */
@@ -421,12 +420,14 @@ const MODELED_TABLES = new Set(['CALENDAR', 'PROJECT', 'PROJWBS', 'TASK', 'TASKP
 
 /** Fields the importer reads from the tables it models; anything else with a value is reported. */
 const READ_FIELDS: Record<string, Set<string>> = {
-  PROJECT: new Set(['proj_id', 'proj_short_name', 'proj_long_name', 'plan_start_date', 'plan_end_date', 'scd_end_date', 'last_recalc_date', 'next_data_date', 'clndr_id', 'orig_proj_id', 'sum_base_proj_id', 'critical_drtn_hr_cnt', 'critical_path_type']),
+  PROJECT: new Set(['proj_id', 'proj_short_name', 'proj_long_name', 'plan_start_date', 'plan_end_date', 'scd_end_date', 'last_recalc_date', 'next_data_date', 'clndr_id', 'orig_proj_id', 'sum_base_proj_id', 'critical_drtn_hr_cnt', 'critical_path_type', 'ev_compute_type' /* earned value (./costs.ts) */]),
   CALENDAR: new Set(['clndr_id', 'clndr_name', 'clndr_data', 'default_flag', 'day_hr_cnt', 'proj_id']),
   PROJWBS: new Set(['wbs_id', 'proj_id', 'wbs_short_name', 'wbs_name', 'parent_wbs_id', 'proj_node_flag', 'seq_num']),
   TASK: new Set(['task_id', 'proj_id', 'wbs_id', 'clndr_id', 'task_code', 'task_name', 'status_code', 'phys_complete_pct', 'complete_pct', 'complete_pct_type', 'task_type',
     'total_float_hr_cnt', 'free_float_hr_cnt', 'cstr_type', 'cstr_date', 'cstr_type2', 'cstr_date2', 'suspend_date', 'resume_date', 'external_early_start_date', 'external_late_end_date', 'target_drtn_hr_cnt', 'remain_drtn_hr_cnt', 'early_start_date', 'early_end_date',
-    'restart_date', 'reend_date', 'late_start_date', 'late_end_date', 'act_start_date', 'act_end_date', 'target_start_date', 'target_end_date', 'driving_path_flag']),
+    'restart_date', 'reend_date', 'late_start_date', 'late_end_date', 'act_start_date', 'act_end_date', 'target_start_date', 'target_end_date', 'driving_path_flag',
+    // units % complete
+    'act_work_qty', 'remain_work_qty', 'act_equip_qty', 'remain_equip_qty']),
   TASKPRED: new Set(['task_pred_id', 'task_id', 'pred_task_id', 'proj_id', 'pred_proj_id', 'pred_type', 'lag_hr_cnt']),
   SCHEDOPTIONS: new Set(['schedoptions_id', 'proj_id', 'sched_retained_logic', 'sched_progress_override', 'sched_calendar_on_relationship_lag', 'sched_outer_depend_type']),
 }

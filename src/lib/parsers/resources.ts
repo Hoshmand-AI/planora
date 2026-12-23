@@ -252,8 +252,8 @@ export function unitsCell(v: unknown): number | null {
 
 /**
  * Resources from spreadsheet columns ("Resource Names", "Budgeted Units" / "Labor Hours"). Without a
- * units column, each named resource is assumed to work the activity's full duration at its bracketed
- * units (1 when none) for 8 hours a day; actual units follow percent complete. Both are stated.
+ * units column, each named resource is assumed to work the activity's full duration at the hours per day of
+ * its calendar and its bracketed units (1 when none); actual units follow percent complete. Both are stated.
  */
 export function spreadsheetResourceData(rows: { act: Activity; resources: string; units: unknown; hoursPerDay: number }[], source: 'excel' | 'csv'): ResourceData | null {
   const resById = new Map<string, ScheduleResource>()
@@ -282,7 +282,7 @@ export function spreadsheetResourceData(rows: { act: Activity; resources: string
   }
   if (!assignments.length) return null
   const notes: string[] = []
-  if (derived) notes.push(`${derived} assignment${derived === 1 ? ' has' : 's have'} no units column value; RunF9 assumed the resource works the whole duration, 8 hours a day at its bracketed units (1 when none).`)
+  if (derived) notes.push(`${derived} assignment${derived === 1 ? ' has' : 's have'} no units column value; RunF9 assumed the resource works the whole duration, at the hours per day of the activity's calendar and its bracketed units (1 when none).`)
   if (split) notes.push(`${split} row${split === 1 ? ' names' : 's name'} several resources with one units value; the units were split evenly between them.`)
   notes.push('Spreadsheet actual units follow percent complete (the sheet has no actual units).')
   return { source, resources: [...resById.values()].sort((a, b) => a.code.localeCompare(b.code)), assignments, notes }

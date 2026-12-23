@@ -10,9 +10,6 @@ import { exactLag, resourceCalendars, splitSpanDays, weekPeriods } from './msp-t
 import { decodeXmlText, firstXmlBlock, withoutXmlBlocks, xmlBlocks } from './xml-blocks'
 import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
 
-/** Field id of Text1, which exportMspXml (and many P6→MSP exports) use for the activity code. */
-export const MSP_TEXT1_FIELD_ID = '188743731'
-
 const MSP_CONSTRAINTS: Record<string, ConstraintType | 'ALAP' | null> = {
   '0': null, '1': 'ALAP', '2': 'MSO', '3': 'MFO', '4': 'SNET', '5': 'SNLT', '6': 'FNET', '7': 'FNLT',
 }
@@ -25,12 +22,12 @@ function tagText(xml: string, tag: string): string {
 
 /* ─── durations ─────────────────────────────────────────── */
 
-/** MSPDI duration "PT8H30M0S" / "P2DT4H0M0S" / "-PT8H0M0S" → hours (a "D" component counts as one work day). */
 /** MS Project duration and lag format codes that mean elapsed (wall-clock) time. */
 const ELAPSED_FORMATS = new Set(['4', '6', '8', '10', '12', '36', '38', '40', '42', '44'])
 /** A link between two large summaries becomes one link per pair of work tasks: beyond this it is not applied. */
 const MAX_SUMMARY_LINKS = 2500
 
+/** MSPDI duration "PT8H30M0S" / "P2DT4H0M0S" / "-PT8H0M0S" → hours (a "D" component counts as one work day). */
 export function mspDurationHours(dur: string, hoursPerDay: number): number {
   if (!dur) return 0
   const m = dur.trim().match(/^(-)?P(?:(\d+(?:\.\d+)?)Y)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/)
@@ -45,7 +42,7 @@ export function mspDurationHours(dur: string, hoursPerDay: number): number {
 
 /* ─── calendars ─────────────────────────────────────────── */
 
-interface RawCal { uid: string; name: string; base: string; isBase: boolean; block: string }
+interface RawCal { uid: string; name: string; base: string; isBase: boolean; block: string; workWeeks: number }
 
 function timeToMin(t: string): number | null {
   const m = t.match(/(\d{1,2}):(\d{2})/)
@@ -84,9 +81,16 @@ function buildCalendars(xml: string, warnings: string[], ex: ExceptionCollector)
       name: tagText(own, 'Name'),
       base: tagText(own, 'BaseCalendarUID'),
       isBase: tagText(own, 'IsBaseCalendar') !== '0',
-      block,
+      // Alternative work weeks have WeekDays of their own, which must not be read as the calendar's.
+      block: withoutXmlBlocks(block, ['WorkWeeks']),
+      workWeeks: xmlBlocks(firstXmlBlock(block, 'WorkWeeks') || '', 'WorkWeek').filter(w => xmlBlocks(w, 'WeekDay').length > 0).length,
     }
   })
+  for (const r of raws) {
+    if (!r.workWeeks) continue
+    warnings.push(`Calendar "${r.name}": ${r.workWeeks === 1 ? 'an alternative work week is' : `${r.workWeeks} alternative work weeks are`} not read; the calendar's usual week is used for those dates`)
+    ex.add({ severity: 'loss', entity: 'calendar', field: 'Calendar.WorkWeeks', disposition: 'dropped', example: r.name || r.uid, message: 'Alternative work weeks (the Work Weeks tab in MS Project) are not read; the calendar\'s usual week is used for those dates' })
+  }
   const rawById = new Map(raws.map(r => [r.uid, r]))
   const result = new Map<string, WorkCalendar>()
 

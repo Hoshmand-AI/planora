@@ -191,6 +191,30 @@ function checkDataset(files: Record<string, string>) {
 
 /* ─── Tests ─── */
 
+describe('what the dataset cannot carry is named', () => {
+  it('says nothing for a schedule whose lags, constraints and calendars are written in full', () => {
+    const w = buildIpmdarSpd(schedule(), OPTS).warnings.join('\n')
+    expect(w).not.toMatch(/second constraint|own hours|another calendar/)
+  })
+  it('names lags counted on another calendar than the predecessor, second constraints and days with their own hours', () => {
+    const base = schedule()
+    const cal5 = { ...base.calendars[0], dayTimes: [[], [], [], [], [], [{ from: '08:00', to: '12:00' }], []], exceptions: [{ date: '2026-02-11', times: [{ from: '08:00', to: '10:00' }] }] }
+    const s = schedule({
+      calendars: [cal5, base.calendars[1]],
+      activities: base.activities.map(a => (a.code === 'A130' ? { ...a, constraint2: { type: 'FNLT', date: '2026-03-20' } } : a)),
+      links: base.links.map(l => (l.id === 'a2>a3' ? { ...l, lag: 7, lagMinutes: 10080, lagCalendar: '24h' } : l.id === 'a5>a6' ? { ...l, lagCalendar: 'successor' } : l)),
+    })
+    const { files, warnings } = buildIpmdarSpd(s, OPTS)
+    checkDataset(files)
+    const find = (re: RegExp) => warnings.find(w => re.test(w)) ?? ''
+    expect(find(/own hours/)).toContain('"5-day × 8h" (Friday, 02/11/2026)')
+    expect(find(/second constraint/)).toContain('A130 (FNLT 03/20/2026)')
+    expect(find(/another calendar than/)).toContain('2 relationships')
+    expect(find(/another calendar than/)).toContain('A110 -> A120 (elapsed days)')
+    expect(find(/another calendar than/)).toContain('A140 -> A150 (calendar "5-day × 8h")')
+  })
+})
+
 describe('IPMDAR SPD export', () => {
   const s = schedule()
   const { files, warnings } = buildIpmdarSpd(s, OPTS)

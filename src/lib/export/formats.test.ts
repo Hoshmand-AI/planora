@@ -9,6 +9,7 @@ import { exportXer, p6ActivityName, P6_NAME_MAX } from './xer'
 import { exportPdf, pdfSafe } from './pdf'
 import { exportImportXlsx, exportP6LayoutXlsx } from './xlsx'
 import { exportScheduleCsv } from './csv'
+import { exportMspXml } from './msp-xml'
 import { buildWbs } from './wbs'
 import { fmtDate, fmtDates } from '@/lib/format'
 
@@ -130,5 +131,18 @@ describe('Excel exports', () => {
     expect(outlined).toBeGreaterThan(g.activities.length * 0.9)
     expect(critBars).toBeGreaterThan(0)
     expect(ws.getColumn(4).numFmt).toBe('mm/dd/yyyy')
+  })
+})
+
+describe('MS Project XML', () => {
+  it('reads the list of relationships a fixed number of times, not once per activity', () => {
+    let reads = 0
+    const links = [...g.links]
+    const each = links[Symbol.iterator].bind(links)
+    links[Symbol.iterator] = () => { reads++; return each() }
+    const xml = exportMspXml({ ...g, links }, NAME)
+    expect(xml).toBe(exportMspXml(g, NAME))
+    expect(g.activities.length).toBeGreaterThan(50)
+    expect(reads).toBeLessThan(10)
   })
 })

@@ -26,6 +26,7 @@
 import { readXerTables } from './xer-parser'
 import { parseCsv } from './excel-parser'
 import { isP6Xml } from './p6-xml-parser'
+import { parseNumber } from './field-values'
 import { firstXmlBlock, withoutXmlBlocks, xmlBlocks } from './xml-blocks'
 import { parseXmlTree, children, childText, type XNode } from './xml-tree'
 
@@ -360,13 +361,23 @@ export function isCostColumn(label: string): boolean {
 
 type Cell = string | number | boolean | Date | null
 const cellStr = (v: Cell): string => (v == null ? '' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim())
-/** "$1,234.50" / "(1,000)" / 1234.5 → number; null when blank or not a number. */
-export function parseMoney(v: Cell): number | null {
+/** An amount written with a decimal comma: "1234,50", "1.234,50". "1,234" is not one: it is a thousands group. */
+const COMMA_AMOUNT = /^(?:\d+|[1-9]\d{0,2}(?:\.\d{3})+),\d{1,2}$|^0,\d+$/
+const POINT_GROUPS = /^[1-9]\d{0,2}(?:\.\d{3})+$/
+/** The digits and separators of a cell, without currency, brackets and sign; '' for text too long to be an amount. */
+const amountOf = (v: Cell): string => { const s = typeof v === 'string' ? v.trim() : ''; return s.length > 60 ? '' : s.replace(/[^\d.,]/g, '').replace(/^[.,]+/, '') }
+/**
+ * "$1,234.50" / "(1,000)" / "1.234,50" / 1234.5 → number; null when blank or not a number. `pointGroups`: other
+ * cells of the sheet prove the decimal comma, so "1.234" is 1234.
+ */
+export function parseMoney(v: Cell, pointGroups = false): number | null {
   if (typeof v === 'number') return isFinite(v) ? v : null
   const s = cellStr(v)
   if (!s) return null
   const neg = /^\(.*\)$/.test(s) || /^-/.test(s.replace(/[^\d.-]/g, ''))
-  const n = parseFloat(s.replace(/[^\d.]/g, ''))
+  const t = amountOf(v)
+  const n = COMMA_AMOUNT.test(t) ? parseNumber(t) ?? NaN
+    : pointGroups && POINT_GROUPS.test(t) ? parseInt(t.replace(/\./g, ''), 10) : parseFloat(s.replace(/[^\d.]/g, ''))
   return isFinite(n) ? (neg ? -n : n) : null
 }
 
@@ -378,7 +389,9 @@ export function sheetCostData(grids: Cell[][][]): CostData | null {
       if (!cols.has('code') || cols.size < 2) continue
       const fields = { budget: cols.has('budget'), baselineBudget: cols.has('baselineBudget'), actualCost: cols.has('actualCost'), remainingCost: cols.has('remainingCost'), fileBcws: cols.has('fileBcws'), fileBcwp: cols.has('fileBcwp') }
       if (!fields.budget && !fields.baselineBudget && !fields.actualCost) continue
-      const get = (row: Cell[], f: CostField) => (cols.has(f) ? parseMoney(row[cols.get(f)!] ?? null) : null)
+      const costCols = [...cols].filter(([f]) => f !== 'code').map(([, i]) => i)
+      const pointGroups = grid.slice(r + 1).some(row => costCols.some(i => COMMA_AMOUNT.test(amountOf(row[i] ?? null))))
+      const get = (row: Cell[], f: CostField) => (cols.has(f) ? parseMoney(row[cols.get(f)!] ?? null, pointGroups) : null)
       const bySource: Record<string, ActivityCostRecord> = {}
       for (const row of grid.slice(r + 1)) {
         const code = cellStr(row[cols.get('code')!] ?? null)
@@ -397,22 +410,14 @@ export function sheetCostData(grids: Cell[][][]): CostData | null {
 /** Cost data from a stored original file; null when the format carries none (PDF, or no cost fields). */
 export async function costDataFromFile(fileName: string, content: Buffer): Promise<CostData | null> {
   const ext = (fileName.toLowerCase().match(/\.[a-z0-9]+$/) || [''])[0]
-  if (ext === '.xer') {
-    const { decodeXer } = await import('./xer-codec')
-    return xerCostData(decodeXer(content).text)
-  }
+  // Recognised and decoded as the importer does (./index.ts), so every file it accepts gives its costs too.
+  const { decodeText, sniffFile } = await import('./text-decode')
+  if (ext === '.xer' || sniffFile(content) === 'xer') return xerCostData(decodeText(content))
   if (ext === '.xml' || ext === '.pmxml') {
-    // Same decoding as the importer (./index.ts): UTF-16 by its byte-order mark, UTF-8, else Windows-1252.
-    let text: string
-    if (content.length >= 2 && content[0] === 0xff && content[1] === 0xfe) text = new TextDecoder('utf-16le').decode(content.subarray(2))
-    else if (content.length >= 2 && content[0] === 0xfe && content[1] === 0xff) text = new TextDecoder('utf-16be').decode(content.subarray(2))
-    else { try { text = new TextDecoder('utf-8', { fatal: true }).decode(content) } catch { text = (await import('./xer-codec')).decodeCp1252(content) } }
+    const text = decodeText(content)
     return isP6Xml(text) ? p6XmlCostData(text) : ext === '.xml' ? mspCostData(text) : null
   }
-  if (ext === '.csv') {
-    // Decoded like the importer does, so activity IDs match (UTF-16, Windows-1252).
-    return sheetCostData([parseCsv((await import('./text-decode')).decodeText(content))])
-  }
+  if (ext === '.csv') return sheetCostData([parseCsv(decodeText(content))])
   if (ext === '.xlsx' || ext === '.xlsm') {
     const { openWorkbook } = await import('./workbook')
     const value = (v: unknown): Cell => (typeof v === 'object' && !(v instanceof Date) ? ((v as { result?: Cell; text?: string }).result ?? (v as { text?: string }).text ?? null) : (v as Cell))
