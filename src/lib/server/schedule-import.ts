@@ -1,4 +1,4 @@
-// The parts of a schedule upload that are not analysis: cleaning the text a file carries, working out what only the
+// The parts of a schedule upload that are not analysis: working out what only the
 // person uploading can decide (which project of the file, whether it is an update of a project RunF9 already has, the data
 // date a file lacks), and saving the upload in one transaction so nobody ever sees half of it.
 
@@ -6,46 +6,7 @@ import type { Exec } from '@/lib/db'
 import { BASE_KEY_SQL, query } from '@/lib/db'
 import type { ParsedSchedule } from '@/lib/parsers/types'
 import { isDay } from '@/lib/planning/data-date'
-import { emptyReport } from '@/lib/parsers/exceptions'
 import { baseProjectKey } from './upload-keys'
-
-/* ─── Text ──────────────────────────────────────────── */
-
-// Postgres stores neither NUL nor half a surrogate pair; a damaged or badly converted file can hold either.
-const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
-
-/** Removes characters the database cannot store from every text of the parsed file, and records it. */
-export function cleanParsedText(parsed: ParsedSchedule): void {
-  let removed = 0
-  const examples: string[] = []
-  const clean = (v: unknown, owner?: string): unknown => {
-    if (typeof v === 'string') {
-      const out = v.replace(UNSTORABLE, '')
-      if (out !== v) { removed += v.length - out.length; if (owner && examples.length < 5 && !examples.includes(owner)) examples.push(owner) }
-      return out
-    }
-    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = clean(v[i], owner); return v }
-    if (v && typeof v === 'object') {
-      const o = v as Record<string, unknown>
-      for (const k of Object.keys(o)) {
-        const key = k.replace(UNSTORABLE, '')
-        const value = clean(o[k], owner)
-        if (key !== k) { delete o[k]; removed += k.length - key.length }
-        o[key] = value
-      }
-    }
-    return v
-  }
-  for (const a of parsed.activities) clean(a, String(a.activityId ?? '').replace(UNSTORABLE, ''))
-  for (const k of Object.keys(parsed) as (keyof ParsedSchedule)[]) if (k !== 'activities') (parsed as unknown as Record<string, unknown>)[k] = clean(parsed[k])
-  if (!removed) return
-  const report = parsed.exceptions ?? emptyReport('import', parsed.sourceType)
-  report.records.unshift({
-    direction: 'import', format: report.format, severity: 'warning', entity: 'other', field: 'text', count: removed, examples, disposition: 'dropped',
-    message: 'Unreadable control characters were removed from names and other text.',
-  })
-  parsed.exceptions = report
-}
 
 /* ─── What only the person uploading can decide ─────── */
 

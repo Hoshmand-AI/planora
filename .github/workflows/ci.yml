@@ -69,6 +69,8 @@ jobs:
       # Test-only: webhooks may target the local receiver; emails are written to a folder the checks read.
       RUNF9_ALLOW_INSECURE_WEBHOOKS: '1'
       RUNF9_EMAIL_OUTBOX: /tmp/runf9-outbox
+      # Test-only: who may read feedback (scripts/e2e-help.mjs).
+      RUNF9_PLATFORM_ADMINS: help-ops@beta.test
       # Test-only: the secret the morning scheduler presents to /api/cron/daily-brief.
       CRON_SECRET: ci-only-cron-secret
       RUNF9_BRIEF_HOUR_UTC: '0'
@@ -168,6 +170,8 @@ jobs:
           BETA_BASE_URL=http://localhost:3001 BETA_ADMIN_EMAIL=ops@beta.test node scripts/a11y-check.mjs
       - name: Device journeys (iPhone, iPad and desktop profiles)
         run: node scripts/e2e-devices.mjs
+      - name: Help, feedback, the sample project and first steps
+        run: HELP_ADMIN_EMAIL=help-ops@beta.test node scripts/e2e-help.mjs
       # After the accessibility step, which installs the browser these checks drive.
       - name: Site captures (photo, voice note, position, offline queue, tenant isolation, deletion)
         run: node scripts/e2e-site.mjs

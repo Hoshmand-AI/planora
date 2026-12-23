@@ -17,7 +17,7 @@ import { shiftHoursIfDifferent } from '@/lib/parsers/p6-common'
 import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from '@/lib/storage/upload-source'
 import { MAX_SCHEDULE_BYTES } from '@/lib/upload-limit'
 import { isDay, missingDataDate, NO_DATA_DATE_WARNING } from '@/lib/planning/data-date'
-import { cleanParsedText, lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
+import { lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
 import { chooseSeries, refusalFor, type SeriesQuestion } from '@/lib/server/upload-series'
 import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
@@ -251,7 +251,6 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       return NextResponse.json({ error: (err as Error).message, ...(err instanceof XerCutOffError ? { code: err.code } : {}) }, { status: 400 })
     }
     if (!parsed.activities.length) return NextResponse.json({ error: 'RunF9 found no activities in this file, so nothing was imported. Check that it is the schedule you meant to upload.', code: 'no_activities' }, { status: 400 })
-    cleanParsedText(parsed)
     // Said below, in words that go away once a data date is set.
     parsed.warnings = parsed.warnings.filter(w => !w.startsWith(NO_DATA_DATE_ALERT))
 
