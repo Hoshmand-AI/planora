@@ -101,7 +101,23 @@ describe('daily brief', () => {
     const b = buildDailyBrief(input({ today: '2027-01-04', dataDate: '2027-01-04', activities: cpm.activities, relationships: links, drivingPathIds: pathSettingFinish(traced) }))
     expect([b.driving.today?.code, b.driving.path.map(x => x.code)]).toEqual(['A1070', ['A1070', 'A1080']])
     // An activity held earlier than its logic, or a path that only starts at a constraint, changes nothing.
-    expect(pathSettingFinish({ ids: ['a', 'b'], constraints: [{ id: 'b', effect: 'earlier' }, { id: 'a', effect: 'start' }] })).toEqual(['a', 'b'])
+    expect(pathSettingFinish({ basis: 'scheduled', ids: ['a', 'b'], constraints: [{ id: 'b', type: 'MSO', effect: 'earlier' }, { id: 'a', type: 'SNET', effect: 'start' }] })).toEqual(['a', 'b'])
+  })
+
+  it('where the forecast ignores mandatory dates, the work before one held later still drives the finish', () => {
+    // A2 must start a week after its logic, A3 before it: the forecast is the logic finish, which A0 sets.
+    const must: Record<number, string> = { 2: '2027-02-01', 3: '2027-01-20' }
+    const finishWith = (first: number) => {
+      const chain = [first, 5, 5, 20, 5].map((duration, i) => makeActivity('s', { activityId: `A${i}`, name: `A${i}`, duration, ...(must[i] ? { constraintType: 'MSO', constraintDate: must[i] } : {}) }))
+      const links = chain.slice(1).map((a, i) => ({ id: `r${i}`, scheduleId: 's', predecessorId: chain[i].id, successorId: a.id, type: 'FS' as const, lag: 0 }))
+      const done = completeSchedule({ activities: chain, relationships: links, calendars: [], defaultCalendarId: null, projectStart: '2027-01-04', projectFinish: null, dataDate: '2027-01-04' })
+      const an = analyzeSchedule({ activities: done.activities, links: [], cpm: done.cpm, reportedFinish: null, mustFinishBy: null, dataDate: '2027-01-04' })
+      return { finish: an.forecastFinish, traced: an.drivingPath!, path: pathSettingFinish(an.drivingPath!).map(id => chain.find(a => a.id === id)!.activityId) }
+    }
+    const now = finishWith(10)
+    expect(now.traced).toMatchObject({ basis: 'logic', constraints: [{ code: 'A2', effect: 'later' }, { code: 'A3', effect: 'earlier' }] })
+    expect([now.finish, finishWith(15).finish]).toEqual(['2027-03-05', '2027-03-12'])
+    expect(now.path).toEqual(['A0', 'A1', 'A2', 'A3', 'A4'])
   })
 
   it('open register items reach the right sections; closed ones do not', () => {

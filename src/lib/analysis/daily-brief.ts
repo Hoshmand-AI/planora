@@ -112,9 +112,11 @@ export interface BriefWhatIf {
 /**
  * The part of the driving path that sets the finish today. The path is traced on through a constraint that holds work later
  * than its logic, to explain it; the work before that constraint has float, so here the path starts at the last one.
+ * A path on the dates logic gives ignores mandatory dates, so there they hold nothing.
  */
-export function pathSettingFinish(dp: { ids: string[]; constraints: { id: string; effect: string }[] }): string[] {
-  const from = Math.max(0, ...dp.constraints.filter(c => c.effect === 'later').map(c => dp.ids.indexOf(c.id)))
+export function pathSettingFinish(dp: { basis: 'scheduled' | 'logic'; ids: string[]; constraints: { id: string; type: string; effect: string }[] }): string[] {
+  const holds = dp.constraints.filter(c => c.effect === 'later' && !(dp.basis === 'logic' && (c.type === 'MSO' || c.type === 'MFO')))
+  const from = Math.max(0, ...holds.map(c => dp.ids.indexOf(c.id)))
   return dp.ids.slice(from)
 }
 
