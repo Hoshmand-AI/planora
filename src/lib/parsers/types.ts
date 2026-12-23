@@ -12,6 +12,11 @@ export type ParsedSourceType = 'p6_xer' | 'p6_xml' | 'ms_xml' | 'pdf' | 'excel' 
 export interface ParsedSchedule {
   projectName: string
   dataDate: string | null
+  /**
+   * The file shows progress but states no data date (spreadsheets, Word, PDF). Until the user gives one, the
+   * remaining work of started activities is scheduled from their actual start and the forecast is too early.
+   */
+  needsDataDate?: boolean
   projectStart: string | null
   /** Finish date the file reports (P6 scheduled finish / MSP finish); RunF9 recalculates its own */
   projectFinish: string | null
