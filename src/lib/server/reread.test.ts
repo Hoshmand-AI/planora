@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Activity } from '@/lib/db'
 import { HEADER_NOTE } from '@/lib/analysis/finish-position'
 import { rereadNote } from '@/lib/analysis/recalc-warning'
-import { ANALYSIS_ENGINE, currentDifferences, type RecalcDifference } from '@/lib/analysis/schedule-analysis'
+import { ANALYSIS_ENGINE, currentDifferences, type RecalcDifference, type ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { CpmResult } from '@/lib/planning/types'
 import { automaticVersion } from '@/lib/planning/upload-rules'
-import { matchRows, needsReading } from './reread'
+import { canRefresh, matchRows, needsReading, notProcessedHere } from './reread'
 
 const row = (id: string, activityId: string, name: string, sourceId: string | null = null) => ({ id, activityId, name, sourceId })
 
@@ -49,6 +49,22 @@ describe('the comparison with the file, read later', () => {
 describe('uploads from an earlier version', () => {
   it('are recognized by the engine they were stored with', () => {
     expect([null, {}, { engine: ANALYSIS_ENGINE - 1 }, { engine: 0 }, { engine: ANALYSIS_ENGINE }].map(analysis => needsReading({ analysis }))).toEqual([true, true, true, true, false])
+  })
+  it('marked classified: never brought up to date on the cloud service, so not "updating" for good', () => {
+    vi.stubEnv('RUNF9_AIRGAPPED', ''); vi.stubEnv('RUNF9_DEPLOYMENT', '')
+    try {
+      const of = (engine: number, classification: 'classified' | null) => ({ analysis: { engine } as ScheduleAnalysis, classification })
+      const both = (s: ReturnType<typeof of>) => [canRefresh(s), notProcessedHere(s)]
+      expect(both(of(ANALYSIS_ENGINE - 1, 'classified'))).toEqual([false, true])
+      expect(both(of(ANALYSIS_ENGINE - 1, null))).toEqual([true, false])
+      expect(both(of(ANALYSIS_ENGINE, 'classified'))).toEqual([false, false])
+    } finally { vi.unstubAllEnvs() }
+  })
+  it('built in RunF9: only its float changed, so it does not say that its dates moved', () => {
+    const built = (finishMoved: boolean | undefined, mustFinishBy: string | null = '2028-09-19') => rereadNote({ mustFinishBy, reread: { at: '2026-12-23T08:00:00Z', from: 'stored', reason: 'built', finishMoved } })
+    expect(built(false)).toBe('This schedule was built in RunF9 with an earlier version. Its float was calculated again on 12/23/2026 against the required finish in the plan; its forecast finish did not change.')
+    expect(built(false, null)).toMatch(/calculated again on 12\/23\/2026; its forecast finish did not change\.$/)
+    expect(built(true)).toMatch(/Its dates and float were calculated again on 12\/23\/2026 and moved\.$/)
   })
   it('say what their dates rest on only when the file was not used', () => {
     const at = '2026-12-23T08:00:00Z'

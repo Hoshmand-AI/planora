@@ -132,7 +132,8 @@ export function seriesBaselineFrom(
   const chosen = chooseSeriesBaseline(current, series)
   if (!chosen) return null
   const base = chosen.upload
-  const ordered = orderSeries(series)
+  // An upload without a data date has no place in the order by data date: seen from it, uploads are numbered as they came in.
+  const ordered = current.dataDate ? orderSeries(series) : [...series].sort((x, y) => new Date(x.uploadedAt).getTime() - new Date(y.uploadedAt).getTime())
   const idx = ordered.findIndex(s => s.id === base.id)
   const activities = activitiesOf(base.id)
   const automatic = isAutomatic(base, chosen.reason, partial ? partial.progressed : activities.some(a => a.actualStart || a.actualFinish))
@@ -218,7 +219,7 @@ export async function readScheduleData(id: string, orgId: string, opts: { basis?
   const reportedFinish = prior ? prior.reportedFinish : schedule.projectFinish
   const done = completeSchedule({
     activities: rawActivities, relationships, calendars: schedule.calendars, defaultCalendarId: schedule.defaultCalendarId,
-    projectStart: schedule.projectStart, projectFinish: reportedFinish, dataDate: schedule.dataDate,
+    projectStart: schedule.projectStart, projectFinish: reportedFinish ?? (schedule.sourceType === 'generated' ? null : mustFinishBy), dataDate: schedule.dataDate,
     mustFinishBy, progressMode: prior?.progressMode ?? 'retained', options: schedule.options ?? null,
   })
   const { ANALYSIS_ENGINE, analyzeSchedule, currentDifferences } = await import('@/lib/analysis/schedule-analysis')
@@ -257,7 +258,7 @@ export async function readScheduleData(id: string, orgId: string, opts: { basis?
   }
   // The finish in the note about the file's header moves with a data date, an edit of the milestone, or progress mode.
   const headerNote = headerFinishNote(finishPosition(analysis), analysis.reportedFinish)
-  const stored = schedule.warnings.flatMap(w => (w === NO_DATA_DATE_WARNING ? [] : HEADER_NOTE.test(w) ? (headerNote ? [headerFinishWarning(headerNote)] : []) : [w]))
+  const stored = schedule.warnings.flatMap(w => (w.startsWith(NO_DATA_DATE_WARNING) ? [] : HEADER_NOTE.test(w) ? (headerNote ? [headerFinishWarning(headerNote)] : []) : [w]))
   const warnings = importNotes(stored, done.note, !!prior, analysis.recalc)
   // Stored by an earlier version and not read again from its file: what the dates rest on.
   const old = (analysis.engine ?? 1) < ANALYSIS_ENGINE ? NOT_CURRENT_NOTE : rereadNote(analysis, schedule.sourceType)

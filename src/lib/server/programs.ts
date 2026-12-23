@@ -9,7 +9,7 @@ import { getSchedules, initSchema, query, type Activity, type Schedule } from '@
 import { resolveBaseline } from '@/lib/analysis/baseline'
 import { orderSeries } from '@/lib/analysis/compare'
 import { pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
-import { ensureCurrent, needsReading } from './reread'
+import { canRefresh, ensureCurrent, needsReading } from './reread'
 import { registerKey } from './register'
 import { currentWorkspaceAccess } from './workspace-scope'
 import { programClassification, type DataClassification } from './classification'
@@ -204,7 +204,7 @@ export interface MasterView {
   program: Program
   master: MasterSchedule
   /** Each project's key and newest upload id, for the page's links and pickers */
-  projects: { id: string; key: string; scheduleId: string | null }[]
+  projects: { id: string; key: string; scheduleId: string | null; /** Why its dates are left out: being brought up to date, or marked classified on the cloud service */ hold: 'updating' | 'not_processed' | null }[]
   /** Projects stored by an earlier version and not brought up to date yet, by name: their dates are left out until then */
   updating: string[]
   /** The strictest marking among the projects shown (any upload of each); a failed lookup counts as classified */
@@ -242,7 +242,8 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
     // The baseline the project's own page measures against (service.ts): the same upload, by the same rule.
     const measured = latest && { ...latest, baselineScheduleId: latest.baselineScheduleId ?? roleOf.get(m.projectKey) ?? null }
     const baseline = measured ? pickSeriesBaseline(measured, s) : null
-    return { m, s, latest, previous, measured, baseline, updating: [latest, previous, baseline].some(x => x && needsReading(x)) }
+    const old = [latest, previous, baseline].filter(x => !!x && needsReading(x))
+    return { m, s, latest, previous, measured, baseline, updating: old.length > 0, hold: !old.length ? null : old.some(x => canRefresh(x!)) ? 'updating' as const : 'not_processed' as const }
   })
 
   const scheduleIds = [...new Set(picks.flatMap(p => [p.latest?.id, p.previous?.id, p.baseline?.id]).filter((x): x is string => !!x))]
@@ -287,8 +288,8 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
   }))
   return {
     program, master: buildMaster({ dictionary: program.dictionary, projects: inputs, parties: items, asOf }),
-    updating: picks.filter(p => p.updating).map(p => p.latest?.name ?? ''),
-    projects: picks.map(p => ({ id: p.m.id, key: p.m.projectKey, scheduleId: p.latest?.id ?? null })),
+    updating: picks.filter(p => p.hold === 'updating').map(p => p.latest?.name ?? ''),
+    projects: picks.map(p => ({ id: p.m.id, key: p.m.projectKey, scheduleId: p.latest?.id ?? null, hold: p.hold })),
     marking: await programClassification(programId, orgId, access).then(m => m.visible, () => 'classified' as const),
   }
 }

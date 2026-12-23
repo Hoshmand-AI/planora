@@ -2,9 +2,11 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseXER } from '@/lib/parsers/xer-parser'
+import { makeActivity } from '@/lib/parsers/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { applyScheduleEdits, validateEditChange, type ScheduleEdit } from '@/lib/planning/uploaded-edits'
-import { buildDailyBrief, missingScope, previousWorkday, type DailyBriefInput, type RegisterItem } from './daily-brief'
+import { buildDailyBrief, missingScope, pathSettingFinish, previousWorkday, type DailyBriefInput, type RegisterItem } from './daily-brief'
+import { analyzeSchedule } from './schedule-analysis'
 import { extractSignals } from './correspondence'
 import { parseRegisterFields } from '@/lib/server/register'
 import { exportXerFromOriginal, xerEditsFrom } from '@/lib/export/xer'
@@ -88,6 +90,18 @@ describe('daily brief', () => {
     const b = buildDailyBrief(input())
     const firstOpen = (done.cpm?.longestPath ?? []).map(id => acts.find(a => a.id === id)!).find(a => a.status !== 'complete' && !a.actualFinish)
     expect(b.driving.today?.id).toBe(firstOpen?.id)
+  })
+
+  it('work before a start constraint that holds the rest of the path has float, so it does not drive the finish', () => {
+    const chain = ['A1000', 'A1010', 'A1070', 'A1080'].map((code, i) => makeActivity('s', { activityId: code, name: code, duration: 5, ...(i === 2 ? { constraintType: 'SNET', constraintDate: '2027-07-01' } : {}) }))
+    const links = chain.slice(1).map((a, i) => ({ id: `r${i}`, scheduleId: 's', predecessorId: chain[i].id, successorId: a.id, type: 'FS' as const, lag: 0 }))
+    const cpm = completeSchedule({ activities: chain, relationships: links, calendars: [], defaultCalendarId: null, projectStart: '2027-01-04', projectFinish: null, dataDate: '2027-01-04' })
+    const traced = analyzeSchedule({ activities: cpm.activities, links: [], cpm: cpm.cpm, reportedFinish: null, mustFinishBy: null, dataDate: '2027-01-04' }).drivingPath!
+    expect(traced.ids).toHaveLength(4)
+    const b = buildDailyBrief(input({ today: '2027-01-04', dataDate: '2027-01-04', activities: cpm.activities, relationships: links, drivingPathIds: pathSettingFinish(traced) }))
+    expect([b.driving.today?.code, b.driving.path.map(x => x.code)]).toEqual(['A1070', ['A1070', 'A1080']])
+    // An activity held earlier than its logic, or a path that only starts at a constraint, changes nothing.
+    expect(pathSettingFinish({ ids: ['a', 'b'], constraints: [{ id: 'b', effect: 'earlier' }, { id: 'a', effect: 'start' }] })).toEqual(['a', 'b'])
   })
 
   it('open register items reach the right sections; closed ones do not', () => {

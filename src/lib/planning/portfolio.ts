@@ -63,6 +63,8 @@ export interface PortfolioRow {
   scheduleId: string | null
   /** Stored by an earlier version and being brought up to date: its dates and status are left out until then */
   updating?: boolean
+  /** The same, but marked classified on the cloud service: it is never brought up to date here */
+  notProcessed?: boolean
   /** One of RunF9's sample projects: tagged, and left out of firm history */
   sample?: boolean
 }
@@ -149,13 +151,16 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
  * (src/lib/analysis/schedule-analysis.ts) — the same numbers the dashboard overview shows — never
  * from a separate computation here. Uploads without a stored analysis show no status until opened.
  */
-export function scheduleRow(s: Schedule, today: string, updates = 1, first: Schedule = s, names: Record<string, string> = {}): PortfolioRow {
+export function scheduleRow(s: Schedule, today: string, updates = 1, first: Schedule = s, names: Record<string, string> = {}, notProcessed = false): PortfolioRow {
   const alerts: PortfolioAlert[] = []
-  const updating = !!s.analysis && (s.analysis.engine ?? 1) < ANALYSIS_ENGINE
-  const an = updating ? null : s.analysis ?? null
+  const old = !!s.analysis && (s.analysis.engine ?? 1) < ANALYSIS_ENGINE
+  const updating = old && !notProcessed
+  const an = old ? null : s.analysis ?? null
   const v = an ? an.varianceDays : null
   if (an) {
     for (const reason of an.statusReasons ?? []) alerts.push(reasonAlert(reason, an.varianceDays))
+  } else if (old && notProcessed) {
+    alerts.push({ code: 'not_processed', severity: 'info', text: 'This upload is marked classified, and the cloud service does not process classified schedules. The dates an earlier version of RunF9 stored are not shown.' })
   } else if (updating) {
     alerts.push({ code: 'updating', severity: 'info', text: 'RunF9 is reading this upload again with the current version. Its dates and status appear when that is done.' })
   } else {
@@ -168,7 +173,7 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
   if (s.warnings.length) alerts.push({ code: 'import_warnings', severity: 'info', text: `${s.warnings.length} import warning${s.warnings.length > 1 ? 's' : ''}.` })
   // The forecast that the required date is held against, named; the variance is the contract milestone's (finish-position.ts).
   const pos = an ? finishPosition(an) : null
-  const finish = pos ? pos.lead?.date ?? s.projectFinish : updating ? null : s.projectFinish
+  const finish = pos ? pos.lead?.date ?? s.projectFinish : old ? null : s.projectFinish
   // Exactly the analysis status (the overview badge); 'not_started' = not analyzed yet.
   const status: PortfolioRow['status'] = an ? an.status : 'not_started'
   return {
@@ -177,7 +182,7 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     gapDays: v, readiness: null, updatedAt: isNaN(Date.parse(s.uploadedAt)) ? s.uploadedAt : new Date(s.uploadedAt).toISOString(), status, alerts,
     updates, dataDate: s.dataDate, varianceBasis: an ? fmtDates([an.baseline?.header ? `${an.baseline.header}.` : '', an.varianceBasis].filter(Boolean).join(' ')) || null : null,
     title: s.name, source: 'uploaded', version: s.version || null, start: s.projectStart, percentComplete: Number.isFinite(s.percentComplete) ? s.percentComplete : null,
-    activities: s.activityCount, critical: updating ? null : s.criticalCount, ...(updating ? { updating } : {}),
+    activities: s.activityCount, critical: old ? null : s.criticalCount, ...(updating ? { updating } : old ? { notProcessed } : {}),
     projectId: fileProjectId(s) ?? assignedProjectId(first.id), addedBy: names[first.userId] ?? null,
     addedAt: isNaN(Date.parse(first.uploadedAt)) ? null : new Date(first.uploadedAt).toISOString(), scheduleId: s.id,
     ...(isSampleKey(s.projectKey) ? { sample: true } : {}),
@@ -220,12 +225,12 @@ export function latestUpdates(schedules: Schedule[]): { schedule: Schedule; upda
 
 const RANK: Record<PortfolioRow['status'], number> = { at_risk: 0, attention: 1, on_track: 2, no_baseline: 3, not_started: 4, complete: 5 }
 
-export function buildPortfolio(plans: Plan[], schedules: Schedule[], today = new Date().toISOString().slice(0, 10), names: Record<string, string> = {}): Portfolio {
+export function buildPortfolio(plans: Plan[], schedules: Schedule[], today = new Date().toISOString().slice(0, 10), names: Record<string, string> = {}, notProcessed: ReadonlySet<string> = new Set()): Portfolio {
   // A published plan's generated schedule is represented by the plan row.
   const byId = new Map(schedules.map(s => [s.id, s]))
   const rows = [
     ...plans.map(p => planRow(p, today, names, p.scheduleId ? byId.get(p.scheduleId) : undefined)),
-    ...latestUpdates(schedules).map(({ schedule, updates, first }) => scheduleRow(schedule, today, updates, first, names)),
+    ...latestUpdates(schedules).map(({ schedule, updates, first }) => scheduleRow(schedule, today, updates, first, names, notProcessed.has(schedule.id))),
   ].sort((a, b) => RANK[a.status] - RANK[b.status] || b.alerts.length - a.alerts.length || b.updatedAt.localeCompare(a.updatedAt))
   return {
     rows,

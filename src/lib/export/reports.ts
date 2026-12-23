@@ -46,6 +46,9 @@ export const REPORT_TITLES: Record<ReportType, string> = {
   qa_qc: 'Schedule QA/QC Audit (DCMA 14-Point)',
 }
 
+/** The published versions of a plan are not a series of uploads: an earlier version may exist. */
+export const NO_VERSION_COMPARISON = 'No comparison: RunF9 does not compare the published versions of a plan.'
+
 export interface ReportInput {
   schedule: Schedule
   activities: Activity[]
@@ -201,7 +204,7 @@ function executiveSummary(r: ReportInput): string[] {
     ...(r.brief ? ['## 1. Project overview', mdText(r.brief.summary), ''] : ['## 1. Project overview', `${mdText(`${r.schedule.name}, ${r.schedule.version}`)}.`, '']),
     '## 2. Schedule status', ...statusSection(r), '',
     `Progress: ${done} of ${work.length} activities complete (${work.length ? Math.round((100 * done) / work.length) : 0}%).`, '',
-    ...(r.comparison ? ['## 3. Since the previous update', ...r.comparison.summary.map(x => `- ${mdText(x)}`), ''] : ['## 3. Since the previous update', '_No earlier upload of this project to compare with._', '']),
+    ...(r.comparison ? ['## 3. Since the previous update', ...r.comparison.summary.map(x => `- ${mdText(x)}`), ''] : ['## 3. Since the previous update', r.schedule.sourceType === 'generated' ? `_${NO_VERSION_COMPARISON}_` : '_No earlier upload of this project to compare with._', '']),
     '## 4. Key milestones', cutTable(MILESTONE_HEAD, milestoneRows(r), 15), '',
     '## 5. Driving path (first 10 open activities)', cutTable(['ID', 'Activity', 'Start', 'Finish', 'Float (wd)'], path.map(a => [a.activityId, a.name, d(a.earlyStart), d(a.earlyFinish), a.totalFloat]), 10), '',
     `## 6. Next 14 days (${d(from)}–${d(to)})`, ...soon('Under way', next.inProgress), ...soon('Starting or due to start', next.starting), ...soon('Finishing', finishing),
@@ -410,7 +413,7 @@ function variance(r: ReportInput): string[] {
         ...c.lagChanged.map(x => ['lag changed', x.pred, x.succ, x.type, `${lag(x.before, x.beforeElapsed)} → ${lag(x.after, x.elapsed)}`])], 40), '',
       ...(anyElapsed ? [`_${ELAPSED_NOTE}_`, ''] : []),
       ...(c.actualsRewritten.length ? ['### Actual dates rewritten after they were reported', table(['ID', 'Activity', 'Field', 'Before', 'After'], c.actualsRewritten.map(x => [x.code, x.name, x.field, d(String(x.before)), d(String(x.after))]))] : []),
-    ] : ['_No earlier upload of this project. Upload the next update with the same P6 project ID (or MS Project title) to see what changed._']),
+    ] : r.schedule.sourceType === 'generated' ? [`_${NO_VERSION_COMPARISON}_`] : ['_No earlier upload of this project. Upload the next update with the same P6 project ID (or MS Project title) to see what changed._']),
     ...(w && w.windows.length ? [
       '', '## 6. Windows analysis', ...windowsMarkdown(w, d), '',
       '## 7. Driving-path float and execution trend', 'Finish-milestone total float (the driving path\'s float), lowest float, BEI and missed tasks (baseline finishes before each data date) per update.', '',

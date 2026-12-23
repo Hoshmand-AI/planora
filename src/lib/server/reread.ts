@@ -41,7 +41,9 @@ import { currentWorkspaceAccess, workspaceClause } from './workspace-scope'
 /** Stored by an earlier version and not brought up to date yet: its dates and status are not to be shown. */
 export const needsReading = (s: { analysis?: Pick<ScheduleAnalysis, 'engine'> | null }): boolean => (s.analysis?.engine ?? 1) < ANALYSIS_ENGINE
 /** The same, for one this server may bring up to date (the commercial cloud does not process what is marked classified). */
-const canRefresh = (s: Schedule) => needsReading(s) && !classifiedCloudRefusal(s.classification, deploymentKind())
+export const canRefresh = (s: Pick<Schedule, 'analysis' | 'classification'>): boolean => needsReading(s) && !classifiedCloudRefusal(s.classification, deploymentKind())
+/** Stored by an earlier version, and never brought up to date on this server: its old dates stay hidden, and it is not "updating". */
+export const notProcessedHere = (s: Pick<Schedule, 'analysis' | 'classification'>): boolean => needsReading(s) && !canRefresh(s)
 
 /** 'file': read again from the original; 'stored': its stored rows were recalculated; 'current': nothing to do; null: not found, or not processed here */
 export type RereadOutcome = 'file' | 'stored' | 'current' | null
@@ -256,7 +258,7 @@ async function fromStored(orgId: string, s: Schedule, o: RereadOptions, { kept: 
   // A plan has no file to go back to: that is only worth saying when its numbers moved.
   const moved = !was || was.forecastFinish !== data.analysis.forecastFinish || was.minFloat !== data.analysis.minFloat || was.varianceDays !== data.analysis.varianceDays
   const say = ((was?.engine !== 0 && needsReading(s)) || was?.reread?.from === 'stored' || o.force === 'uploaded_again') && (reason !== 'built' || moved)
-  const note = say ? { reread: { at: new Date().toISOString(), from: 'stored' as const, reason: data.complete ? reason : 'incomplete' as const, ...(found ? { found } : {}) } } : {}
+  const note = say ? { reread: { at: new Date().toISOString(), from: 'stored' as const, reason: data.complete ? reason : 'incomplete' as const, ...(found ? { found } : {}), ...(reason === 'built' && was ? { finishMoved: was.forecastFinish !== data.analysis.forecastFinish } : {}) } } : {}
   // Part of a schedule (from before uploads were saved in one step) gives no finish: its stored numbers stay as they are.
   const analysis: ScheduleAnalysis = { ...(data.complete || !was ? data.analysis : was), engine: ANALYSIS_ENGINE, ...note }
   await save(orgId, s, before, s.id, async q => {

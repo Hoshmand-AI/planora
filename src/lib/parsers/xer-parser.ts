@@ -74,7 +74,8 @@ export function parseXER(content: string, scheduleId: string, opts: ParseOptions
   const projectKey = project['proj_short_name'] || project['proj_id'] || null
   const projectStart = isoDatePrefix(project['plan_start_date'])
   const dataDate = isoDatePrefix(project['last_recalc_date']) || isoDatePrefix(project['next_data_date']) || projectStart
-  const projectFinish = isoDatePrefix(project['scd_end_date']) || isoDatePrefix(project['plan_end_date'])
+  // Empty when the project was never scheduled in P6: the Must Finish By below is a requirement, not a finish the file calculated.
+  const projectFinish = isoDatePrefix(project['scd_end_date'])
   // P6 stores the project's "Must Finish By" date in plan_end_date.
   const mustFinishBy = isoDatePrefix(project['plan_end_date'])
 

@@ -46,14 +46,14 @@ export function combineReports(title: string, reports: { type: ReportType; markd
 
 export interface PackageFile { name: string; what: string; sha256: string }
 
-export function packageCover(o: { project: string; version: string; dataDate: string | null; finish: FinishPosition | null; previous: string | null; prov: Provenance; files: PackageFile[]; notes: string[] }): string {
+export function packageCover(o: { project: string; version: string; dataDate: string | null; finish: FinishPosition | null; /** null = no earlier update; left out = nothing it could be compared with (a published plan) */ previous?: string | null; prov: Provenance; files: PackageFile[]; notes: string[] }): string {
   const s = o.prov.sources[0]
   return [
     `# Schedule update package — ${mdText(`${o.project} (${o.version})`)}`, '',
     '| Item | Value |', '|---|---|',
     `| Data date | ${o.dataDate ? fmtDate(o.dataDate) : 'Not set in the file'} |`,
     ...(o.finish?.lead ? finishRows(o.finish) : [['Forecast finish', '—']]).map(([k, v]) => `| ${cell(k)} | ${cell(v)} |`),
-    `| Compared with | ${cell(o.previous ?? 'No earlier update')} |`,
+    ...(o.previous === undefined ? [] : [`| Compared with | ${cell(o.previous ?? 'No earlier update')} |`]),
     `| Source file | ${cell(s?.fileName ?? '—')} |`, `| Source SHA-256 | ${s ? sourceSha(s) : '—'} |`, `| Basis | ${s ? sourceBasis(s) : 'as submitted'} |`, '',
     '## Contents', '', '| File | What it is | SHA-256 |', '|---|---|---|',
     ...o.files.map(f => `| ${cell(f.name)} | ${cell(f.what)} | ${f.sha256} |`), '',

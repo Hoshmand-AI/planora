@@ -5,6 +5,7 @@ import { parseXER } from './xer-parser'
 import { parseP6Xml } from './p6-xml-parser'
 import { parseScheduleFile } from './index'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
+import { readParsed } from '@/lib/server/schedule-reading'
 import type { ParsedSchedule } from './types'
 
 const fixtures = path.join(__dirname, '__fixtures__')
@@ -34,6 +35,17 @@ describe('parseP6Xml: same project as XER', () => {
     expect(xml.projectName).toBe('EQ-1')
     expect(xml.dataDate).toBe('2026-03-16')
     expect(xml.mustFinishBy).toBe('2026-07-31')
+  })
+
+  it('a project never scheduled in P6 has a required finish, not a finish the file reports', () => {
+    const x = parseXER(xerText.replace('2026-07-31 17:00\t2026-06-30 17:00', '2026-07-31 17:00\t'), 's'), y = parseP6Xml(xmlText.replace(/<ScheduledFinishDate>.*<\/ScheduledFinishDate>/, ''), 's')
+    for (const p of [x, y]) {
+      expect([p.projectFinish, p.mustFinishBy]).toEqual([null, '2026-07-31'])
+      // Its activity dates and float are still what the file holds, and are compared with RunF9's.
+      const r = readParsed(p, { projectType: null, progressMode: null })
+      expect(r.reportedFinish).toBeNull()
+      expect(r.completed.fileValues?.size).toBeGreaterThan(0)
+    }
   })
 
   it('parses identical activities (types, durations, dates, progress, calendars, constraints, WBS, float)', () => {

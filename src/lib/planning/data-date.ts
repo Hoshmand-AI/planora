@@ -31,3 +31,5 @@ export function missingDataDate(dataDate: string | null, activities: Progress[])
   return { latestActual: latest, suggested: next }
 }
 export const NO_DATA_DATE_WARNING = 'This file reports progress but has no data date, so RunF9 places the remaining work right after its actual start and the forecast is too early. Set the data date to correct it.'
+/** `updates`: the project has an upload with a data date, which stays its newest one until this one has a data date too. */
+export const noDataDateWarning = (updates: boolean) => `${NO_DATA_DATE_WARNING}${updates ? ' Until it has a data date, Projects keeps showing the previous update.' : ''}`

@@ -65,9 +65,10 @@ export const rereadActions = (a: Pick<ScheduleAnalysis, 'reread'>): { again: boo
   return { again: reason === 'unreachable' || reason === 'in_use', accept: reason === 'fewer' }
 }
 /** What the dates of an upload rest on when an earlier version stored it and its original file could not be used; null when it was read again, or never needed it. */
-export function rereadNote(a: Pick<ScheduleAnalysis, 'reread'>, sourceType?: SourceType | null): string | null {
+export function rereadNote(a: Pick<ScheduleAnalysis, 'reread'> & Partial<Pick<ScheduleAnalysis, 'mustFinishBy'>>, sourceType?: SourceType | null): string | null {
   if (a.reread?.from !== 'stored') return null
-  const { reason, at, found } = a.reread
+  const { reason, at, found, finishMoved } = a.reread
+  if (reason === 'built' && finishMoved === false) return `This schedule was built in RunF9 with an earlier version. Its float was calculated again on ${fmtDay(at)}${a.mustFinishBy ? ' against the required finish in the plan' : ''}; its forecast finish did not change.`
   if (reason === 'built') return `This schedule was built in RunF9 with an earlier version. Its dates and float were calculated again on ${fmtDay(at)} and moved.`
   if (reason === 'incomplete') return 'Part of this upload is missing: an earlier version of RunF9 did not finish storing it. Delete it and upload the file again.'
   const lost = sourceType === 'p6_xer' || sourceType === 'p6_xml' || sourceType === 'ms_xml' ? ` That version kept whole days only, so part-day durations and lags${sourceType === 'p6_xml' ? ', and calendar holidays,' : ''} may be missing and the dates can differ from ${sourceType === 'ms_xml' ? 'MS Project' : 'P6'}.` : ''

@@ -53,6 +53,8 @@ interface Schedule {
   options?: ScheduleOptions | null; dataDateEntered?: boolean
   /** Stored by an earlier version and being brought up to date: no dates or status yet */
   updating?: boolean
+  /** The same, but marked classified on the cloud service: never brought up to date here */
+  notProcessed?: boolean
   historyOverride?: boolean
   /** The P6 Project ID, where the name is P6's project name */
   projectCode?: string | null
@@ -158,6 +160,7 @@ const STATUS_PILL: Record<string, { label: string; cls: string; dot: string }> =
   complete: { label: 'Complete', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
   no_baseline: { label: 'No baseline yet', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
   updating: { label: 'Updating', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
+  not_processed: { label: 'Not processed here', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
 }
 
 interface LlmStatus { mode: 'cloud' | 'local' | 'offline'; airgapped: boolean; provider?: ProviderName | null; model: string | null; certified?: boolean; host: string | null; error?: string }
@@ -687,7 +690,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         {isSampleKey(selectedSchedule.projectKey) && <span className="max-md:hidden"><SampleTag /></span>}
                         {(() => {
                           // The numbers on the page, once they are there; the list's copy can be older.
-                          const st = STATUS_PILL[(metrics?.scheduleId === selectedSchedule.id && (metrics.status as string)) || (selectedSchedule.updating ? 'updating' : selectedSchedule.analysis?.status ?? '')]
+                          const st = STATUS_PILL[(metrics?.scheduleId === selectedSchedule.id && (metrics.status as string)) || (selectedSchedule.updating ? 'updating' : selectedSchedule.notProcessed ? 'not_processed' : selectedSchedule.analysis?.status ?? '')]
                           return st ? <span className={`flex-shrink-0 inline-flex items-center gap-1.5 text-caption font-semibold px-2.5 py-1 rounded-full ${st.cls}`}><span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} aria-hidden="true" />{st.label}</span> : null
                         })()}
                       </div>

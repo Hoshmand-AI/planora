@@ -1,5 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash, randomUUID } from 'crypto'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import path from 'path'
 import { gzipSync } from 'zlib'
 import { NextRequest } from 'next/server'
 
@@ -338,6 +341,16 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       expect(after.schedule.warnings.join(' ')).not.toMatch(/no data date/)
       expect((await db.query(`SELECT detail FROM audit_events WHERE org_id=$1 AND action='schedule.data_date'`, [A])).rows[0].detail).toMatchObject({ before: null, after: '2027-02-01' })
     })
+    it('of an update: says that Projects keeps showing the previous one, and numbers the first upload 0', async () => {
+      const first = (await send(`${named('ud')}.csv`, csv('u'), { dataDate: '2027-02-01' })).data.schedule
+      const r = await send(`${named('ud2')}.csv`, csv('u').replace(',40,40,', ',40,30,'), { seriesOf: first.id, dataDate: '' })
+      expect(r.data.summary.warnings[0]).toMatch(/Set the data date to correct it\. Until it has a data date, Projects keeps showing the previous update\.$/)
+      const id = r.data.schedule.id, read = async () => (await req('GET', `?id=${id}&view=summary`)).data
+      expect((await read()).metrics.baseline).toMatch(/^Baseline: Update 0 'First upload'/)
+      await req('PATCH', '', { id, dataDate: '2027-02-08' })
+      expect((await read()).schedule.warnings.join(' ')).not.toMatch(/data date, /)
+      expect((await read()).metrics.baseline).toMatch(/^Baseline: Update 0 'First upload'/)
+    })
     it('refuses a date that is not one, one the file already states, and settings it does not know', async () => {
       expect((await send('x.csv', csv('x'), { dataDate: '2027-02-30' })).status).toBe(400)
       const { data } = await send('p6.xer', xer(named('OWN'), WORK), { dataDate: '2026-05-01' })
@@ -345,6 +358,14 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       expect((await req('PATCH', '', { id: data.schedule.id, dataDate: '2026-05-01' })).status).toBe(409)
       expect((await req('PATCH', '', { id: data.schedule.id, projectKey: 'x' })).data.code).toBe('unknown_field')
     })
+  })
+
+  it('the brief names the activity a start constraint holds, not the work with float before it', async () => {
+    const s = (await send('held.xer', xer(named('HELD'), WORK))).data.schedule
+    await db.query(`UPDATE activities SET constraint_type='SNET', constraint_date='2026-06-01' WHERE schedule_id=$1 AND activity_id='T140'`, [s.id])
+    const b = (await (await import('./brief-service')).loadDailyBrief(s.id, A, { asOf: '2026-03-02' }))!.brief
+    expect([b.driving.today?.code, b.driving.path.map(x => x.code)]).toEqual(['T140', ['T140', 'T150', 'T160', 'T170']])
+    expect(b.whatIfs.find(w => /^Default what-if/.test(w.title))?.title).toMatch(/T140 Framing/)
   })
 
   it('requests that share one reading never get an answer older than a change made before they asked', async () => {
@@ -538,6 +559,50 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       expect(await audits(s.id)).toHaveLength(1)
       await load(s.id)
       expect(await audits(s.id)).toHaveLength(1)
+    })
+
+    it('built in RunF9: says that its dates moved only when its finish did', async () => {
+      const s = (await send('b.xer', xer(named('BUILT'), WORK))).data.schedule, right = s.projectFinish
+      await db.query(`UPDATE schedules SET source_type='generated' WHERE id=$1`, [s.id])
+      await age(s.id)
+      expect((await load(s.id)).metrics.reread.note).toMatch(/Its dates and float were calculated again on .* and moved\.$/)
+      await age(s.id)
+      await db.query(`UPDATE schedules SET project_finish=$2, analysis=(analysis - 'reread') || $3::jsonb WHERE id=$1`, [s.id, right, JSON.stringify({ forecastFinish: right, minFloat: 40 })])
+      expect((await load(s.id)).metrics.reread.note).toMatch(/Its float was calculated again on [\d/]+; its forecast finish did not change\.$/)
+    })
+
+    it('marked classified: the cloud service never updates it, so no list says it is updating', async () => {
+      const s = (await send('c.xer', xer(named('CLASS'), WORK))).data.schedule
+      const programs = await import('./programs'), made = await programs.buildProgramFromSchedules(A, `Held ${run}`, [s.id], { userId: `u_${A}`, name: 'Uma' })
+      if (!made || made === 'none') throw new Error('no program')
+      await age(s.id)
+      const seen = async () => {
+        const row = (await (await (await import('@/app/api/portfolio/route')).GET(new NextRequest('http://localhost/api/portfolio'), { params: Promise.resolve({}) })).json()).rows.find((x: { id: string }) => x.id === s.id)
+        const listed = (await req('GET', '')).data.schedules.find((x: { id: string }) => x.id === s.id), view = (await programs.loadMaster(A, made.program.id, '2026-03-12'))!
+        return { row: [!!row.updating, !!row.notProcessed, row.finish], list: [listed.updating, listed.notProcessed, listed.projectFinish], master: [view.updating.length, view.projects[0].hold] }
+      }
+      expect(await seen()).toEqual({ row: [true, false, null], list: [true, false, null], master: [1, 'updating'] })
+      await db.query(`UPDATE schedules SET classification='classified' WHERE id=$1`, [s.id])
+      expect(await seen()).toEqual({ row: [false, true, null], list: [false, true, null], master: [0, 'not_processed'] })
+    })
+
+    it('the daily brief by email is about the newest upload, also when only this version reads its data date', async () => {
+      const p = named('MAIL'), one = (await send('1.xer', xer(p, WORK))).data.schedule, two = (await send('2.xer', xer(p, WORK, { dataDate: '2026-03-09' }))).data.schedule
+      await age(two.id)
+      await db.query('UPDATE schedules SET data_date=NULL WHERE id=$1', [two.id])
+      const user = `u_${A}`, email = `${A}@example.com`
+      const digest = await import('./brief-digest'), { registerKey } = await import('./register')
+      await digest.subscribe(A, user, registerKey((await db.getScheduleById(one.id, A))!), one.id, 'pm')
+      const dir = mkdtempSync(path.join(tmpdir(), 'brief-'))
+      vi.stubEnv('RUNF9_EMAIL_OUTBOX', dir); vi.stubEnv('RUNF9_BRIEF_HOUR_UTC', '0'); vi.stubEnv('RUNF9_SIGNUP', 'open')
+      try {
+        // A day long past, so that no other subscription in this database counts as sent today.
+        await digest.sendDueBriefs(new Date('2001-01-08T12:00:00Z'))
+        const mails = readdirSync(dir).map(f => readFileSync(path.join(dir, f), 'utf8')).filter(m => m.includes(email))
+        expect(mails).toHaveLength(1)
+        expect(mails[0]).toContain('03/09/2026')
+        expect((await db.query(`SELECT target_id FROM audit_events WHERE org_id=$1 AND action='brief.digest_sent'`, [A])).rows).toEqual([{ target_id: two.id }])
+      } finally { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }) }
     })
 
     it('keeps its rows when something points at an activity the file no longer gives', async () => {

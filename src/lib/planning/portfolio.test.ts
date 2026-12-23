@@ -37,6 +37,11 @@ describe('portfolio', () => {
     expect(p.rows[0]).toMatchObject({ updating: true, status: 'not_started', finish: null, gapDays: null, critical: null, alerts: [{ code: 'updating', severity: 'info' }] })
     expect(p.totals).toMatchObject({ atRisk: 0, alerts: 0 })
   })
+  it('an old upload that is never processed here says so instead of updating for good', () => {
+    const p = buildPortfolio([], [sched({ analysis: analysis({ engine: undefined, status: 'at_risk' }), varianceDays: 30 })], TODAY, {}, new Set(['s1']))
+    expect(p.rows[0]).toMatchObject({ notProcessed: true, status: 'not_started', finish: null, gapDays: null, critical: null, alerts: [{ code: 'not_processed', severity: 'info' }] })
+    expect(p.rows[0].updating).toBeUndefined()
+  })
   it('tags RunF9\'s own samples, by project ID and not by a name someone typed', () => {
     expect(scheduleRow(sched({ projectKey: DC_SAMPLE_KEY }), TODAY).sample).toBe(true)
     expect(scheduleRow(sched({ projectKey: 'sample tower', name: 'Sample: Tower' }), TODAY).sample).toBeUndefined()

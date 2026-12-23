@@ -36,7 +36,7 @@ const STATUS: Record<PortfolioRow['status'], { label: string; cls: string; dot: 
   not_started: { label: 'Draft', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
   complete: { label: 'Complete', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
 }
-const statusOf = (r: PortfolioRow) => r.updating ? { ...STATUS.not_started, label: 'Updating' } : r.kind === 'schedule' && r.status === 'not_started' ? { ...STATUS.not_started, label: 'Not analyzed' } : STATUS[r.status]
+const statusOf = (r: PortfolioRow) => r.updating ? { ...STATUS.not_started, label: 'Updating' } : r.notProcessed ? { ...STATUS.not_started, label: 'Not processed here' } : r.kind === 'schedule' && r.status === 'not_started' ? { ...STATUS.not_started, label: 'Not analyzed' } : STATUS[r.status]
 const SEVERITY = { error: 0, warning: 1, info: 2 } as const
 /** The one reason that matters most (errors, then warnings), for projects that need someone */
 const reason = (r: PortfolioRow) => [...r.alerts].filter(a => a.severity !== 'info').sort((a, b) => SEVERITY[a.severity] - SEVERITY[b.severity])[0]?.text ?? null

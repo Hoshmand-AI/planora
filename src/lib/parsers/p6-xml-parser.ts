@@ -183,7 +183,7 @@ export function parseP6Xml(content: string, scheduleId: string, opts: ParseOptio
   const projectStart = isoDatePrefix(childText(project, 'PlannedStartDate')) || isoDatePrefix(childText(project, 'StartDate'))
   const dataDate = isoDatePrefix(childText(project, 'DataDate')) || isoDatePrefix(childText(project, 'LastRecalculationDate')) || projectStart
   const mustFinishBy = isoDatePrefix(childText(project, 'MustFinishByDate'))
-  const projectFinish = isoDatePrefix(childText(project, 'ScheduledFinishDate')) || mustFinishBy
+  const projectFinish = isoDatePrefix(childText(project, 'ScheduledFinishDate'))
 
   // The day and time the file means; the day alone is kept beside it for display.
   const options: ScheduleOptions = { timeUnit: 'minute' }

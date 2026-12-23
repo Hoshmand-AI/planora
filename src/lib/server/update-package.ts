@@ -15,7 +15,7 @@ import { exportComparisonXlsx, exportLookaheadXlsx, lookaheadRows } from '@/lib/
 import { preparedLine, renderDocument } from '@/lib/export/doc'
 import { exportMarking, markXer, XerMarkingError } from '@/lib/export/markings'
 import { loadProvenance } from '@/lib/export/provenance'
-import type { ReportType } from '@/lib/export/reports'
+import { NO_VERSION_COMPARISON, type ReportType } from '@/lib/export/reports'
 import { combineReports, packageCover, type PackageFile } from '@/lib/export/update-narrative'
 import { exportUploadGantt } from '@/lib/export/upload-gantt'
 import { wbsText } from '@/lib/export/wbs'
@@ -36,6 +36,7 @@ export interface UpdatePackage { zip: Buffer; fileName: string; files: PackageFi
 export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgName' | 'name' | 'settings' | 'plan'>, data: LoadedUpdate): Promise<UpdatePackage> {
   const { schedule, analysis } = data
   const prev = await previousUpdate(auth.orgId, schedule, 'submitted')
+  const built = schedule.sourceType === 'generated'
   const marking = exportMarking(await projectClassification(schedule.id, auth.orgId), { controlledBy: auth.orgName, poc: auth.name })
   const slug = slugOf(`${projectIdOf(schedule)}-${schedule.version}`)
   const title = `${schedule.name} (${schedule.version})`
@@ -66,7 +67,7 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
   if (prev && comparison) {
     const both = await loadProvenance(auth.orgId, [{ role: 'Earlier update', schedule: prev.schedule, analysis: prev.analysis }, { role: 'Later update', schedule, analysis }], auth.settings.quality)
     add(`4-${slug}-changes-since-${slugOf(prev.schedule.version)}.xlsx`, `Every change since ${prev.schedule.version}`, await exportComparisonXlsx(comparison, both, marking))
-  } else notes.push('No comparison: this is the first update of the project in RunF9.')
+  } else notes.push(built ? NO_VERSION_COMPARISON : 'No comparison: this is the first update of the project in RunF9.')
 
   if (schedule.dataDate) add(`5-${slug}-3-week-look-ahead.xlsx`, 'Work under way or starting in the next three weeks', await exportLookaheadXlsx(lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options, wbsText(data.wbs, schedule.sourceType)), prov, { project: title, dataDate: schedule.dataDate, days: 21 }, marking))
   else notes.push('No look-ahead: the file has no data date.')
@@ -86,7 +87,7 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
 
   const cover = await renderDocument('pdf', packageCover({
     project: schedule.name, version: schedule.version, dataDate: schedule.dataDate, finish: finishPosition(analysis),
-    previous: prev ? `${prev.schedule.version}${prev.schedule.dataDate ? `, data date ${fmtDate(prev.schedule.dataDate)}` : ''}` : null, prov, files, notes,
+    previous: prev ? `${prev.schedule.version}${prev.schedule.dataDate ? `, data date ${fmtDate(prev.schedule.dataDate)}` : ''}` : built ? undefined : null, prov, files, notes,
   }), { title: `Schedule update package — ${title}`, marking, prepared })
   entries.unshift({ name: `1-${slug}-cover.pdf`, data: cover.body })
   return { zip: zipFiles(entries), fileName: `${slug}-update-package.zip`, files: [{ name: `1-${slug}-cover.pdf`, what: 'Cover', sha256: sha(cover.body) }, ...files], marking: marking?.banner ?? null }

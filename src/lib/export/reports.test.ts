@@ -26,6 +26,14 @@ const input = { schedule, activities: done.activities, relationships: rels, anal
 describe('buildReport (offline, per type)', () => {
   const types = ['executive_summary', 'critical_path', 'variance', 'qa_qc'] as const
   const out = Object.fromEntries(types.map(t => [t, buildReport(t, input)]))
+  it('a published plan does not claim there is no earlier version; an upload still says so', () => {
+    const plan = { ...input, schedule: { ...schedule, sourceType: 'generated' as const, version: 'Plan v2' } }
+    for (const t of ['executive_summary', 'variance'] as const) {
+      expect(out[t]).toContain('No earlier upload of this project')
+      expect(buildReport(t, plan)).toContain('No comparison: RunF9 does not compare the published versions of a plan.')
+      expect(buildReport(t, plan)).not.toContain('No earlier upload')
+    }
+  })
   it('gives each report type its own body', () => {
     const bodies = types.map(t => out[t].split('\n').slice(1).join('\n'))
     expect(new Set(bodies).size).toBe(4)

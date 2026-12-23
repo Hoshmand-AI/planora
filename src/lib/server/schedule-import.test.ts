@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { makeActivity, type ParsedSchedule } from '@/lib/parsers/types'
-import { isDay, missingDataDate } from '@/lib/planning/data-date'
+import { isDay, missingDataDate, NO_DATA_DATE_WARNING, noDataDateWarning } from '@/lib/planning/data-date'
 import { cleanParsedText } from '@/lib/parsers/text-decode'
 import { projectsOf } from './schedule-import'
 
@@ -40,6 +40,10 @@ describe('a missing data date', () => {
   it('suggests the next weekday after the last actual date', () => {
     expect(missingDataDate(null, [a({ actualStart: '2026-03-02', actualFinish: '2026-03-06' }), a({})])).toEqual({ latestActual: '2026-03-06', suggested: '2026-03-09' })
     expect(missingDataDate(null, [a({ percentComplete: 30 })])).toEqual({ latestActual: null, suggested: null })
+  })
+  it('of an update says that Projects keeps showing the previous one', () => {
+    expect(noDataDateWarning(true)).toBe(`${NO_DATA_DATE_WARNING} Until it has a data date, Projects keeps showing the previous update.`)
+    expect(noDataDateWarning(false)).toBe(NO_DATA_DATE_WARNING)
   })
   it('accepts only real calendar days', () => {
     expect(['2026-02-28', '2026-02-30', '03/02/2026', '1026-01-01', '', null].map(isDay)).toEqual([true, false, false, false, false, false])

@@ -24,11 +24,13 @@ import {
 
 interface ProgramListItem { id: string; name: string; projects: number }
 interface Available { key: string; name: string; projectCode: string | null; version: string; dataDate: string | null; scheduleId: string }
+/** Why a project's dates are left out: being brought up to date, or marked classified on the cloud service */
+type Hold = 'updating' | 'not_processed' | null
 interface View {
   program: { id: string; name: string; dictionary: DictMilestone[] }
   master: Master
   lookAhead: LookAheadItem[]
-  projects: { id: string; key: string; scheduleId: string | null }[]
+  projects: { id: string; key: string; scheduleId: string | null; hold?: Hold }[]
   marking: 'unclassified' | 'cui' | 'classified' | null
   available: Available[]
   canEdit: boolean
@@ -242,10 +244,10 @@ function projectLink(view: View, r: MasterRow) {
   return sid ? <Link href={`/dashboard/project?schedule=${sid}`} className="font-semibold text-ink hover:underline">{r.name}</Link> : <span className="font-semibold text-ink">{r.name}</span>
 }
 
-function CellText({ c }: { c: MasterCell }) {
+export function CellText({ c, hold }: { c: MasterCell; hold?: Hold }) {
   if (!c.mapped) return c.ownerForecast ? <span className="block text-caption text-status-attention">Owner: {d(c.ownerForecast.date)}</span> : <><span className="text-warm-400" aria-hidden="true">–</span><span className="sr-only">not mapped</span></>
   if (c.missing) return <span className="text-caption text-status-at-risk">Not in the newest upload</span>
-  if (!c.date) return <span className="text-caption text-warm-600">No date in the file</span>
+  if (!c.date) return <span className="text-caption text-warm-600">{hold === 'updating' ? 'Updating' : hold === 'not_processed' ? 'Not processed here' : 'No date in the file'}</span>
   return (
     <>
       <span className={`block whitespace-nowrap ${c.actual ? 'font-semibold text-bar-done' : 'text-ink'}`}>{d(c.date)}{c.actual ? <span className="font-normal text-caption text-warm-600"> actual</span> : null}</span>
@@ -256,6 +258,7 @@ function CellText({ c }: { c: MasterCell }) {
 }
 
 function Milestones({ master, rows, view, onCell }: { master: Master; rows: MasterRow[]; view: View; onCell: (row: MasterRow, index: number) => void }) {
+  const holdOf = (r: MasterRow) => view.projects.find(p => p.id === r.id)?.hold
   return (
     <>
       <div className={card} tabIndex={0} role="region" aria-label="Milestones by project">
@@ -283,11 +286,11 @@ function Milestones({ master, rows, view, onCell }: { master: Master; rows: Mast
                       {view.canEdit ? (
                         <button type="button" onClick={() => onCell(r, i)} className="block w-full text-left rounded-lg -mx-1 px-1 py-0.5 hover:bg-warm-100 print:hidden">
                           <span className="sr-only">{master.dictionary[i].name}, {r.name}: </span>
-                          <CellText c={c} />
+                          <CellText c={c} hold={holdOf(r)} />
                           <span className="sr-only">. Change</span>
                         </button>
                       ) : null}
-                      <div className={view.canEdit ? 'hidden print:block' : ''}><CellText c={c} /></div>
+                      <div className={view.canEdit ? 'hidden print:block' : ''}><CellText c={c} hold={holdOf(r)} /></div>
                     </td>
                   ))}
                 </tr>

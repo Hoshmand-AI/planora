@@ -56,7 +56,7 @@ export function readParsed(parsed: ParsedSchedule, o: { projectType?: string | n
   const reportedFinish = parsed.projectFinish
   const completed = completeSchedule({
     activities: parsed.activities, relationships: parsed.relationships, calendars: parsed.calendars, defaultCalendarId: parsed.defaultCalendarId,
-    projectStart: parsed.projectStart, projectFinish: parsed.projectFinish, dataDate: parsed.dataDate,
+    projectStart: parsed.projectStart, projectFinish: parsed.projectFinish ?? parsed.mustFinishBy ?? null, dataDate: parsed.dataDate,
     mustFinishBy: parsed.mustFinishBy ?? null, progressMode, options, fileTimes: parsed.fileTimes ?? null,
   })
   parsed.activities = completed.activities

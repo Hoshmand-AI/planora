@@ -4,7 +4,7 @@
 
 import { getScheduleSeries } from '@/lib/db'
 import { compareSchedules, orderSeries } from '@/lib/analysis/compare'
-import { buildDailyBrief, missingScope, type BriefChange, type BriefWhatIf, type DailyBrief, type SiteObservation } from '@/lib/analysis/daily-brief'
+import { buildDailyBrief, missingScope, pathSettingFinish, type BriefChange, type BriefWhatIf, type DailyBrief, type SiteObservation } from '@/lib/analysis/daily-brief'
 import { extractSignals, SIGNAL_DOC_TYPES } from '@/lib/analysis/correspondence'
 import { finishMove, finishPosition, finishWho, missedBy } from '@/lib/analysis/finish-position'
 import { projectWatch, type BriefAlert, type ProjectWatch, type WatchChunk } from '@/lib/analysis/project-watch'
@@ -101,7 +101,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
     }
   }
   if (base && !o.alertsOnly) {
-    const pathIds = data.analysis.drivingPath?.ids?.length ? data.analysis.drivingPath.ids : base.longestPath
+    const pathIds = data.analysis.drivingPath?.ids?.length ? pathSettingFinish(data.analysis.drivingPath) : base.longestPath
     const driver = pathIds.map(id => byId.get(id)).find(a => openTask(a) && remainingOf(a!) > 0)
     if (o.whatIf) {
       const a = byCode.get(o.whatIf.activity.trim().toLowerCase())
@@ -172,7 +172,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
     forecastFinish: data.analysis.forecastFinish,
     required: pos.required ? { date: pos.required.date, source: pos.required.source, milestone: pos.lead?.activity ?? null } : null,
     milestoneForecast: pos.lead?.date ?? null, measured: pos.lead?.activity ?? null, measuredLast: pos.lead?.last, beside: pos.beside, projectMissed: pos.projectMissed,
-    drivingPathIds: data.analysis.drivingPath?.ids?.length ? data.analysis.drivingPath.ids : base?.longestPath ?? [],
+    drivingPathIds: data.analysis.drivingPath?.ids?.length ? pathSettingFinish(data.analysis.drivingPath) : base?.longestPath ?? [],
     register, signals, changes, finishMove: data.editsApplied && data.submittedAnalysis ? finishMove(data.submittedAnalysis, data.analysis, data.activities) : null,
     whatIfs, logic, missingScope: missingScope(data.activities, s.projectType, s.name), sinceLastUpdate, observations, tzOffsetMinutes: o.tzOffsetMinutes ?? 0,
   })

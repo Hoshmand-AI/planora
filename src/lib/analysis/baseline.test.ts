@@ -119,6 +119,10 @@ describe('choosing the baseline', () => {
     expect(first).toMatchObject({ automatic: true, note: expect.stringMatching(/first upload of the project/) })
     expect(first.header).toMatch(/Update 0 'First upload'/)
   })
+  it('an update without a data date numbers the first upload 0, although it is sorted before it', () => {
+    const undated = { ...updSchedule, dataDate: null }
+    expect(seriesBaselineFrom(undated, [undated, baseSchedule], () => baseActs)!.header).toMatch(/^Baseline: Update 0 'Baseline'/)
+  })
   it('defaults to the upload labelled Baseline; a designated earlier upload wins; a later one never does', () => {
     expect(pickSeriesBaseline(u2, series)?.id).toBe('b')
     expect(pickSeriesBaseline({ ...u2, baselineScheduleId: 'u' }, series)?.id).toBe('u')

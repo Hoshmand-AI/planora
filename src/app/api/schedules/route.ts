@@ -18,13 +18,13 @@ import { storableText } from '@/lib/parsers/text-decode'
 import { addDaysIso } from '@/lib/parsers/types'
 import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from '@/lib/storage/upload-source'
 import { MAX_SCHEDULE_BYTES } from '@/lib/upload-limit'
-import { isDay, missingDataDate, NO_DATA_DATE_WARNING } from '@/lib/planning/data-date'
+import { isDay, missingDataDate, noDataDateWarning } from '@/lib/planning/data-date'
 import { lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
 import { chooseSeries, refusalFor, sameUploads, type SeriesQuestion } from '@/lib/server/upload-series'
 import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { readParsed } from '@/lib/server/schedule-reading'
-import { ensureCurrent, needsReading, rereadSchedule } from '@/lib/server/reread'
+import { canRefresh, ensureCurrent, needsReading, notProcessedHere, rereadSchedule } from '@/lib/server/reread'
 import { orderSeries } from '@/lib/analysis/compare'
 import { checkInputs } from '@/lib/analysis/input-checks'
 import { finishPosition, headerFinishNote, headerFinishWarning } from '@/lib/analysis/finish-position'
@@ -185,7 +185,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
   // the import exception counts, not the full report (GET ?id= returns it).
   const schedules = (await getSchedules(ctx.orgId)).map(s => ({ ...s, importExceptions: undefined, importExceptionSummary: s.importExceptions ? summarizeExceptions(s.importExceptions) : null }))
     // Stored by an earlier version: its dates and status are not shown until it is brought up to date (POST /api/schedules/refresh).
-    .map(s => needsReading(s) ? { ...s, updating: true, projectFinish: null, varianceDays: null, criticalCount: 0, analysis: s.analysis ? { progressMode: s.analysis.progressMode, fileProgressMode: s.analysis.fileProgressMode ?? null } : null } : s.analysis
+    .map(s => needsReading(s) ? { ...s, updating: canRefresh(s), notProcessed: notProcessedHere(s), projectFinish: null, varianceDays: null, criticalCount: 0, analysis: s.analysis ? { progressMode: s.analysis.progressMode, fileProgressMode: s.analysis.fileProgressMode ?? null } : null } : s.analysis
       ? { ...s, updating: false, analysis: { ...s.analysis, longestPath: [], longestPathSet: undefined, logicDates: undefined, drivingPath: undefined, recalc: s.analysis.recalc ? { ...s.analysis.recalc, samples: [] } : null } }
       : { ...s, updating: false })
   return NextResponse.json({ schedules })
@@ -439,7 +439,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const orderWarning = seriesDataDateWarning(series, parsed.dataDate, versionLabel)
     if (orderWarning) warnings.unshift(orderWarning)
 
-    if (undated && !dataDateEntered) warnings.unshift(NO_DATA_DATE_WARNING)
+    if (undated && !dataDateEntered) warnings.unshift(noDataDateWarning(series.some(s => s.dataDate)))
     if (joined && fileProject && fileKey !== projectKey && baseProjectKey(fileKey ?? '') !== baseProjectKey(projectKey ?? '')) warnings.push(`Added as an update of ${nameWithId(joined)}, as chosen. The file itself names the project "${fileProject}".`)
     // A cut-off file: said before anything else.
     if (parsed.incomplete) warnings.unshift(...warnings.splice(warnings.findIndex(w => w.startsWith('This XER is cut off')), 1))

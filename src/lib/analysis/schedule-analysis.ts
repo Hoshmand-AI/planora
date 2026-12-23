@@ -111,7 +111,7 @@ export interface ScheduleAnalysis {
   /** See ANALYSIS_ENGINE; 0 = its data date or progress mode was changed and it is being calculated again */
   engine?: number
   /** Set when RunF9 went back to an upload stored earlier: from its original file, or only from the rows it had kept */
-  reread?: { at: string; from: 'file' } | { at: string; from: 'stored'; reason: KeptReason; /** Activities the file gives now, when fewer than were stored */ found?: number }
+  reread?: { at: string; from: 'file' } | { at: string; from: 'stored'; reason: KeptReason; /** Activities the file gives now, when fewer than were stored */ found?: number; /** Built in RunF9: whether the forecast finish changed with it */ finishMoved?: boolean }
   progressMode: ProgressMode
   /** The file's own out-of-sequence progress option (P6 SCHEDOPTIONS), when it states one */
   fileProgressMode?: ProgressMode | null
