@@ -65,7 +65,7 @@ export function FloatPaths({ scheduleId, basis, rev }: { scheduleId: string; bas
               )
             })}
           </ul>
-          <p className="text-caption text-warm-600">Days are work days on each activity&apos;s own calendar, from the free float of the links between open activities. Total float can differ from them where calendars or constraints differ.</p>
+          <p className="text-caption text-warm-600">Days are work days on the calendar of the activity each link leads into. Total float can differ from them where calendars or constraints differ.</p>
         </>)}
     </div>
   )

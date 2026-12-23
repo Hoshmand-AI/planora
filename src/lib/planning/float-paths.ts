@@ -1,14 +1,15 @@
 // Multiple float paths into one activity: the most critical chain of work that ends there, then the second most
-// critical, and so on, by relationship free float (the idea behind Primavera's "multiple float paths, free float").
+// critical, and so on, by the gap each link leaves (the idea behind Primavera's "multiple float paths, free float").
 //
 // Path 1 is the driving chain. Each next path is the unassigned predecessor closest to moving an activity already on a
-// path: its relative float is the free float of that link plus the relative float of the activity it joins, so it is how
-// many work days the path can slip before it moves the end activity. From there the path follows driving links back.
-// Float is counted on each predecessor's own calendar, as the engine does; it is never converted. Pure.
+// path: its relative float is the gap of that link plus the relative float of the activity it joins, so it is how many
+// work days the path can slip before it moves the end activity. From there the path follows driving links back, taking
+// the same one the engine's longest path takes. Each gap is counted on the calendar of the activity the link leads
+// into (driving.ts); it is never converted. Pure.
 
-import type { LogicLink } from './driving'
+import type { FlaggedLink, LogicLink } from './driving'
 
-export interface PathLink extends LogicLink { freeFloat: number | null }
+export type PathLink = LogicLink & Pick<FlaggedLink, 'gap' | 'order'>
 export interface FloatPath {
   /** 1 = the driving path */
   path: number
@@ -23,20 +24,20 @@ export interface FloatPath {
 export const MAX_FLOAT_PATHS = 5
 
 export function floatPaths(links: readonly PathLink[], endId: string, max = MAX_FLOAT_PATHS): FloatPath[] {
-  // Finished work has no float left to rank, so only links between open activities (with a calculated float) take part.
+  // Finished work has no float left to rank, so only links between open activities (with a calculated gap) take part.
   const into = new Map<string, PathLink[]>()
-  for (const l of links) if (l.freeFloat != null) { const list = into.get(l.successorId); if (list) list.push(l); else into.set(l.successorId, [l]) }
-  const slack = (l: PathLink) => Math.max(0, l.freeFloat!)
+  for (const l of links) if (l.gap != null) { const list = into.get(l.successorId); if (list) list.push(l); else into.set(l.successorId, [l]) }
+  const slack = (l: PathLink) => l.gap!
   const rel = new Map<string, number>()
   const out: FloatPath[] = []
 
-  /** Follows driving links back from an activity; a tie goes to the first by id, so the same schedule always gives the same paths. */
+  /** Follows driving links back from an activity; of several, the one the longest path takes (a full tie goes to the first link listed, as it does there). */
   const trace = (id: string, at: number) => {
     const ids = [id]
     rel.set(id, at)
     for (let cur = id; ;) {
       const next = (into.get(cur) ?? []).filter(l => slack(l) === 0 && !rel.has(l.predecessorId))
-        .sort((a, b) => a.freeFloat! - b.freeFloat! || a.predecessorId.localeCompare(b.predecessorId))[0]
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0]
       if (!next) return ids.reverse()
       cur = next.predecessorId
       rel.set(cur, at); ids.push(cur)

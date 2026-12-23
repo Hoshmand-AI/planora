@@ -546,6 +546,19 @@ export function runCpm(input: CpmInput): CpmResult {
     })
     warnings.push(`Activity ${node.a.code}: mandatory ${k.type === 'MSO' ? 'start' : 'finish'} ${k.date} overrules logic by ${over} work day${over === 1 ? '' : 's'}.`)
   }
+  /* ── which links drive ── */
+  // A mandatory constraint, not the predecessors, sets this activity's scheduled date.
+  const isPinned = (q: Node) => q.mand && q.state === 'open' && (q.isMs ? q.es !== q.drvEs : q.ef !== q.drvEf)
+  /**
+   * Where a link's bound puts its successor once snapped to the SUCCESSOR's calendar (`t`), and where the successor is
+   * (`at`): the link drives when t >= at. The one test behind the longest path, the driving flags and the float paths.
+   */
+  const reach = (type: CpmLink['type'], q: Node, bound: number, mode: 'scheduled' | 'logic' = 'scheduled'): { t: number; at: number } => {
+    const es = mode === 'logic' ? q.logicEs : q.es
+    if (q.isMs) return { t: msSnap(q, bound), at: es }
+    if (type === 'FS' || type === 'SS') return { t: q.c.next(bound), at: q.state === 'progress' ? (mode === 'logic' ? q.logicResume : q.resume) : es }
+    return { t: q.c.next(bound - 1) + 1, at: mode === 'logic' ? q.logicEf : q.ef }
+  }
   const linkFloat: CpmLinkFloat[] | null = input.linkFloat ? [] : null
   for (let i = 0; i < n; i++) {
     const node = nodes[i]
@@ -561,7 +574,13 @@ export function runCpm(input: CpmInput): CpmResult {
       const bound = shift(src, ed.lag, node.c)
       const target = ed.type === 'FS' || ed.type === 'SS' ? (q.state === 'progress' ? q.resume : q.es) : q.ef
       const rff = wdInstants(bound, target, node.c)
-      if (linkFloat) linkFloat.push({ from: node.a.id, to: q.a.id, type: ed.type, lag: ed.lag, freeFloat: rff })
+      if (linkFloat) {
+        const { t, at } = reach(ed.type, q, bound)
+        linkFloat.push({
+          from: node.a.id, to: q.a.id, type: ed.type, lag: ed.lag, freeFloat: rff, driving: t >= at && !isPinned(q),
+          gap: t >= at ? 0 : Math.max(1, wdInstants(t, at, q.c)), order: node.tf * 1e6 - node.ef,
+        })
+      }
       ff = Math.min(ff, rff)
     }
     // No open successors: measured to the project finish, or to the required finish when earlier
@@ -615,7 +634,6 @@ export function runCpm(input: CpmInput): CpmResult {
   // constraint, not its predecessors, drives it (P6 longest path). In 'logic' mode mandatory
   // constraints are judged on the logic dates they overrule, so the walk follows the sequence
   // logic alone would produce.
-  const isPinned = (q: Node) => q.mand && q.state === 'open' && (q.isMs ? q.es !== q.drvEs : q.ef !== q.drvEf)
   // A constraint that can set an early date (P6 ignores start constraints once work has started).
   const softHold = (q: Node) => {
     const k = q.a.constraint
@@ -643,8 +661,6 @@ export function runCpm(input: CpmInput): CpmResult {
       if (mode === 'scheduled' && pinned && !through) { stop = cur; break }
       // In logic mode the pinned activity sits at its logic dates; flag the constraint it overrules.
       if (mode === 'logic' && pinned) held.push(cur)
-      const qEs = mode === 'logic' ? q.logicEs : q.es
-      const qEf = mode === 'logic' ? q.logicEf : q.ef
       let best = -1
       let bestScore = INF
       // the closest non-driving predecessor (for through = true)
@@ -658,11 +674,9 @@ export function runCpm(input: CpmInput): CpmResult {
         if (q.state === 'progress' && startLink && !retained) continue
         const src = ed.type === 'FS' || ed.type === 'FF' ? (mode === 'logic' ? p.logicEf : p.ef) : (mode === 'logic' ? p.logicEs : p.es)
         const bound = shift(src, ed.lag, p.c)
-        let driving: boolean
-        let gap: number
-        if (q.isMs) { const t = msSnap(q, bound); driving = t >= qEs; gap = qEs - t }
-        else if (startLink) { const t = q.c.next(bound); const at = q.state === 'progress' ? (mode === 'logic' ? q.logicResume : q.resume) : qEs; driving = t >= at; gap = at - t }
-        else { const t = q.c.next(bound - 1) + 1; driving = t >= qEf; gap = qEf - t }
+        const { t, at } = reach(ed.type, q, bound, mode)
+        const driving = t >= at
+        const gap = at - t
         const score = p.tf * 1e6 - p.ef
         if (gap < nearGap || (gap === nearGap && near >= 0 && score < nodes[near].tf * 1e6 - nodes[near].ef)) { nearGap = gap; near = ed.from }
         if (mode === 'scheduled' && pinned) continue

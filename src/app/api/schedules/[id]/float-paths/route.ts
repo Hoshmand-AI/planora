@@ -25,11 +25,9 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     const a = byId.get(id)
     return a && { id: a.id, code: a.activityId, name: a.name, start: a.actualStart || a.earlyStart, finish: a.earlyFinish, totalFloat: a.totalFloat }
   }
-  // A link Progress Override ignores cannot move anything, so it ranks nothing.
-  const usable = flagged.map(l => (l.driving === false && (l.freeFloat ?? 1) <= 0 ? { ...l, freeFloat: null } : l))
   return NextResponse.json({
     basisLabel: basisLabel(data.basis, data.editsApplied), dataDate: data.schedule.dataDate,
     to: row(end.id), finished: !!end.actualFinish || end.status === 'complete',
-    paths: floatPaths(usable, end.id).map(p => ({ path: p.path, relativeFloat: p.relativeFloat, joins: p.joins ? row(p.joins) ?? null : null, activities: p.ids.map(row).filter(Boolean) })),
+    paths: floatPaths(flagged, end.id).map(p => ({ path: p.path, relativeFloat: p.relativeFloat, joins: p.joins ? row(p.joins) ?? null : null, activities: p.ids.map(row).filter(Boolean) })),
   })
 })

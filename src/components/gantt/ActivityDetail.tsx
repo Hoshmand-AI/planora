@@ -76,7 +76,7 @@ function Links({ title, links, end, byId, onOpen }: { title: string; links: Gant
                 <span className="w-[52px] flex-shrink-0 tabular-nums text-warm-600">{l.type}{l.lag ? ` ${l.lag > 0 ? '+' : ''}${l.lag}d` : ''}</span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-ink"><span className="tabular-nums text-warm-600">{x.activityId}</span> {x.name}</span>
-                  <span className="block text-caption tabular-nums text-warm-600">{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? `, float ${x.totalFloat}d` : ''}{!l.driving && l.freeFloat != null && l.freeFloat > 0 ? `, ${l.freeFloat}d before it drives` : ''}</span>
+                  <span className="block text-caption tabular-nums text-warm-600">{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? `, float ${x.totalFloat}d` : ''}{!l.driving && l.gap ? `, ${l.gap}d before it drives` : ''}</span>
                 </span>
                 {l.driving && <span className="flex-shrink-0 rounded-full bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">Driving</span>}
               </button>

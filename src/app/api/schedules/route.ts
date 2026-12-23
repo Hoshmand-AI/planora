@@ -86,7 +86,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     const percentComplete = schedulePercentComplete(activities)
 
     // Each link with its free float and whether it drives, from the engine (never worked out from date gaps in the browser).
-    const logic = flagLinks(relationships, data.cpm?.linkFloat, { progressMode: analysis.progressMode, inProgress: new Set(activities.filter(a => a.actualStart && !a.actualFinish).map(a => a.id)) })
+    const logic = flagLinks(relationships, data.cpm?.linkFloat, { progressMode: analysis.progressMode, inProgress: new Set(activities.filter(a => a.actualStart && !a.actualFinish).map(a => a.id)) }).map(({ order: _, ...l }) => l)
 
     return NextResponse.json({
       schedule, activities, relationships: logic, brief, analysis, edits, editedActivityIds,

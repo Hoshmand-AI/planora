@@ -8,6 +8,7 @@ import { makeActivity } from '@/lib/parsers/types'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { completeSchedule } from './complete-schedule'
 import { defaultCalendar } from './calendar'
+import type { WorkCalendar } from './types'
 import { drivingChain, flagLinks } from './driving'
 import { floatPaths } from './float-paths'
 
@@ -64,7 +65,7 @@ describe('driving links', () => {
     expect(flagLinks(rels, null)[0]).toMatchObject({ freeFloat: null, driving: null })
   })
   it('Progress Override: a predecessor of started work does not drive it', () => {
-    const lf = [{ from: act.A.id, to: act.B.id, type: 'FS' as const, lag: 0, freeFloat: -4 }]
+    const lf = [{ from: act.A.id, to: act.B.id, type: 'FS' as const, lag: 0, freeFloat: -4, driving: true, gap: 0, order: 0 }]
     const inProgress = new Set([act.B.id])
     expect(flagLinks([rels[0]], lf, { progressMode: 'override', inProgress })[0].driving).toBe(false)
     expect(flagLinks([rels[0]], lf, { progressMode: 'retained', inProgress })[0].driving).toBe(true)
@@ -79,5 +80,73 @@ describe('driving links', () => {
     // Every step of the Overview's path is a driving link here, unless a constraint holds the activity it leads into.
     for (let i = 1; i < ids.length; i++) if (!held.has(ids[i])) expect(l.some(x => x.predecessorId === ids[i - 1] && x.successorId === ids[i] && x.driving)).toBe(true)
     if (!held.size) { const c = drivingChain(l, ids[ids.length - 1]); for (const id of ids) expect(c.ids.has(id)).toBe(true) }
+  })
+})
+
+// Free float is counted on the predecessor's calendar, so across calendars it says nothing about driving: a 7-day
+// predecessor finishing on Friday has Saturday and Sunday "free" before the Monday start it alone sets.
+describe('mixed calendars', () => {
+  const seven = { ...defaultCalendar(), id: 'cal-7', name: '7-day', workDays: [0, 1, 2, 3, 4, 5, 6] as WorkCalendar['workDays'] }
+  type N = { d: number; cal?: 7; ms?: boolean; k?: [string, string] }
+  const net = (nodes: Record<string, N>, links: [string, string, Relationship['type']?, number?][]) => {
+    const a = Object.fromEntries(Object.entries(nodes).map(([c, n]) => [c, makeActivity('m1', { activityId: c, name: c, duration: n.d, calendarId: n.cal ? seven.id : cal.id, activityType: n.ms ? 'milestone' : 'task', ...(n.k ? { constraintType: n.k[0], constraintDate: n.k[1] } : {}) })])) as Record<string, Activity>
+    const r: Relationship[] = links.map(([p, s, type = 'FS', lag = 0]) => ({ id: `${p}>${s}`, scheduleId: 'm1', predecessorId: a[p].id, successorId: a[s].id, type, lag }))
+    const d = completeSchedule({ activities: Object.values(a), relationships: r, calendars: [cal, seven], defaultCalendarId: cal.id, projectStart: '2026-03-02', projectFinish: null, dataDate: '2026-03-02' })
+    const an = analyzeSchedule({ activities: d.activities, links: r.map(x => ({ from: x.predecessorId, to: x.successorId })), cpm: d.cpm, reportedFinish: null, mustFinishBy: null, dataDate: '2026-03-02' })
+    const names = new Map(Object.values(a).map(x => [x.id, x.activityId]))
+    const l = flagLinks(r, d.cpm!.linkFloat)
+    return { a, d, an, l, name: (id: string) => names.get(id)!, link: (p: string, s: string) => l.find(x => x.predecessorId === a[p].id && x.successorId === a[s].id)!, start: (c: string) => d.cpm!.times[a[c].id].earlyStart }
+  }
+  it.each([5, 6, 7])('a 7-day predecessor of %i days (finishing Fri, Sat or Sun) drives the 5-day successor on Monday', days => {
+    const n = net({ A: { d: days, cal: 7 }, B: { d: 3 } }, [['A', 'B']])
+    expect(n.start('B')).toBe('2026-03-09')
+    expect(n.link('A', 'B')).toMatchObject({ driving: true, gap: 0, freeFloat: 7 - days })
+    expect([...drivingChain(n.l, n.a.B.id).ids].map(n.name).sort()).toEqual(['A', 'B'])
+    expect(floatPaths(n.l, n.a.B.id).map(p => p.ids.map(n.name))).toEqual([['A', 'B']])
+  })
+  it('the reverse: no free float on a 5-day calendar, and yet the link does not drive', () => {
+    // A (5-day) finishes Fri 03/06. C (7-day) finishes Sun 03/08 and sets D (7-day) to Mon 03/09; A alone would give Sat 03/07.
+    const n = net({ A: { d: 5 }, C: { d: 7, cal: 7 }, D: { d: 3, cal: 7 } }, [['A', 'D'], ['C', 'D']])
+    expect(n.start('D')).toBe('2026-03-09')
+    expect(n.link('A', 'D')).toMatchObject({ freeFloat: 0, driving: false, gap: 2 })
+    expect(floatPaths(n.l, n.a.D.id).map(p => [p.relativeFloat, p.ids.map(n.name).join('>')])).toEqual([[0, 'C>D'], [2, 'A']])
+  })
+  it('a milestone, and FF and SS links with lag, are judged on the successor calendar too', () => {
+    const n = net({ A: { d: 6, cal: 7 }, M: { d: 0, ms: true }, S: { d: 4 }, F: { d: 1 } }, [['A', 'M'], ['A', 'S', 'SS', 5], ['A', 'F', 'FF', 1]])
+    for (const s of ['M', 'S', 'F']) expect(n.link('A', s).driving, s).toBe(true)
+  })
+  it('a constraint that sets the date leaves no driving link into it', () => {
+    const n = net({ A: { d: 5, cal: 7 }, B: { d: 3, k: ['SNET', '2026-03-16'] }, C: { d: 5, cal: 7 }, E: { d: 3, k: ['MSO', '2026-03-04'] } }, [['A', 'B'], ['C', 'E']])
+    expect(n.link('A', 'B')).toMatchObject({ driving: false, gap: 5 })
+    expect(n.link('C', 'E')).toMatchObject({ driving: false, gap: 0 }) // overrun: the mandatory start sets the date
+  })
+  it('path 1 into the last activity is the longest path and the Overview driving path', () => {
+    // Procurement and cure run 7 days, field work 5; several joins, two of them ties.
+    const n = net({
+      A: { d: 5, cal: 7 }, B: { d: 12, cal: 7 }, C: { d: 4 }, D: { d: 6, cal: 7 }, E: { d: 3 }, F: { d: 9 }, G: { d: 13, cal: 7 }, H: { d: 5 }, J: { d: 5 }, M: { d: 0, ms: true },
+    }, [['A', 'C'], ['B', 'E'], ['C', 'D'], ['D', 'E'], ['A', 'F'], ['F', 'H'], ['E', 'G'], ['G', 'H'], ['G', 'J'], ['H', 'M'], ['J', 'M']])
+    const last = n.an.drivingPath!.ids[n.an.drivingPath!.ids.length - 1]
+    const paths = floatPaths(n.l, last)
+    expect(n.an.drivingPath!.constraints).toEqual([])
+    expect(n.an.drivingPath!.ids.length).toBeGreaterThan(4)
+    expect(n.an.drivingPath!.ids.some((id, i, all) => i > 0 && (n.l.find(x => x.predecessorId === all[i - 1] && x.successorId === id)!.freeFloat ?? 0) > 0)).toBe(true) // the old test would have cut it
+    expect(paths[0].ids.map(n.name)).toEqual(n.an.drivingPath!.ids.map(n.name))
+    expect(paths[0].ids).toEqual(n.d.cpm!.longestPath)
+    for (const id of paths[0].ids) expect(drivingChain(n.l, last).ids.has(id)).toBe(true)
+  })
+  it('every open activity that starts after the data date has a driving link, unless a constraint holds it', () => {
+    // A deterministic network of 300 activities on two calendars, with every link type and lag.
+    let seed = 7
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
+    const nodes: Record<string, N> = {}, links: [string, string, Relationship['type'], number][] = []
+    for (let i = 0; i < 300; i++) {
+      nodes[`N${i}`] = rnd(12) === 0 ? { d: 0, ms: true } : { d: 1 + rnd(12), ...(rnd(2) ? { cal: 7 as const } : {}) }
+      if (i) for (let k = 0; k < 1 + rnd(3); k++) { const p = rnd(i), t = (['FS', 'FS', 'FS', 'SS', 'FF'] as const)[rnd(5)]; if (!links.some(l => l[0] === `N${p}` && l[1] === `N${i}`)) links.push([`N${p}`, `N${i}`, t, rnd(4) ? 0 : rnd(5)]) }
+    }
+    const n = net(nodes, links)
+    const undriven = Object.keys(nodes).filter(c => n.start(c) > '2026-03-02' && !n.l.some(l => l.successorId === n.a[c].id && l.driving))
+    expect(undriven).toEqual([])
+    const last = n.d.cpm!.longestPath[n.d.cpm!.longestPath.length - 1]
+    expect(floatPaths(n.l, last)[0].ids).toEqual(n.d.cpm!.longestPath)
   })
 })

@@ -202,7 +202,7 @@ function Timeline() {
   const first = chain ? work.filter(a => chain.ids.has(a.id) && !chain.links.some(l => l.successorId === a.id)).sort(comparator(null))[0] : undefined
   const why = !first ? '' : progressOf(first) === 'in_progress' ? 'It is under way, so its remaining work runs from the data date.'
     : first.constraintType && first.constraintDate ? `Its ${first.constraintType} constraint ${fmtDate(first.constraintDate)} sets its date.`
-      : (into.get(first.id) ?? []).some(l => l.freeFloat != null) ? 'None of its predecessors sets its date: a calendar or a constraint does.' : 'It has no unfinished predecessor.'
+      : (into.get(first.id) ?? []).some(l => l.freeFloat != null) ? 'None of its predecessors sets its date: the data date or a constraint does.' : 'It has no unfinished predecessor.'
 
   return (
     <div className="px-5 md:px-8 py-5 md:py-6">

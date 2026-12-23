@@ -95,7 +95,8 @@ describe('critical path report: tied driving branches', () => {
     // Z1 follows its path predecessor by FS (driving), not by the SS listed first.
     const zRow = out.split('\n').find(l => /^\| \d+ \| Z1 \|/.test(l))!
     expect(zRow).toContain('| FS |')
-    expect(out).toContain('## 3. All driving branches to the finish (relationship free float 0)')
+    // The heading no longer says "relationship free float 0": across calendars a driving link can have some (driving.test.ts).
+    expect(out).toContain('## 3. All driving branches to the finish\n')
     expect(out).toMatch(/driven by more than one tied predecessor \(Z1\)/)
     expect(out).toContain('tied branch')
     expect(out).toMatch(/\| Z1 Activity Z1 \| (P1 Activity P1|Q1 Activity Q1) \| FS \| 0 \| tied branch \|/)
