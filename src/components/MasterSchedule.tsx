@@ -5,6 +5,7 @@
 // a person type a contractor date: a standard milestone is pointed at an activity of the contractor's schedule,
 // and the date is read from the newest upload. The owner's own view goes beside it as an "owner forecast".
 
+import { useUploadsUpdated } from '@/components/useBringUpToDate'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
@@ -30,6 +31,8 @@ interface View {
   marking: 'unclassified' | 'cui' | 'classified' | null
   available: Available[]
   canEdit: boolean
+  /** Names of projects an earlier version stored that are being brought up to date */
+  updating?: string[]
 }
 interface PickActivity { code: string; name: string; type: string; milestoneKind: 'start' | 'finish' | null; start: string | null; finish: string | null }
 
@@ -109,6 +112,8 @@ export function MasterSchedule() {
 
   const reload = useCallback(async () => { if (programId) await loadView(programId) }, [programId, loadView])
 
+  useUploadsUpdated(reload)
+
   const master = view?.master ?? null
   const marked = view?.marking === 'cui' || view?.marking === 'classified'
   const sectorNames = useMemo(() => (master ? master.sectors.map(s => s.sector) : []), [master])
@@ -159,6 +164,7 @@ export function MasterSchedule() {
       </div>
 
       {marked && tab !== 'setup' && <Alert tone="warning">This master schedule holds a project marked {view?.marking === 'cui' ? 'CUI' : 'classified'}. It is not offered as CSV, which cannot carry the marking. Mark a printed copy.</Alert>}
+      {view?.updating?.length ? <Alert tone="info">RunF9 is reading {view.updating.length === 1 ? view.updating[0] : `${view.updating.length} projects`} again with the current version. Their dates are left out here until that is done, usually within a minute.</Alert> : null}
       {error ? <Alert tone="error">{error}</Alert> : null}
       {notice ? <Alert tone="success">{notice}</Alert> : null}
 

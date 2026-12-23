@@ -90,9 +90,9 @@ export function headerFinishNote(p: Pick<FinishPosition, 'separate' | 'projectFi
   return `${p.separate ? `RunF9 calculates the last activity${p.lastActivity ? ` (${p.lastActivity.code})` : ''} finishing ${fmtDate(own)}` : `RunF9's recalculated forecast finish is ${fmtDate(own)}`}${basis}; the file's header says ${fmtDate(file)}.`
 }
 
-/** That note as an import warning, and how a stored one is recognised, to say the current finish when it is read. */
+/** That note as an import warning, and how a stored one is recognised (its first wording too), to say the current finish when it is read. */
 export const headerFinishWarning = (note: string): string => `${note} RunF9 reports its own dates.`
-export const HEADER_NOTE = /; the file's header says [^;]*\. RunF9 reports its own dates\.$/
+export const HEADER_NOTE = /; the file's header says [^;]*\. RunF9 reports its own dates\.$|^The file's header finish is [^;]*; RunF9's recalculated forecast finish is [^;]*\. RunF9 reports its own forecast\.$/
 
 /** The position in one line for a model's context: every date with the activity it belongs to. */
 export function finishFacts(p: FinishPosition): string {

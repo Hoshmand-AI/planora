@@ -53,14 +53,19 @@ export interface ProjectInput {
   latest: UploadRef | null
   /** The upload before the newest one */
   previous: UploadRef | null
-  /** The project's stored baseline upload */
+  /** The baseline the project is measured against (its version names one the file carries) */
   baseline: UploadRef | null
   /** The reviewer asked for the newest upload to be revised and resubmitted */
   latestRejected: boolean
   /** Activities by activity ID, for the mapped IDs only */
   latestActs: Record<string, ActivityDates>
   previousActs: Record<string, ActivityDates>
-  baselineActs: Record<string, ActivityDates>
+  /** That baseline's dates by activity ID, as the project's own page uses them; null = the newest file's own target dates */
+  baselineDates: { starts: Record<string, string>; finishes: Record<string, string> } | null
+  /** No work has started and the baseline is the file's own planned dates: a difference from them is not a slip (as on the project's own page) */
+  noSlip?: boolean
+  /** Stored by an earlier version and not brought up to date yet: no date of it is shown */
+  updating?: boolean
 }
 
 /** How current a project's contractor data is. */
@@ -235,19 +240,11 @@ export function readDate(a: ActivityDates, use: 'start' | 'finish'): { date: str
   return use === 'start' ? finish : start
 }
 
-/** The baseline date for the same mapping: from the baseline upload when the project has one, else the file's own target. */
-function baselineDate(ref: MappedRef, latest: ActivityDates | undefined, base: ActivityDates | undefined, hasBaselineUpload: boolean): string | null {
-  if (hasBaselineUpload) {
-    if (!base) return null
-    // A baseline upload's own early dates are the plan it set.
-    const d = ref.use === 'start' ? day(base.earlyStart) ?? day(base.actualStart) : day(base.earlyFinish) ?? day(base.actualFinish)
-    if (d || base.type !== 'milestone') return d
-    return ref.use === 'start' ? day(base.earlyFinish) ?? day(base.actualFinish) : day(base.earlyStart) ?? day(base.actualStart)
-  }
-  if (!latest) return null
-  const d = ref.use === 'start' ? day(latest.baselineStart) : day(latest.baselineFinish)
-  if (d || latest.type !== 'milestone') return d
-  return ref.use === 'start' ? day(latest.baselineFinish) : day(latest.baselineStart)
+/** The baseline date for the same mapping: of the baseline the project is measured against, else the file's own target. */
+function baselineDate(ref: MappedRef, latest: ActivityDates, dates: ProjectInput['baselineDates']): string | null {
+  const start = day(dates ? dates.starts[ref.code] : latest.baselineStart), finish = day(dates ? dates.finishes[ref.code] : latest.baselineFinish)
+  const d = ref.use === 'start' ? start : finish
+  return d || latest.type !== 'milestone' ? d : ref.use === 'start' ? finish : start
 }
 
 /** How current a project's data is on the day the master is read. */
@@ -262,22 +259,23 @@ export function dataStatus(latest: UploadRef | null, rejected: boolean, asOf: st
 }
 
 function buildRow(p: ProjectInput, dictionary: DictMilestone[], phases: string[], asOf: string): MasterRow {
+  const variance = (baseline: string | null, date: string | null) => { const d = date && baseline ? daysBetween(baseline, date) : null; return d && p.noSlip ? null : d }
   const { status, ageDays } = dataStatus(p.latest, p.latestRejected, asOf)
   const cells: MasterCell[] = dictionary.map(m => {
     const ref = p.mapping[m.key] ?? null
     const of = p.ownerForecasts[m.key] ?? null
     const a = ref && p.latest ? p.latestActs[ref.code] : undefined
     if (!ref || !a) {
-      return { key: m.key, mapped: ref, missing: !!ref && !!p.latest, activityName: null, date: null, actual: false, baseline: null, previous: null,
+      return { key: m.key, mapped: ref, missing: !!ref && !!p.latest && !p.updating, activityName: null, date: null, actual: false, baseline: null, previous: null,
         varianceDays: null, movedDays: null, totalFloat: null, critical: false, ownerForecast: of, ownerGapDays: null }
     }
     const { date, actual } = readDate(a, ref.use)
-    const baseline = baselineDate(ref, a, p.baselineActs[ref.code], !!p.baseline && p.baseline.id !== p.latest?.id)
+    const baseline = baselineDate(ref, a, p.baselineDates)
     const prevAct = p.previous ? p.previousActs[ref.code] : undefined
     const previous = prevAct ? readDate(prevAct, ref.use).date : null
     return {
       key: m.key, mapped: ref, missing: false, activityName: a.name, date, actual, baseline, previous,
-      varianceDays: date && baseline ? daysBetween(baseline, date) : null,
+      varianceDays: variance(baseline, date),
       movedDays: date && previous ? daysBetween(previous, date) : null,
       totalFloat: actual ? null : a.totalFloat, critical: !actual && a.isCritical,
       ownerForecast: of, ownerGapDays: of && date ? daysBetween(date, of.date) : null,
@@ -291,7 +289,7 @@ function buildRow(p: ProjectInput, dictionary: DictMilestone[], phases: string[]
     const dated = own.filter(c => c.date)
     return { phase, start, finish, baselineStart, baselineFinish,
       done: dated.length > 0 && dated.length === own.length && dated.every(c => c.actual), started: dated.some(c => c.actual),
-      varianceDays: finish && baselineFinish ? daysBetween(baselineFinish, finish) : null }
+      varianceDays: variance(baselineFinish, finish) }
   })
   const withDates = spans.filter(s => s.start || s.finish)
   const currentPhase = withDates.find(s => !s.done)?.phase ?? (withDates.length ? withDates[withDates.length - 1].phase : null)

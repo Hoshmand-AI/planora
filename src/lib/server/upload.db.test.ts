@@ -41,6 +41,16 @@ function xer(project: string, tasks: Task[], o: { dataDate?: string; baseline?: 
     '%T\tTASK', '%F\ttask_id\tproj_id\ttask_code\ttask_name\ttask_type\tstatus_code\ttarget_drtn_hr_cnt\tremain_drtn_hr_cnt\tact_start_date\tact_end_date\tearly_start_date\tearly_end_date\ttarget_start_date\ttarget_end_date', ...rows, ...base,
     '%T\tTASKPRED', '%F\ttask_pred_id\ttask_id\tpred_task_id\tproj_id\tpred_proj_id\tpred_type\tlag_hr_cnt', ...tasks.slice(1).map((_, i) => ['%R', i + 1, 101 + i, 100 + i, 1, 1, 'PR_FS', 0].join('\t')), '%E'].join('\r\n')
 }
+/** One P6 file with two projects: the second is P6's copy of the first (same activity codes, its own task ids and dates). */
+function twoProjects(a: string, b: string, first: Task[], second: Task[], dates: [string, string]): string {
+  const rows = (text: string, table: string) => text.split('\r\n%T\t').find(t => t.replace('%T\t', '').startsWith(`${table}\r\n`))!.split('\r\n').filter(r => r.startsWith('%R'))
+  const one = xer(a, first, { dataDate: dates[0] }), two = xer(b, second, { dataDate: dates[1] })
+  const copied = {
+    PROJECT: rows(two, 'PROJECT').map(r => r.replace('%R\t1\t', '%R\t2\t')), TASK: rows(two, 'TASK').map(r => r.replace(/^%R\t(\d+)\t1\t/, (_, id) => `%R\t${Number(id) + 400}\t2\t`)),
+    TASKPRED: rows(two, 'TASKPRED').map(r => r.split('\t')).map(([, id, task, pred, , , ...rest]) => ['%R', Number(id) + 400, Number(task) + 400, Number(pred) + 400, 2, 2, ...rest].join('\t')),
+  }
+  return Object.entries(copied).reduce((text, [table, add]) => { const last = rows(one, table).at(-1)!; return text.replace(last, [last, ...add].join('\r\n')) }, one)
+}
 const WORK = ['Excavate', 'Footings', 'Steel', 'Roofing', 'Framing', 'Drywall', 'Paint', 'Punch list'].map((name, i): Task => ({ id: `T${100 + i * 10}`, name, days: 5 }))
 const named = (p: string) => `${p}-${run}`
 
@@ -451,5 +461,230 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       expect(onSave).toBeNull()
       expect(await of([one.id, two.data.schedule.id])).toEqual([ws.id, ws.id])
     }
+  })
+
+  describe('an upload an earlier version stored', () => {
+    type Loaded = { schedule: import('@/lib/db').Schedule; analysis: import('@/lib/analysis/schedule-analysis').ScheduleAnalysis; metrics: Record<string, any>; activities: import('@/lib/db').Activity[] } // eslint-disable-line @typescript-eslint/no-explicit-any
+    const load = async (id: string) => (await req('GET', `?id=${id}`)).data as Loaded
+    /** Four-hour shifts: P6 fits two in a day; the earlier version rounded each up to a whole one. */
+    const SHIFTS = WORK.map((t, i): Task => ({ ...t, days: i < 6 ? 0.5 : 5 }))
+    /** What the earlier version left: whole days, no options, its own dates and no number for the engine. */
+    const age = async (id: string) => {
+      const s = (await db.getScheduleById(id, org))!, acts = (await db.getActivities(id)).map(a => ({ ...a, duration: Math.ceil(a.duration), remainingDuration: Math.ceil(a.remainingDuration), durationMinutes: null, remainingMinutes: null }))
+      const { engine: _, ...analysis } = s.analysis!
+      await db.withTransaction(async q => {
+        await db.replaceActivities(id, org, acts, q)
+        await q('UPDATE relationships SET lag_minutes=NULL WHERE schedule_id=$1', [id])
+        await q(`UPDATE schedules SET schedule_options=NULL, analysis=$2, project_finish='2026-12-31', variance_days=99, version_typed=NULL WHERE id=$1`, [id, JSON.stringify({ ...analysis, forecastFinish: '2026-12-31', varianceDays: 99, status: 'at_risk' })])
+      })
+    }
+    const refresh = async () => (await import('@/app/api/schedules/refresh/route')).POST(new NextRequest('http://localhost/api/schedules/refresh', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })).then(r => r.json())
+    const audits = async (id: string) => (await db.query(`SELECT detail, actor_email FROM audit_events WHERE target_id=$1 AND action='schedule.reread' ORDER BY seq`, [id])).rows
+
+    it('is read again from its original, once, and everything attached stays', async () => {
+      const p = named('OLD'), s = (await send('o.xer', xer(p, SHIFTS), { version: 'September' })).data.schedule, right = await load(s.id)
+      const pour = right.activities.find(a => a.activityId === 'T160')!
+      await db.addScheduleEdits(s.id, A, [{ id: randomUUID(), change: { kind: 'duration', activityId: pour.id, remaining: 3 }, reason: 'Second crew', by: 'u', at: new Date().toISOString() }])
+      await db.saveScheduleRiskInputs(s.id, A, { ranges: [{ activityId: pour.id, optimistic: 3, mostLikely: 5, pessimistic: 9 }], events: [] }, 'u')
+      await db.setActivityCategory(A, s.id, pour.id, 'demolition')
+      await (await import('./audit')).audit({ action: 'schedule.activity_category', orgId: A, targetType: 'schedule', targetId: s.id, detail: { activityId: pour.id } })
+      await age(s.id)
+
+      // Until then the lists show no date or status of it, only that it is being updated.
+      const listed = (await req('GET', '')).data.schedules.find((x: { id: string }) => x.id === s.id)
+      expect(listed).toMatchObject({ updating: true, projectFinish: null, varianceDays: null })
+      expect(listed.analysis.status).toBeUndefined()
+      const { buildPortfolio } = await import('@/lib/planning/portfolio')
+      expect(buildPortfolio([], [(await db.getScheduleById(s.id, A))!]).rows[0]).toMatchObject({ updating: true, finish: null, gapDays: null, status: 'not_started' })
+
+      // Several at once, by whichever way they come: one of them does it.
+      await Promise.all([load(s.id), refresh(), load(s.id), refresh()])
+      const now = await load(s.id)
+      expect(now.metrics.forecastFinish).toBe(right.metrics.forecastFinish)
+      expect(now.analysis).toMatchObject({ engine: 2, reread: { from: 'file' } })
+      expect(now.activities.map(a => [a.id, a.activityId, a.earlyStart, a.earlyFinish, a.totalFloat, a.durationMinutes])).toEqual(right.activities.map(a => [a.id, a.activityId, a.earlyStart, a.earlyFinish, a.totalFloat, a.durationMinutes]))
+      expect(now.activities.find(a => a.id === pour.id)!.category).toBe('demolition')
+      expect(now.schedule).toMatchObject({ id: s.id, version: 'September', activityCount: 8, relationshipCount: 7 })
+      expect(now.schedule.uploadedAt).toEqual(right.schedule.uploadedAt)
+      expect((await req('GET', `?id=${s.id}&basis=scenario&view=summary`)).data.metrics.editsCount).toBe(1)
+      expect((await db.getScheduleRiskInputs(s.id, A)).ranges[0].activityId).toBe(pour.id)
+      expect(await audits(s.id)).toEqual([{ actor_email: 'system', detail: expect.objectContaining({ why: 'new_version', activities: { before: 8, after: 8, removed: 0 }, before: expect.objectContaining({ varianceDays: 99 }) }) }])
+      expect((await refresh()).refreshed).toEqual([])
+    }, 20_000)
+
+    it('is brought up to date after the upload it is measured against', async () => {
+      const p = named('OLDSER')
+      const one = (await send('1.xer', xer(p, SHIFTS), { version: 'Baseline' })).data.schedule
+      const two = (await send('2.xer', xer(p, SHIFTS.map(t => ({ ...t, days: t.days * 2 })), { dataDate: '2026-03-09' }))).data.schedule
+      await age(one.id); await age(two.id)
+      expect((await load(two.id)).metrics.varianceDays).toBe(two.varianceDays)
+      expect((await db.getScheduleById(one.id, A))!.analysis!.engine).toBe(2)
+      // Another organization starts nothing here.
+      await age(two.id); org = B
+      expect((await refresh()).refreshed).toEqual([])
+      org = A
+    })
+
+    it('without its original, keeps the stored rows, calculates them once and says so', async () => {
+      const s = (await send('k.xer', xer(named('KEPT'), SHIFTS))).data.schedule
+      await age(s.id)
+      await db.query('DELETE FROM schedule_files WHERE schedule_id=$1', [s.id])
+      const now = await load(s.id)
+      expect(now.analysis).toMatchObject({ engine: 2, reread: { from: 'stored', reason: 'no_original' } })
+      expect(now.metrics.reread).toEqual({ note: expect.stringMatching(/from what an earlier version of RunF9 stored, because RunF9 has no copy of its original file\..*can differ from P6/), again: false, accept: false })
+      // Six shifts of a whole day each, then two weeks: what the stored rows give, in the activity table as on screen.
+      expect(now.metrics.forecastFinish).toBe('2026-03-23')
+      expect((await db.getActivities(s.id)).map(a => a.earlyFinish).sort().at(-1)).toBe('2026-03-23')
+      expect(await audits(s.id)).toHaveLength(1)
+      await load(s.id)
+      expect(await audits(s.id)).toHaveLength(1)
+    })
+
+    it('keeps its rows when something points at an activity the file no longer gives', async () => {
+      const s = (await send('u.xer', xer(named('INUSE'), WORK))).data.schedule, acts = await db.getActivities(s.id)
+      await db.query(`UPDATE activities SET activity_id='X1', source_id='x1', name='Site setup' WHERE id=$1`, [acts[0].id])
+      await db.addScheduleEdits(s.id, A, [{ id: randomUUID(), change: { kind: 'duration', activityId: acts[0].id, remaining: 2 }, reason: 'Known crew', by: 'u', at: new Date().toISOString() }])
+      await age(s.id)
+      expect((await load(s.id)).analysis.reread).toMatchObject({ from: 'stored', reason: 'in_use' })
+      expect((await req('GET', `?id=${s.id}&basis=scenario`)).data.edits).toEqual([expect.objectContaining({ status: 'applied' })])
+      // Nothing points at it: the file is followed.
+      await db.query('DELETE FROM schedule_edits WHERE schedule_id=$1', [s.id])
+      await age(s.id)
+      expect((await load(s.id)).activities.map(a => a.activityId)).toEqual(WORK.map(t => t.id))
+    })
+
+    it('the same file uploaded again is read in place, not added as a copy', async () => {
+      const p = named('AGAINOLD'), text = xer(p, SHIFTS), s = (await send('t.xer', text)).data.schedule, right = (await load(s.id)).metrics.forecastFinish
+      await age(s.id)
+      const again = (await send('t.xer', text)).data
+      expect(again).toMatchObject({ duplicate: true, reread: true, schedule: { id: s.id, projectFinish: right }, warning: expect.stringMatching(/no new update was created\. RunF9 read it again and updated that upload/) })
+      expect(again.warning).not.toMatch(/Delete/)
+      expect(await stored(p)).toHaveLength(1)
+    })
+
+    it.each([['more activities', 8, false], ['as many, stored by an earlier version', 7, true]])('another project of the same P6 file is its own upload, not the same one again (%s)', async (_, tasks, old) => {
+      const [a, b] = [named(`JOBA${tasks}`), named(`JOBB${tasks}`)], text = twoProjects(a, b, SHIFTS.slice(0, 7), SHIFTS.slice(0, tasks as number).map(t => ({ ...t, days: t.days * 2 })), ['2026-03-02', '2026-03-09'])
+      const one = (await send('two.xer', text, { projectId: '1', version: 'Baseline' })).data.schedule, was = await load(one.id)
+      if (old) await age(one.id)
+      const asked = (await send('two.xer', text, { projectId: '2', ask: 'true' })).data
+      expect(asked.questions.updateOf).toMatchObject({ reason: 'suggested', suggested: one.id })
+      const two = (await send('two.xer', text, { projectId: '2', ask: 'true', seriesOf: one.id, confirmSeries: 'true' })).data
+      expect(two.duplicate).toBeUndefined()
+      expect(two.schedule).toMatchObject({ version: 'Update 1', dataDate: '2026-03-09', activityCount: tasks })
+      expect(two.schedule.id).not.toBe(one.id)
+      const kept = await load(one.id)
+      expect([kept.schedule.version, kept.schedule.dataDate, kept.metrics.forecastFinish, kept.activities.map(x => [x.id, x.sourceId, x.earlyFinish])]).toEqual(['Baseline', '2026-03-02', was.metrics.forecastFinish, was.activities.map(x => [x.id, x.sourceId, x.earlyFinish])])
+      // Each of the two is recognized when it is sent again, and both stay what they are.
+      for (const ids of [true, false]) {
+        await age(one.id); await age(two.schedule.id)
+        // The first versions did not store P6's own task ids: there the data date tells the copies apart.
+        if (!ids) await db.query('UPDATE activities SET source_id=NULL WHERE schedule_id = ANY($1::text[])', [[one.id, two.schedule.id]])
+        for (const [projectId, id] of [['2', two.schedule.id], ['1', one.id]]) expect((await send('two.xer', text, { projectId, seriesOf: one.id })).data).toMatchObject({ duplicate: true, reread: true, schedule: { id, dataDate: projectId === '1' ? '2026-03-02' : '2026-03-09' } })
+      }
+      expect(await stored(a)).toHaveLength(2)
+      expect((await load(one.id)).metrics.forecastFinish).toBe(was.metrics.forecastFinish)
+    }, 30_000)
+
+    it('a file that gives fewer activities now: a person can accept that reading, in place', async () => {
+      const p = named('FEWER'), text = xer(p, SHIFTS), s = (await send('f.xer', text)).data.schedule, acts = await db.getActivities(s.id)
+      const extra = { ...acts[0], id: randomUUID(), activityId: 'NOTE1', sourceId: 'x9', name: 'Legend' }
+      const more = async () => { await age(s.id); const rows = [...await db.getActivities(s.id), extra]; await db.withTransaction(q => db.replaceActivities(s.id, A, rows, q)); await db.query('UPDATE schedules SET activity_count=9 WHERE id=$1', [s.id]) }
+      const again = async (body: object) => (await (await import('@/app/api/schedules/[id]/reread/route')).POST(new NextRequest(`http://localhost/api/schedules/${s.id}/reread`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), { params: Promise.resolve({ id: s.id }) })).json()
+      await more()
+      const kept = await load(s.id)
+      expect(kept.activities).toHaveLength(9)
+      expect(kept.metrics.reread).toEqual({ note: expect.stringMatching(/finds only 8 activities in its original file, fewer than were stored\..*choose "Use the new reading" on the Overview\.$/), again: false, accept: true })
+      // The same file sent again says how, and adds no copy.
+      expect((await send('f.xer', text)).data).toMatchObject({ duplicate: true, reread: false, warning: expect.stringMatching(/choose "Use the new reading"/) })
+      expect(await stored(p)).toHaveLength(1)
+      // Not while something points at what would go.
+      await db.addScheduleEdits(s.id, A, [{ id: randomUUID(), change: { kind: 'duration', activityId: extra.id, remaining: 2 }, reason: 'Known crew', by: 'u', at: new Date().toISOString() }])
+      expect(await again({ accept: true })).toMatchObject({ from: 'stored', note: expect.stringMatching(/Once nothing refers to them any more/) })
+      expect((await load(s.id)).metrics.reread).toMatchObject({ again: true, accept: false })
+      await db.query('DELETE FROM schedule_edits WHERE schedule_id=$1', [s.id])
+      expect(await again({})).toMatchObject({ from: 'stored' })
+      expect(await again({ accept: true })).toEqual({ from: 'file', note: null })
+      expect((await load(s.id)).activities.map(x => x.id)).toEqual(acts.map(x => x.id))
+    }, 20_000)
+
+    it('a label a person typed is recognized from the audit log; for the others the Overview asks once', async () => {
+      const p = named('ASK'), started = SHIFTS.map((t, i) => (i ? t : { ...t, start: '2026-03-02', finish: '2026-03-02' }))
+      const baseline = Object.fromEntries(WORK.map((t, i) => [t.id, [`2026-03-${String(2 + i * 3).padStart(2, '0')}`, `2026-03-${String(4 + i * 3).padStart(2, '0')}`] as [string, string]]))
+      const one = (await send('1.xer', xer(p, started), { version: 'Baseline' })).data.schedule
+      const two = (await send('2.xer', xer(p, started, { dataDate: '2026-03-09', baseline }))).data.schedule
+      await age(one.id); await age(two.id)
+      const metrics = async () => (await load(two.id)).metrics
+      expect(await metrics()).toMatchObject({ baseline: expect.stringMatching(/P6 project baseline/), baselineChoice: { upload: { id: one.id, label: 'Baseline' }, embedded: { name: expect.stringMatching(/- B1$/) } } })
+      expect((await req('PATCH', '', { id: one.id, versionTyped: 'yes' })).status).toBe(400)
+      await req('PATCH', '', { id: one.id, versionTyped: true })
+      expect(await metrics()).toMatchObject({ baseline: expect.stringMatching(/Update 0 'Baseline'/), baselineChoice: null })
+      await req('PATCH', '', { id: one.id, versionTyped: false })
+      expect(await metrics()).toMatchObject({ baseline: expect.stringMatching(/P6 project baseline/), baselineChoice: null })
+      // Relabelled by hand before the upgrade: the migration finds it.
+      const { MIGRATIONS } = await import('@/lib/migrations'), upgrade = () => db.query(MIGRATIONS.find(m => m.id === 35)!.sql)
+      const typed = async () => (await db.getScheduleById(one.id, A))!.versionTyped
+      await db.query(`UPDATE schedules SET version='September', version_typed=NULL WHERE id=$1`, [one.id])
+      await upgrade()
+      expect(await typed()).toBeNull()
+      await req('PATCH', '', { id: one.id, version: 'Baseline' })
+      await db.query('UPDATE schedules SET version_typed=NULL WHERE id=$1', [one.id])
+      await upgrade()
+      expect(await typed()).toBe(true)
+    }, 20_000)
+
+    it('the master schedule measures as the project\'s own page does, also after a data date is set', async () => {
+      const programs = await import('./programs'), by = { userId: `u_${A}`, name: 'Uma' }
+      const end = (t: Task[]): Task[] => t.map((x, i) => (i === t.length - 1 ? { ...x, name: 'Substantial Completion' } : x))
+      const started = end(WORK.map((t, i) => (i ? t : { ...t, start: '2026-03-02', remaining: 3 })))
+      const baseline = Object.fromEntries(WORK.map((t, i) => [t.id, [`2026-03-${String(2 + i * 3).padStart(2, '0')}`, `2026-03-${String(4 + i * 3).padStart(2, '0')}`] as [string, string]]))
+      const series = async (p: string, second: string) => { await send('1.xer', xer(p, started, { dataDate: '2026-03-04' })); return (await send('2.xer', second)).data.schedule.id as string }
+      const later = started.map((t, i) => (i === 3 ? { ...t, days: 15 } : t))
+      const embedded = await series(named('MA'), xer(named('MA'), later, { dataDate: '2026-03-11', baseline })), first = await series(named('MB'), xer(named('MB'), later, { dataDate: '2026-03-11' }))
+      const sheet = (await send('m.csv', `Activity ID,Activity Name,Duration,Start,Finish,Actual Start,Predecessors,% Complete\nM${run}1,Pour,10,2026-03-02,2026-03-13,2026-03-02,,40\nM${run}2,Substantial Completion,0,2026-03-13,2026-03-13,,M${run}1,0\n`, { dataDate: '' })).data.schedule.id
+      const planned = (await send('n.csv', `Activity ID,Activity Name,Duration,Start,Finish,Predecessors,Baseline Start,Baseline Finish\nN${run}1,Pour,5,2026-10-05,2026-10-09,,2026-09-28,2026-10-02\nN${run}2,Substantial Completion,0,2026-10-09,2026-10-09,N${run}1,2026-10-02,2026-10-02\n`, { dataDate: '2026-10-05' })).data.schedule.id
+      const made = await programs.buildProgramFromSchedules(A, `Prog ${run}`, [embedded, first, sheet, planned], by)
+      if (!made || made === 'none') throw new Error('no program')
+      const key = made.program.dictionary[0].key
+      for (const x of (await programs.loadMaster(A, made.program.id, '2026-03-12'))!.projects) await programs.updateProgramProject(A, made.program.id, x.id, { mapping: { [key]: { code: (await load(x.scheduleId!)).analysis.finishMilestone!.code, use: 'finish' } } })
+      const check = async (id: string) => {
+        const view = (await programs.loadMaster(A, made.program.id, '2026-03-12'))!, row = view.master.rows[view.projects.findIndex(p => p.scheduleId === id)], own = (await load(id)).analysis
+        const cell = row.cells.find(c => c.mapped?.code === own.finishMilestone!.code)!
+        expect([cell.date, cell.baseline, cell.varianceDays]).toEqual([own.finishMilestone!.forecastFinish, own.finishMilestone!.baselineFinish, own.varianceDays])
+        return own
+      }
+      expect((await check(embedded)).baseline!.source).toBe('p6_embedded')
+      const late = await check(first)
+      expect([late.baseline!.label, late.varianceDays! > 0]).toEqual(['First upload', true])
+      await check(sheet)
+      // Not started: the file's planned dates are shown, and a difference from them is not a slip.
+      const plan = await check(planned)
+      expect([plan.varianceDays, plan.finishMilestone!.baselineFinish, plan.varianceBasis]).toEqual([null, '2026-10-02', expect.stringMatching(/^No work has started/)])
+      const master = (await programs.loadMaster(A, made.program.id, '2026-03-12'))!, idle = master.master.rows[master.projects.findIndex(p => p.scheduleId === planned)]
+      expect([idle.finishVarianceDays, idle.baseline!.version, ...idle.phases.map(p => p.varianceDays).filter(v => v !== null)]).toEqual([null, 'Dates in the file (no work has started, so no slip is reported)'])
+      await req('PATCH', '', { id: sheet, dataDate: '2026-03-16' })
+      expect((await check(sheet)).forecastFinish).toBe('2026-03-23')
+      // Stored by an earlier version, its dates are left out until it is up to date.
+      await age(first)
+      const view = (await programs.loadMaster(A, made.program.id, '2026-03-12'))!
+      expect(view.updating).toHaveLength(1)
+      expect(view.master.rows[view.projects.findIndex(p => p.scheduleId === first)].cells.every(c => !c.date && !c.missing)).toBe(true)
+    }, 30_000)
+  })
+
+  it('deleting the upload a project is measured against says so, also when only its label made it the baseline', async () => {
+    const remove = async (id: string) => (await route.DELETE(new NextRequest(`http://localhost/api/schedules?id=${id}`, { method: 'DELETE' }))).json()
+    const p = named('GONE'), up = async (n: number, version = '') => (await send(`${n}.xer`, xer(p, WORK.map(t => ({ ...t, days: t.days + n })), { dataDate: `2026-03-0${2 + n}` }), { version })).data.schedule
+    const base = await up(0), one = await up(1), two = await up(2)
+    expect([base.version, two.varianceDays > 0]).toEqual(['Baseline', true])
+    expect(await remove(one.id)).toEqual({ success: true })
+    const three = await up(3)
+    expect((await remove(base.id)).warning).toBe(`${three.version} and 1 other upload of this project were measured against it. ${three.version} has no baseline now, so its variance is not measured.`)
+    // Chosen for the project, with another upload to fall back on.
+    const q = named('ROLE'), of = async (n: number, version: string) => (await send(`q${n}.xer`, xer(q, WORK.map(t => ({ ...t, days: t.days + n })), { dataDate: `2026-03-0${2 + n}` }), { version })).data.schedule
+    await of(0, 'Baseline'); const chosen = await of(1, 'Rebaseline')
+    await of(2, 'May')
+    const { setScheduleRoles } = await import('./schedule-roles'), { registerKey } = await import('./register')
+    await setScheduleRoles(A, registerKey(chosen), { baselineScheduleId: chosen.id, comparisonScheduleId: null }, null)
+    expect((await remove(chosen.id)).warning).toMatch(/^It was kept as the project's baseline\. Choose another upload under "Kept for this project"\. May was measured against it\. May is now measured against Update 0 'Baseline' uploaded/)
   })
 })

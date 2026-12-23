@@ -61,6 +61,8 @@ export interface ResolvedBaseline {
   designated: boolean
   /** True when nobody chose this upload: it is the project's first one, labelled by RunF9 */
   automatic?: boolean
+  /** True when RunF9 cannot tell whether somebody chose it (an upload from before that was recorded): `automatic` is then a guess */
+  undecided?: boolean
   /** activity code -> baseline start / finish */
   starts: Record<string, string>
   finishes: Record<string, string>
@@ -94,7 +96,7 @@ function uploadHeader(label: string, seriesIndex: number | null, uploadedAt: str
 export function baselineFromUpload(
   base: Pick<Schedule, 'id' | 'version' | 'dataDate' | 'uploadedAt'> & { analysis?: Schedule['analysis'] },
   activities: Activity[],
-  opts: { seriesIndex?: number | null; designated?: boolean; automatic?: boolean } = {},
+  opts: { seriesIndex?: number | null; designated?: boolean; automatic?: boolean; /** Only some of its activities are given */ partial?: boolean } = {},
 ): ResolvedBaseline | null {
   const starts: Record<string, string> = {}
   const finishes: Record<string, string> = {}
@@ -107,7 +109,7 @@ export function baselineFromUpload(
   }
   const bfm = base.analysis?.finishMilestone
   if (bfm?.code && bfm.forecastFinish && bfm.code in finishes) finishes[bfm.code] = day(bfm.forecastFinish)!
-  if (!Object.keys(finishes).length) return null
+  if (!Object.keys(finishes).length && !opts.partial) return null
   const seriesIndex = opts.seriesIndex ?? null
   const designated = !!opts.designated
   return {

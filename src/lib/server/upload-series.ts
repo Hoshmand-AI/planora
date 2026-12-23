@@ -71,6 +71,34 @@ export async function likelyProject(orgId: string, activities: FileActivity[], s
   return matches.filter(looksLikeUpdate).sort((a, b) => score(b) - score(a))[0] ?? null
 }
 
+/* ─── The same upload again ─────────────────────────── */
+
+type Identity = Pick<Activity, 'activityId'> & { sourceId?: string | null }
+/**
+ * How much of a stored schedule is in this project of its file, 0 to 1. Copies of a project share their activity codes;
+ * P6's own task id tells them apart, so the codes only count where one side has no ids.
+ */
+export function projectShare(stored: Identity[], file: Identity[]): number {
+  const known = stored.filter(a => a.sourceId), byId = known.length > 0 && file.some(a => a.sourceId)
+  const has = new Set(file.map(a => (byId ? a.sourceId : a.activityId))), of = byId ? known : stored
+  return of.length ? of.filter(a => has.has((byId ? a.sourceId : a.activityId)!)).length / of.length : 0
+}
+
+export interface UploadedFile { sha256: string; activities: Identity[]; dataDate: string | null; /** The file holds more than one project, baselines included */ severalProjects: boolean }
+/** Those of `ids` that are this very upload: the same bytes and, for a P6 file with several projects, the same project of it. */
+export async function sameUploads(orgId: string, file: UploadedFile, ids: string[]): Promise<string[]> {
+  const same = await findScheduleFilesBySha(orgId, file.sha256, ids)
+  if (!same.length || !file.severalProjects) return same
+  const res = await query(`SELECT a.schedule_id, a.activity_id, a.source_id, s.data_date, s.data_date_entered FROM activities a JOIN schedules s ON s.id = a.schedule_id
+    WHERE s.org_id=$1 AND a.schedule_id = ANY($2::text[])`, [orgId, same])
+  return same.filter(id => {
+    const rows = res.rows.filter(r => String(r.schedule_id) === id), stored = rows.map(r => ({ activityId: String(r.activity_id ?? ''), sourceId: (r.source_id as string) ?? null }))
+    // Without P6's ids a copy looks the same: its data date has to be the same too.
+    const dated = stored.some(a => a.sourceId) || rows[0]?.data_date_entered || !rows[0]?.data_date || String(rows[0].data_date).slice(0, 10) === file.dataDate?.slice(0, 10)
+    return dated && projectShare(stored, file.activities) >= LOW_MATCH
+  })
+}
+
 /* ─── Choosing ──────────────────────────────────────── */
 
 export interface SeriesChoice extends Match { /** The file's Project ID is this project's */ sameId: boolean }
@@ -103,7 +131,7 @@ export interface SeriesInput {
   orgId: string
   /** The project key the file itself carries, and how the file spells it */
   fileKey: string | null; fileProject: string | null
-  activities: FileActivity[]; sourceType: string; sha256: string
+  activities: FileActivity[]; sourceType: string; sha256: string; dataDate: string | null; severalProjects: boolean
   /** The project the person added it to */
   joined?: Schedule
   separate: boolean
@@ -144,7 +172,7 @@ export async function chooseSeries(i: SeriesInput): Promise<SeriesDecision> {
     const { joined } = i
     const projectKey = joined.projectKey ?? `upload:${joined.id}`
     const namesakes = joined.projectKey ? await getScheduleSeries(i.orgId, projectKey) : [joined]
-    if (i.confirmed || (await findScheduleFilesBySha(i.orgId, i.sha256, namesakes.map(s => s.id))).length) return { projectKey, namesakes }
+    if (i.confirmed || (await sameUploads(i.orgId, i, namesakes.map(s => s.id))).length) return { projectKey, namesakes }
     // Measured on the upload it was added to and on the project's newest, whichever is closer.
     const newest = namesakes.filter(s => (s.workspaceId ?? null) === (joined.workspaceId ?? null)).at(-1) ?? joined
     const [own] = (await compare(newest.id === joined.id ? [joined] : [joined, newest])).sort((a, b) => score(b) - score(a))
@@ -164,7 +192,7 @@ export async function chooseSeries(i: SeriesInput): Promise<SeriesDecision> {
   // The same bytes again are the same upload, also where they were kept as a separate project.
   if (!i.allowDuplicate && family.length) {
     const candidates = family.filter(s => inPlace(s) && (i.separate || s.projectKey !== i.fileKey))
-    const same = new Set(await findScheduleFilesBySha(i.orgId, i.sha256, candidates.map(s => s.id)))
+    const same = new Set(await sameUploads(i.orgId, i, candidates.map(s => s.id)))
     const twin = candidates.find(s => same.has(s.id))
     if (twin) return { projectKey: twin.projectKey ?? null, namesakes: family.filter(s => s.projectKey === twin.projectKey), twin }
   }

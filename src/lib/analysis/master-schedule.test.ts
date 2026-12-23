@@ -17,7 +17,7 @@ const act = (code: string, o: Partial<ActivityDates> = {}): ActivityDates => ({
 const up = (id: string, dataDate: string | null, version = id) => ({ id, version, dataDate, uploadedAt: `${dataDate ?? '2026-01-01'}T12:00:00.000Z` })
 const project = (o: Partial<ProjectInput> = {}): ProjectInput => ({
   id: 'p1', name: 'School A', sector: 'Education', location: null, contractor: 'Builder', mapping: {}, ownerForecasts: {},
-  latest: up('u2', '2026-11-01'), previous: null, baseline: null, latestRejected: false, latestActs: {}, previousActs: {}, baselineActs: {}, ...o,
+  latest: up('u2', '2026-11-01'), previous: null, baseline: null, latestRejected: false, latestActs: {}, previousActs: {}, baselineDates: null, ...o,
 })
 const master = (projects: ProjectInput[], parties: PartyItem[] = [], asOf = '2026-11-18') => buildMaster({ dictionary: DICT, projects, parties, asOf })
 
@@ -71,7 +71,7 @@ describe('the master', () => {
       C900: act('C900', { name: 'Substantial completion', earlyFinish: '2027-06-15T17:00:00', totalFloat: -12, isCritical: true }),
     },
     previousActs: { C900: act('C900', { earlyFinish: '2027-06-01' }) },
-    baselineActs: { D100: act('D100', { earlyStart: '2026-02-02' }), D900: act('D900', { earlyFinish: '2026-06-01' }), C900: act('C900', { earlyFinish: '2027-05-01' }) },
+    baselineDates: { starts: { D100: '2026-02-02' }, finishes: { D900: '2026-06-01', C900: '2027-05-01' } },
   })
   const m = master([p])
   const row = m.rows[0]
@@ -127,7 +127,7 @@ describe('the master', () => {
     expect(r.cells[3]).toMatchObject({ baseline: '2027-06-01', varianceDays: 14 })
   })
   it('reads no baseline when the baseline upload does not hold the activity', () => {
-    const r = master([project({ baseline: up('u0', '2026-01-01'), mapping: { sc: { code: 'C900', use: 'finish' } }, latestActs: { C900: act('C900', { earlyFinish: '2027-06-15', baselineFinish: '2027-06-01' }) } })]).rows[0]
+    const r = master([project({ baseline: up('u0', '2026-01-01'), baselineDates: { starts: {}, finishes: {} }, mapping: { sc: { code: 'C900', use: 'finish' } }, latestActs: { C900: act('C900', { earlyFinish: '2027-06-15', baselineFinish: '2027-06-01' }) } })]).rows[0]
     expect(r.cells[3]).toMatchObject({ baseline: null, varianceDays: null })
   })
 

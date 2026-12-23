@@ -1,3 +1,4 @@
+import { ANALYSIS_ENGINE } from '@/lib/analysis/schedule-analysis'
 import { describe, expect, it } from 'vitest'
 import type { Plan, Schedule } from '@/lib/db'
 import type { Answer, AnswerValue } from './types'
@@ -22,13 +23,20 @@ const sched = (over: Partial<Schedule> = {}): Schedule => ({
   criticalCount: 10, percentComplete: 40, calendars: [], defaultCalendarId: null, warnings: [], planId: null, projectType: null, region: null, grossSqft: null, ...over,
 })
 const analysis = (over: Partial<ScheduleAnalysis> = {}): ScheduleAnalysis => ({
-  version: 1, progressMode: 'retained', forecastFinish: '2027-06-30', reportedFinish: null, mustFinishBy: null, finishMilestone: null,
+  // As stored by this version: one from an earlier version shows no status until it is brought up to date (below).
+  version: 1, engine: ANALYSIS_ENGINE, progressMode: 'retained', forecastFinish: '2027-06-30', reportedFinish: null, mustFinishBy: null, finishMilestone: null,
   varianceDays: 0, varianceBasis: 'FM Finish: forecast vs baseline', minFloat: 0, negativeFloatCount: 0, violations: [], longestPath: [],
   status: 'on_track', statusReasons: [], recalc: null, ...over,
 })
 const TODAY = '2026-10-04'
 
 describe('portfolio', () => {
+  it('shows no date or status of an upload an earlier version stored, only that it is being updated', () => {
+    const old = analysis({ engine: undefined, status: 'at_risk', varianceDays: 30, statusReasons: ['Forecast finish is 30 calendar days behind baseline.'] })
+    const p = buildPortfolio([], [sched({ analysis: old, varianceDays: 30 })], TODAY)
+    expect(p.rows[0]).toMatchObject({ updating: true, status: 'not_started', finish: null, gapDays: null, critical: null, alerts: [{ code: 'updating', severity: 'info' }] })
+    expect(p.totals).toMatchObject({ atRisk: 0, alerts: 0 })
+  })
   it('tags RunF9\'s own samples, by project ID and not by a name someone typed', () => {
     expect(scheduleRow(sched({ projectKey: DC_SAMPLE_KEY }), TODAY).sample).toBe(true)
     expect(scheduleRow(sched({ projectKey: 'sample tower', name: 'Sample: Tower' }), TODAY).sample).toBeUndefined()
