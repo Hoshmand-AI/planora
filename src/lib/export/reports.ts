@@ -28,7 +28,7 @@ import type { ReviewState } from '@/lib/analysis/review'
 import { reviewMarkdown } from '@/lib/analysis/review'
 import { provenanceMarkdown, type Provenance } from './provenance'
 import { evmMarkdown, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
-import { againstRequired, finishLabel, finishPosition, finishWho, type FinishDate } from '@/lib/analysis/finish-position'
+import { againstRequired, finishLabel, finishPosition, finishWho, projectMissedLine, type FinishDate } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { nearTermOutlook, type NearTermRow } from '@/lib/analysis/near-term'
 import { finishLimitOf, MUST_FINISH } from '@/lib/planning/contract-target'
@@ -116,6 +116,7 @@ function statusSection(r: ReportInput): string[] {
       ['Finish written in the file header', d(an.reportedFinish)],
       // The file's own project date, where another required date replaces it above.
       ...(an.mustFinishBy && pos.required?.source !== MUST_FINISH ? [['Required finish in the file (Must Finish By)', d(an.mustFinishBy)]] : []),
+      ...(pos.projectMissed ? [[`${cap(finishWho(pos.projectMissed.finish))} against the Must Finish By (calendar days, + = late)`, signed(pos.projectMissed.days)]] : []),
       ['Finish milestone', fm ? `${fm.code} ${fm.name}` : '—'],
       ['Finish milestone baseline / forecast', fm ? `${d(fm.baselineFinish)} / ${d(fm.forecastFinish)}` : '—'],
       ['Variance (calendar days, + = late)', signed(an.varianceDays)],
@@ -264,6 +265,7 @@ function criticalPath(r: ReportInput): string[] {
     `- ${mdText(cap(finishWho(lastDate)))}. ${FINISH_LABELS.scheduled}: ${d(an.scheduledFinish ?? an.forecastFinish)}; ${FINISH_LABELS.logic.charAt(0).toLowerCase() + FINISH_LABELS.logic.slice(1)}: ${d(an.logicFinish ?? an.forecastFinish)}.`,
     ...(pos.separate && milestone ? [`- ${finishLabel(milestone)}: ${d(milestone.date)}.`] : []),
     ...(pos.lead && against ? [`- ${cap(mdText(finishWho(pos.lead)))} ${pos.lead.finished ? 'finished' : 'is forecast'} ${against}.`] : []),
+    ...(pos.projectMissed ? [`- ${mdText(projectMissedLine(pos.projectMissed))}.`] : []),
     `- Lowest float on open work: ${an.minFloat == null ? '—' : num2(an.minFloat)} work days.`,
     `- Out-of-sequence progress scheduled with ${r.analysis.progressMode === 'retained' ? 'retained logic' : 'progress override'}.`,
     '',

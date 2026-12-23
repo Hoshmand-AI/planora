@@ -7,7 +7,7 @@
 import type { Activity, Relationship } from '@/lib/db'
 import { CIVIL_PROJECT_TYPES } from '@/lib/planning/types'
 import { isStale, staleNote } from './data-age'
-import type { FinishDate } from './finish-position'
+import { missedBy, type FinishDate, type FinishMove, type ProjectMissed } from './finish-position'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 
 export const BRIEF_LIST_LIMIT = 12
@@ -126,12 +126,14 @@ export interface DailyBriefInput {
   measuredLast?: boolean
   /** The other date, when the milestone and the last activity finish on different days (finish-position.ts) */
   beside?: FinishDate | null
+  /** The file's Must Finish By, missed by the project while `required` is the milestone's own date (finish-position.ts) */
+  projectMissed?: ProjectMissed | null
   drivingPathIds: string[]
   register: RegisterItem[]
   signals: BriefSignal[]
   changes: BriefChange[]
-  /** Forecast of the same milestone in the schedule as submitted, when RunF9 edits were made */
-  submittedFinish?: string | null
+  /** How far the RunF9 edits move the finish against the schedule as submitted, both dates of one activity */
+  finishMove?: FinishMove | null
   whatIfs: BriefWhatIf[]
   logic: { looseEnds: number; outOfSequence: { text: string; reason: string; links?: number }[]; proposals: { text: string; reason: string }[] }
   missingScope: string[]
@@ -150,7 +152,7 @@ export interface DailyBrief {
   staleDays: number | null
   /** The data date is too old to say what is late today: late work is counted to the data date, and this says so */
   staleNote?: string | null
-  headline: { status: 'on_track' | 'behind' | 'ahead' | 'unknown'; daysBehind: number | null; forecast: string | null; required: string | null; requiredSource: string | null; milestone: string | null; text: string; /** What the forecast is measured on, when the last activity finishes on another day; null = the project finish */ measured?: { code: string; name: string } | null; /** What it is measured on has finished, so `forecast` is its actual date */ finished?: boolean; /** The other of the two dates: the last activity's, or the contract milestone's when the last activity is measured */ beside?: FinishDate | null }
+  headline: { status: 'on_track' | 'behind' | 'ahead' | 'unknown'; daysBehind: number | null; forecast: string | null; required: string | null; requiredSource: string | null; milestone: string | null; text: string; /** What the forecast is measured on, when the last activity finishes on another day; null = the project finish */ measured?: { code: string; name: string } | null; /** What it is measured on has finished, so `forecast` is its actual date */ finished?: boolean; /** The other of the two dates: the last activity's, or the contract milestone's when the last activity is measured */ beside?: FinishDate | null; /** The project's own required date, missed while the milestone's is the one above */ projectMissed?: ProjectMissed | null; /** The finish of the schedule as submitted with the RunF9 edits, when they move it, and whose it is when there are two */ withEdits?: { date: string; who: string | null } | null }
   /** Percent complete weighted by duration (the Overview tile's measure; null when the schedule has no activities), and the plain count of finished activities beside it */
   progress: { percentComplete: number | null; finished: number; total: number }
   yesterday: { date: string; completed: BriefRow[]; started: BriefRow[] }
@@ -162,7 +164,7 @@ export interface DailyBrief {
   issues: { text: string; source: 'schedule' | 'register' }[]
   changeItems: { id: string; kind: RegisterKind; title: string; impactDays: number | null; dueDate: string | null; overdue: boolean }[]
   changeImpactDays: number
-  changed: { edits: BriefChange[]; finishMovedDays: number | null; sinceLastUpdate: DailyBriefInput['sinceLastUpdate'] }
+  changed: { edits: BriefChange[]; finishMovedDays: number | null; /** Whose finish moved, when there are two */ finishOf?: string | null; sinceLastUpdate: DailyBriefInput['sinceLastUpdate'] }
   missing: { looseEnds: number; scope: string[]; proposals: { text: string; reason: string }[] }
   logic: { text: string; reason: string; links?: number }[]
   /** Every link and line behind `logic`, which is cut to the first few */
@@ -258,7 +260,10 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   // The activity is named whenever the milestone and the last activity finish on different days, required date or not.
   const named = i.beside ? i.measured ?? null : null
   const other = i.beside, otherName = other?.activity ? `${other.activity.code} ${other.activity.name}` : null
-  const closeout = !other ? '' : other.last ? ` The last activity${otherName ? `, ${otherName},` : ''} finishes ${us(other.date)}.` : ` ${otherName} ${other.finished ? 'finished' : 'is forecast'} ${us(other.date)}.`
+  // A milestone ahead of its own date is no good news while the project misses its Must Finish By: said in the same breath,
+  // and never opened with "Ahead" or "On time".
+  const missed = i.projectMissed ?? null, missedText = missed ? `, ${missedBy(missed)}` : ''
+  const closeout = !other ? (missed ? ` That is ${missedBy(missed)}.` : '') : other.last ? ` The last activity${otherName ? `, ${otherName},` : ''} finishes ${us(other.date)}${missedText}.` : ` ${otherName} ${other.finished ? 'finished' : 'is forecast'} ${us(other.date)}.`
   const plain = req?.milestone ? `${req.milestone.code} ${req.milestone.name}` : named ? `${named.code} ${named.name}` : null
   const target = i.measuredLast ? `the last activity${plain ? `, ${plain},` : ''}` : plain ?? 'the project finish'
   const subject = target === 'the project finish' ? 'The project' : cap(target)
@@ -266,10 +271,10 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
     ? (fc && finished ? `${subject} finished ${us(fc)}. No required date is set, so RunF9 cannot say whether that was late; set the required date on the Overview.${closeout}`
       : fc ? `${named ? `${named.code} ${named.name} is forecast ${us(fc)}` : `Forecast finish ${us(fc)}`}. No required date is set, so RunF9 cannot say whether that is late; set the required date on the Overview.${closeout}` : 'The schedule has no calculated finish yet.')
     : finished ? `${subject} finished ${us(fc)}, ${daysBehind === 0 ? 'the required date' : `${plural(Math.abs(daysBehind), 'calendar day')} ${daysBehind > 0 ? 'after' : 'before'} the required ${us(req!.date)}`}.${closeout}`
-    : passed && daysBehind > 0 ? `Behind: ${target} was required ${us(req!.date)} and is not finished, ${plural(daysBehind, 'calendar day')} ago. The schedule still shows it on ${us(fc)}, a date that has passed: update the schedule to get a real forecast.`
+    : passed && daysBehind > 0 ? `Behind: ${target} was required ${us(req!.date)} and is not finished, ${plural(daysBehind, 'calendar day')} ago. The schedule still shows it on ${us(fc)}, a date that has passed: update the schedule to get a real forecast.${missed ? closeout : ''}`
     : daysBehind > 0 ? `Behind: ${target} is forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} after the required ${us(req!.date)}.${closeout}`
-      : daysBehind < 0 ? `Ahead: ${target} is forecast ${us(fc)}, ${plural(-daysBehind, 'calendar day')} before the required ${us(req!.date)}.${closeout}`
-        : `On time: ${target} is forecast ${us(fc)}, the required date.${closeout}`
+      : daysBehind < 0 ? `${missed ? cap(target) : `Ahead: ${target}`} is forecast ${us(fc)}, ${plural(-daysBehind, 'calendar day')} before the required ${us(req!.date)}.${closeout}`
+        : `${missed ? cap(target) : `On time: ${target}`} is forecast ${us(fc)}, the required date.${closeout}`
 
   // Register.
   const openItems = i.register.filter(r => r.status === 'open')
@@ -302,7 +307,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const overdueChanges = changeItems.filter(c => c.overdue)
   if (overdueChanges.length) issues.push({ source: 'register', text: `${plural(overdueChanges.length, 'change item')} past ${overdueChanges.length === 1 ? 'its' : 'their'} due date (${overdueChanges.slice(0, 3).map(c => c.title).join('; ')}).` })
 
-  const finishMovedDays = i.submittedFinish && fc && day(i.submittedFinish) !== fc ? diff(day(i.submittedFinish)!, fc) : null
+  const finishMovedDays = i.finishMove?.days || null
 
   // What each audience needs, in plain sentences. The age of an old schedule comes first: it is why nothing below is said to be late.
   const pm: string[] = [...(note ? [note] : []), headlineText]
@@ -311,7 +316,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   if (changeItems.length) pm.push(`${plural(changeItems.length, 'open change item')} (PCOs, change requests, change orders, amendments)${changeImpactDays ? ` carrying up to ${plural(changeImpactDays, 'work day')} of schedule impact` : ''}; decide or request time before the work is affected.`)
   if (i.whatIfs[0]) pm.push(`What-if: ${i.whatIfs[0].text}`)
   if (becomingCritical.length) pm.push(`Watch: ${label(becomingCritical[0])} has ${becomingCritical[0].note}.`)
-  if (i.changes.length) pm.push(`${plural(i.changes.length, 'change')} made to the schedule in RunF9 in the last 7 days${finishMovedDays ? `; with all RunF9 edits the finish is ${plural(Math.abs(finishMovedDays), 'day')} ${finishMovedDays > 0 ? 'later' : 'earlier'} than as submitted` : ''}.`)
+  if (i.changes.length) pm.push(`${plural(i.changes.length, 'change')} made to the schedule in RunF9 in the last 7 days${finishMovedDays ? `; with all RunF9 edits ${i.finishMove?.who ? `${i.finishMove.who} finishes` : 'the finish is'} ${plural(Math.abs(finishMovedDays), 'day')} ${finishMovedDays > 0 ? 'later' : 'earlier'} than as submitted` : ''}.`)
 
   // What was recorded on site since the previous working day (site captures), newest first.
   const byCode = new Map(acts.map(a => [a.activityId.toLowerCase(), a]))
@@ -336,7 +341,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   if (tomorrow.length && !stale) field.push(`Coming in the next 3 days: ${tomorrow.slice(0, 5).map(r => `${label(r)} (${us(r.date)})`).join('; ')}${tomorrow.length > 5 ? `; and ${tomorrow.length - 5} more` : ''}. Confirm crews, materials and access.`)
 
   // The owner's version names both dates too: the milestone's, and the day all the work is done.
-  const both = !other ? '' : other.last ? ` All work, closeout included, finishes ${us(other.date)}.` : ` ${other.activity!.name} ${other.finished ? 'finished' : 'is forecast'} ${us(other.date)}.`
+  const both = !other ? (missed ? ` That is ${missedBy(missed)}.` : '') : other.last ? ` All work, closeout included, finishes ${us(other.date)}${missedText}.` : ` ${other.activity!.name} ${other.finished ? 'finished' : 'is forecast'} ${us(other.date)}.`
   const client: string[] = [`${finished ? `${subject} finished ${us(fc)}${daysBehind == null ? '' : daysBehind === 0 ? ', on the required date' : `, ${plural(Math.abs(daysBehind), 'calendar day')} ${daysBehind > 0 ? 'later than' : 'ahead of'} the required ${us(req!.date)}`}.`
     : daysBehind == null ? (fc ? `${named ? `The current forecast for ${named.name} is ${us(fc)}` : `The current forecast finish is ${us(fc)}`}.` : 'The forecast finish is not yet calculated.')
       : `${cap(target)} is ${daysBehind > 0 ? 'currently ' : ''}forecast ${us(fc)}, ${daysBehind === 0 ? 'on' : `${plural(Math.abs(daysBehind), 'calendar day')} ${daysBehind > 0 ? 'later than' : 'ahead of'}`} the required ${us(req!.date)}.`}${both}`]
@@ -351,7 +356,8 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
 
   return {
     asOf: today, dataDate: day(i.dataDate), staleDays, staleNote: note,
-    headline: { status, daysBehind, forecast: fc, required: req?.date ?? null, requiredSource: req?.source ?? null, milestone: req?.milestone ? plain : null, text: headlineText, measured: named, finished, beside: i.beside ?? null },
+    headline: { status, daysBehind, forecast: fc, required: req?.date ?? null, requiredSource: req?.source ?? null, milestone: req?.milestone ? plain : null, text: headlineText, measured: named, finished, beside: i.beside ?? null, projectMissed: missed,
+      withEdits: i.finishMove?.days ? { date: i.finishMove.to, who: i.finishMove.who } : null },
     progress: { percentComplete: acts.length ? pct : null, finished: acts.filter(done).length, total: acts.length },
     yesterday: { date: yesterday, completed: top(completed), started: top(started) },
     today: { finishing: top(finishing), starting: top(starting), inProgress: top(inProgressAll), inProgressCount: inProgressAll.length },
@@ -359,7 +365,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
     driving: { today: drivingToday, path: top(path) },
     lookahead: { week: top(week), month: top(month), becomingCritical: top(becomingCritical), milestones: top(milestones) },
     risks, issues, changeItems, changeImpactDays,
-    changed: { edits: i.changes, finishMovedDays, sinceLastUpdate: i.sinceLastUpdate ?? null },
+    changed: { edits: i.changes, finishMovedDays, finishOf: i.finishMove?.who ?? null, sinceLastUpdate: i.sinceLastUpdate ?? null },
     missing: { looseEnds: i.logic.looseEnds, scope: i.missingScope, proposals: i.logic.proposals.slice(0, 6) },
     logic: i.logic.outOfSequence.slice(0, 6),
     logicTotal: { links: i.logic.outOfSequence.reduce((k, x) => k + (x.links ?? 1), 0), lines: i.logic.outOfSequence.length },

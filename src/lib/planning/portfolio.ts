@@ -6,7 +6,7 @@ import type { Plan, Schedule } from '@/lib/db'
 import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
 import { planFinish } from './published'
-import { finishPosition, finishWho, measuredName, type FinishPosition } from '@/lib/analysis/finish-position'
+import { finishPosition, finishWho, measuredName, projectMissedLine, type FinishPosition } from '@/lib/analysis/finish-position'
 import { STALE_DATA_DATE_DAYS } from '@/lib/analysis/data-age'
 import { fmtDates } from '@/lib/format'
 import { PLAN_SAMPLE_NAME, isSampleKey } from './sample-key'
@@ -109,6 +109,7 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
     alerts.push({ code: 'not_generated', severity: 'info', text: `Interview ${elic.readiness}% complete; no schedule generated yet.` })
   } else {
     if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.beside && pos.lead ? `${cap(finishWho(pos.lead))} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
+    if (pos?.projectMissed) alerts.push({ code: 'late', severity: 'error', text: `${projectMissedLine(pos.projectMissed)}.` })
     const late = scheduleDateChecks(g).filter(c => c.severity === 'error')
     if (late.length) alerts.push({ code: 'milestone_late', severity: 'error', text: `${late.length} milestone target${late.length > 1 ? 's are' : ' is'} forecast late.` })
     const near = Object.values(g.cpm?.times || {}).filter(t => t.totalFloat > 0 && t.totalFloat <= 5).length

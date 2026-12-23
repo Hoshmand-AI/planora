@@ -16,7 +16,7 @@ import { activitiesByCode, at, buildGroups, DAY, depthOf, FILTERS, finishOf, fla
 import { drivingChain } from '@/lib/planning/driving'
 import { expandSchedule } from '@/lib/schedule-compact'
 
-interface Impact { windowDays: number; changed: { id: string; code: string; name: string; what: string; before: string; after: string }[]; moved: { id: string; finishDays: number; startDays: number }[]; movedCount: number; finishMovedDays: number | null }
+interface Impact { windowDays: number; changed: { id: string; code: string; name: string; what: string; before: string; after: string }[]; moved: { id: string; finishDays: number; startDays: number }[]; movedCount: number; finishMovedDays: number | null; finishOf?: string | null }
 interface Loaded { id: string; activities: GanttActivity[]; links: GanttLink[]; nodes: WbsNode[]; calendars: { id: string; name: string }[] }
 
 /** At or under this many activities every group starts open; a longer schedule starts as its groups. */
@@ -228,7 +228,7 @@ function Timeline() {
         <div role="status" className="mb-4 rounded-[14px] border border-accent-500 bg-accent-100 px-4 py-3 text-body text-warm-700">
           <p><strong className="text-ink">{impact.changed.length} {impact.changed.length === 1 ? 'activity was' : 'activities were'} changed in RunF9 in the last {impact.windowDays} days.</strong>{' '}
             {impact.movedCount > 0 ? `${impact.movedCount} open ${impact.movedCount === 1 ? 'activity moves' : 'activities move'} because of it` : 'No other activity moves because of it'}
-            {impact.finishMovedDays ? `, and the finish is ${Math.abs(impact.finishMovedDays)} day${Math.abs(impact.finishMovedDays) === 1 ? '' : 's'} ${impact.finishMovedDays > 0 ? 'later' : 'earlier'}` : impact.finishMovedDays === 0 ? ', and the finish does not move' : ''}.
+            {impact.finishMovedDays ? `, and ${impact.finishOf ? `${impact.finishOf} finishes` : 'the finish is'} ${Math.abs(impact.finishMovedDays)} day${Math.abs(impact.finishMovedDays) === 1 ? '' : 's'} ${impact.finishMovedDays > 0 ? 'later' : 'earlier'}` : impact.finishMovedDays === 0 ? `, and ${impact.finishOf ?? 'the finish'} does not move` : ''}.
             {' '}{impact.changed.length + impact.movedCount === 1 ? 'It is marked below until the change is' : 'They are marked below until the changes are'} {impact.windowDays} days old. The bars show the schedule as submitted; a mark such as +5d is the move with the edits.</p>
           <ul className="mt-1.5 space-y-0.5 text-caption">{impact.changed.slice(0, 4).map(c => <li key={c.id}>{fmtDates(c.what)}: {fmtDates(c.before)} → {fmtDates(c.after)}</li>)}</ul>
           <button type="button" aria-pressed={view.filter === 'changed'} onClick={() => set({ filter: view.filter === 'changed' ? 'all' : 'changed' })} className="mt-2 pressable rounded-lg border border-navy-900 bg-white px-3 py-1 text-caption font-semibold text-ink">{view.filter === 'changed' ? 'Show all activities' : 'Show only changed and moved'}</button>

@@ -399,6 +399,12 @@ export function analyzeSchedule(input: {
         : !apart && finishMilestone?.finished ? `${ms} finished ${fmtDate(completion)}, ${over}`
           : `${ms} is forecast for ${fmtDate(completion)}, ${own ? `after ${by}.` : over}`)
     }
+    // A date typed for the milestone does not replace the project's own: work after the milestone still has to meet it.
+    const must = input.mustFinishBy
+    if (own && must && forecastFinish && last && day(completion!) !== day(forecastFinish) && day(forecastFinish) > day(must)) {
+      const n = calDays(must, forecastFinish)
+      bump('at_risk', `${last.activityId} ${last.name}, the last activity, is forecast for ${fmtDate(forecastFinish)}, ${n} calendar day${n === 1 ? '' : 's'} after the required finish ${fmtDate(must)} (Must Finish By).`)
+    }
     if (input.today && forecastFinish && day(forecastFinish) < day(input.today)) {
       // Named when it is not the milestone's date, so it is not read as a second forecast for the milestone.
       const apart = finishMilestone?.forecastFinish && day(finishMilestone.forecastFinish) !== day(forecastFinish) && last

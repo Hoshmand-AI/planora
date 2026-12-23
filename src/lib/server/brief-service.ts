@@ -6,7 +6,7 @@ import { getScheduleSeries } from '@/lib/db'
 import { compareSchedules, orderSeries } from '@/lib/analysis/compare'
 import { buildDailyBrief, missingScope, type BriefChange, type BriefWhatIf, type DailyBrief, type SiteObservation } from '@/lib/analysis/daily-brief'
 import { extractSignals, SIGNAL_DOC_TYPES } from '@/lib/analysis/correspondence'
-import { finishPosition, finishWho } from '@/lib/analysis/finish-position'
+import { finishMove, finishPosition, finishWho, missedBy } from '@/lib/analysis/finish-position'
 import { projectWatch, type BriefAlert, type ProjectWatch, type WatchChunk } from '@/lib/analysis/project-watch'
 import { compareSide } from '@/lib/planning/compare-service'
 import { loadScheduleData, networkOf } from '@/lib/planning/service'
@@ -171,9 +171,9 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
     today, dataDate: s.dataDate, activities: data.activities, relationships: data.relationships,
     forecastFinish: data.analysis.forecastFinish,
     required: pos.required ? { date: pos.required.date, source: pos.required.source, milestone: pos.lead?.activity ?? null } : null,
-    milestoneForecast: pos.lead?.date ?? null, measured: pos.lead?.activity ?? null, measuredLast: pos.lead?.last, beside: pos.beside,
+    milestoneForecast: pos.lead?.date ?? null, measured: pos.lead?.activity ?? null, measuredLast: pos.lead?.last, beside: pos.beside, projectMissed: pos.projectMissed,
     drivingPathIds: data.analysis.drivingPath?.ids?.length ? data.analysis.drivingPath.ids : base?.longestPath ?? [],
-    register, signals, changes, submittedFinish: data.editsApplied && data.submittedAnalysis ? finishPosition(data.submittedAnalysis).lead?.date ?? null : null,
+    register, signals, changes, finishMove: data.editsApplied && data.submittedAnalysis ? finishMove(data.submittedAnalysis, data.analysis, data.activities) : null,
     whatIfs, logic, missingScope: missingScope(data.activities, s.projectType, s.name), sinceLastUpdate, observations, tzOffsetMinutes: o.tzOffsetMinutes ?? 0,
   })
   // The project's documents read against the schedule: contract clauses, drawings and specifications, field reports.
@@ -211,6 +211,10 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
         ? `${brief.headline.milestone ?? 'The project finish'} was required ${brief.headline.required} and is not finished: ${n(brief.headline.daysBehind!, 'day')} overdue.`
         : `${brief.headline.milestone ?? 'The project finish'} is forecast ${brief.headline.forecast}, required ${brief.headline.required}.`
       : undefined })
+  // The milestone's own date says nothing of the project's: a missed Must Finish By is its own alert.
+  const pm = pos.projectMissed
+  if (pm) alerts.push({ level: pm.finish.finished ? 'watch' : 'act', section: 'deadline', text: `The project ${pm.finish.finished ? 'finished' : 'is forecast to finish'} ${missedBy(pm)}.`,
+    short: `${pm.finish.activity ? `${pm.finish.activity.code} ${pm.finish.activity.name}` : 'The last activity'} ${pm.finish.finished ? 'finished' : 'is forecast'} ${pm.finish.date}, ${pm.source} ${pm.date}.` })
   if (brief.overdue.finishCount && !brief.staleNote) alerts.push({ level: urgent(brief.overdue.shouldHaveFinished), section: 'overdue', text: `${n(brief.overdue.finishCount, 'activity', 'activities')} should have finished by now with no actual finish${asOf}.`, short: late(brief.overdue.shouldHaveFinished, brief.overdue.finishCount, 'finished') })
   if (brief.overdue.startCount && !brief.staleNote) alerts.push({ level: urgent(brief.overdue.shouldHaveStarted), section: 'overdue', text: `${n(brief.overdue.startCount, 'activity', 'activities')} should have started by now with no actual start${asOf}.`, short: late(brief.overdue.shouldHaveStarted, brief.overdue.startCount, 'started') })
   // The attention list shows one line per item: the fact and its number. The full sentence stays in `text`.

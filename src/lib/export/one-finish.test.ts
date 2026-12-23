@@ -127,6 +127,15 @@ describe('a Must Finish By between Substantial and Final Completion', () => {
   })
 })
 
+describe('Substantial Completion ahead of its own date in a project that misses its Must Finish By', () => {
+  const j = job('U7', { required: '2026-04-10', entered: '2026-03-31' }), miss = '04/17/2026, 7 calendar days after the Must Finish By 04/10/2026'
+  it('the reports and the package cover say both', () => {
+    expect(report(j, 'executive_summary')).toContain('| The last activity (MS-99 Final Completion) against the Must Finish By (calendar days, + = late) | +7 |')
+    expect(report(j, 'critical_path')).toContain(`- The last activity (MS-99 Final Completion) is forecast ${miss}.`)
+    expect(packageCover({ project: 'Towers', version: 'U7', dataDate: DD, finish: finishPosition(j.analysis), previous: null, prov: PROV, files: [], notes: [] })).toContain(miss)
+  })
+})
+
 describe('report lists', () => {
   it('the next 14 days show work under way, what starts and what finishes, and say what is left out', () => {
     const md = report(job('U5', { extra: 20 }), 'executive_summary')

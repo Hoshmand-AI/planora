@@ -13,7 +13,7 @@ import { analyzeSchedule } from './schedule-analysis'
 import { runDcma } from './dcma'
 import { briefFigures } from './brief-figures'
 import { buildDailyBrief } from './daily-brief'
-import { daysBetween, finishFacts, finishPosition, headerFinishNote, lateOn } from './finish-position'
+import { daysBetween, finishFacts, finishMove, finishPosition, finishRows, headerFinishNote, lateOn } from './finish-position'
 
 const cal = defaultCalendar()
 const act = (code: string, f: Partial<Activity> = {}) => makeActivity('s1', { activityId: code, name: code, calendarId: cal.id, ...f })
@@ -89,6 +89,54 @@ describe('finish position', () => {
     expect(lateOn(p, '2026-03-10')).toEqual({ days: 0, overdue: false })
     expect(lateOn(p, '2026-03-23')).toEqual({ days: 10, overdue: true })
     expect(lateOn({ ...p, lead: { ...p.lead!, finished: true } }, '2026-03-23')).toEqual({ days: 0, overdue: false })
+  })
+})
+
+describe('how far an edit moves the finish', () => {
+  const by = { mustFinishBy: '2026-03-20' }
+  const move = (a: ReturnType<typeof closeoutJob>, b: ReturnType<typeof closeoutJob>) => finishMove(a.analysis, b.analysis, b.activities)
+  it('a finish constraint that moves no date moves the finish 0 days, added or cleared, though another date leads', () => {
+    const file = closeoutJob(by), edited = closeoutJob({ ...by, fnlt: '2026-03-16' })
+    expect([file.position.lead!.date, edited.position.lead!.date]).toEqual(['2026-04-10', '2026-03-13'])
+    expect(move(file, edited)).toEqual({ from: '2026-04-10', to: '2026-04-10', days: 0, who: 'the last activity (M400 Final Completion)' })
+    expect(move(edited, file)).toEqual({ from: '2026-03-13', to: '2026-03-13', days: 0, who: 'Substantial Completion (M200)' })
+  })
+  it('follows the submitted milestone when the edit changes which one is measured', () => {
+    const a = closeoutJob(), other = { ...a.analysis, finishMilestone: { ...a.analysis.finishMilestone!, id: 'x', code: 'M400', name: 'Final Completion', forecastFinish: '2026-04-10' } }
+    expect(finishMove(a.analysis, other, a.activities)).toMatchObject({ from: '2026-03-13', to: '2026-03-13', days: 0 })
+  })
+  it('counts a real move', () => {
+    const a = closeoutJob(by)
+    expect(finishMove(a.analysis, { ...a.analysis, forecastFinish: '2026-04-15' }, a.activities)).toMatchObject({ to: '2026-04-15', days: 5 })
+  })
+})
+
+describe('a milestone with its own date in a project that misses its Must Finish By', () => {
+  const late = '21 calendar days after the Must Finish By 03/20/2026'
+  it.each([['constraint in the file', { fnlt: '2026-03-17' }], ['date typed in RunF9', { entered: '2026-03-17' }]])('%s: the miss is said wherever the milestone is ahead', (_, o) => {
+    const { analysis, position: p, activities, rels } = closeoutJob({ mustFinishBy: '2026-03-20', ...o })
+    expect(p).toMatchObject({ daysLate: -4, lead: { activity: { code: 'M200' } }, projectMissed: { date: '2026-03-20', source: 'Must Finish By', days: 21, finish: { activity: { code: 'M400' }, date: '2026-04-10' } } })
+    expect(analysis.status).toBe('at_risk')
+    expect(analysis.statusReasons.join(' ')).toContain('M400 Final Completion, the last activity, is forecast for 04/10/2026, 21 calendar days after the required finish 03/20/2026 (Must Finish By).')
+    expect(finishRows(p)).toContainEqual(["Against the project's required finish", `The last activity (M400 Final Completion) is forecast 04/10/2026, ${late}`])
+    expect(finishFacts(p)).toContain('Also required of the project: 2026-03-20 (Must Finish By)')
+    const b = buildDailyBrief({
+      today: '2026-03-03', dataDate: '2026-03-02', activities, relationships: rels, forecastFinish: analysis.forecastFinish, milestoneForecast: p.lead!.date, measured: p.lead!.activity, measuredLast: p.lead!.last,
+      beside: p.beside, projectMissed: p.projectMissed, required: { date: p.required!.date, source: p.required!.source, milestone: p.lead!.activity },
+      drivingPathIds: [], register: [], signals: [], changes: [], whatIfs: [], logic: { looseEnds: 0, outOfSequence: [], proposals: [] }, missingScope: [],
+    })
+    expect(b.headline.text).toBe(`M200 Substantial Completion is forecast 03/13/2026, 4 calendar days before the required 03/17/2026. The last activity, M400 Final Completion, finishes 04/10/2026, ${late}.`)
+    expect(b.audiences.client[0]).toContain(`finishes 04/10/2026, ${late}.`)
+    expect(briefFigures(b, [])[0].note).toBe(`Last activity 04/10/2026, ${late}`)
+  })
+  it('is not said when the date is met, or is the one shown', () => {
+    expect(closeoutJob({ mustFinishBy: '2026-04-20', fnlt: '2026-03-17' }).position.projectMissed).toBeNull()
+    expect(closeoutJob({ mustFinishBy: '2026-03-20' }).position.projectMissed).toBeNull()
+  })
+  it('one finish: the constraint and the Must Finish By are both held against it, a typed date replaces the file\'s', () => {
+    const one = (o: object) => finishPosition({ ...closeoutJob({ mustFinishBy: '2026-03-10', ...o }).analysis, forecastFinish: '2026-03-13' })
+    expect(one({ fnlt: '2026-03-17' })).toMatchObject({ beside: null, projectMissed: { days: 3, finish: { activity: { code: 'M200' } } } })
+    expect(one({ entered: '2026-03-17' })).toMatchObject({ projectMissed: null, required: { file: { date: '2026-03-10' } } })
   })
 })
 

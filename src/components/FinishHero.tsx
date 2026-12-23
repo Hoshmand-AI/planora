@@ -6,7 +6,7 @@
 
 import { fmtDate } from '@/lib/format'
 import { countedTo, isStale, staleNote } from '@/lib/analysis/data-age'
-import { lateOn, measuredName, type FinishPosition } from '@/lib/analysis/finish-position'
+import { lateOn, measuredName, missedBy, type FinishPosition } from '@/lib/analysis/finish-position'
 
 type Status = 'on_track' | 'attention' | 'at_risk' | 'complete' | 'no_baseline'
 
@@ -30,8 +30,8 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
   dataDate: string | null
   reason?: string | null
   note?: string | null
-  /** The same milestone's forecast with the edits made in RunF9, when they move it */
-  withEdits?: string | null
+  /** The same finish with the edits made in RunF9, when they move it, and whose it is when there are two */
+  withEdits?: { date: string; who: string | null } | null
   /** The form that sets the milestone and the required date, beside the dates it changes */
   action?: React.ReactNode
 }) {
@@ -59,7 +59,7 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
     : `On ${what} ${fmtDate(target!.date)}`
   // Said of an old file, the comparison is the one it made at its data date.
   const asOfText = age && p?.required && diff != null ? `, as of ${fmtDate(dataDate)}` : ''
-  const pill = diff == null && status !== 'complete' ? PILL.no_baseline : p?.required && status !== 'complete' ? (diff! > 0 ? PILL.at_risk : PILL.on_track) : PILL[status]
+  const pill = diff == null && status !== 'complete' ? PILL.no_baseline : p?.required && status !== 'complete' ? (diff! > 0 ? PILL.at_risk : p.projectMissed ? PILL.attention : PILL.on_track) : PILL[status]
   const today = overdue ? asOf : null
   // Ribbon: start to the latest of forecast, target, last activity and data date (and today, when the required date has passed).
   const start = projectStart?.slice(0, 10) ?? null
@@ -83,9 +83,10 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
         {verdict && <p role="status" className={`text-body font-semibold leading-snug ${pill === PILL.no_baseline ? '' : 'rounded-lg px-2.5 py-1'} ${pill}`}>{verdict}{asOfText}</p>}
       </div>
       {/* The milestone and the last activity finish on different days: both said and named, so neither is mistaken for the other. */}
-      {beside && <p className="mt-2 text-body text-warm-600">{lead?.last ? <>{measuredName(beside.activity)} {beside.finished ? 'finished' : 'is forecast'} </> : 'Last activity '}<span className="font-semibold tabular-nums text-ink">{fmtDate(beside.date)}</span>{!lead?.last && beside.activity ? ` (${beside.activity.code} ${beside.activity.name})` : ''}.</p>}
+      {beside && <p className="mt-2 text-body text-warm-600">{lead?.last ? <>{measuredName(beside.activity)} {beside.finished ? 'finished' : 'is forecast'} </> : 'Last activity '}<span className="font-semibold tabular-nums text-ink">{fmtDate(beside.date)}</span>{!lead?.last && beside.activity ? ` (${beside.activity.code} ${beside.activity.name})` : ''}{p?.projectMissed ? <>, <span className="font-semibold text-status-at-risk">{missedBy(p.projectMissed)}</span></> : ''}.</p>}
+      {!beside && p?.projectMissed && <p className="mt-2 text-body font-semibold text-status-at-risk">Also {missedBy(p.projectMissed)}.</p>}
       {age && <p className="mt-2 text-body font-medium text-status-attention leading-relaxed max-w-3xl">{age}</p>}
-      {withEdits && forecast && withEdits !== forecast && <p className="mt-2 text-body text-warm-600">With the edits made in RunF9: <span className="font-semibold tabular-nums text-ink">{fmtDate(withEdits)}</span>. The dates here are the schedule as submitted.</p>}
+      {withEdits && <p className="mt-2 text-body text-warm-600">With the edits made in RunF9{withEdits.who ? `, ${withEdits.who} finishes` : ':'} <span className="font-semibold tabular-nums text-ink">{fmtDate(withEdits.date)}</span>. The dates here are the schedule as submitted.</p>}
       {/* One line of explanation; the rest is under "Why this status". */}
       {overdue ? <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">The schedule still shows {fmtDate(forecast!)}, a date that has passed.{age ? '' : ' Upload an update or record progress to get a real forecast.'}</p>
         : reason && <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">{reason}</p>}

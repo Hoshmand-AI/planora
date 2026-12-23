@@ -8,9 +8,12 @@
 //      preferring one that carries a finish constraint, then Substantial over Final
 //   3. other activities with no successors: milestones (P6 finish milestones over start milestones),
 //      finish-constrained first
+// On a job in parts, the project's own Substantial Completion comes before any part's (Tower A, Phase 1), whatever
+// constraint or open end that part carries: see partsOf. The parts' own dates are interim milestones.
 // Interim milestones (dry-in, topping out, enclosure, mobilization, NTP...) are never preferred over a
 // completion milestone, whatever constraint they carry. Ties (Tower A, Tower B and Project Substantial Completion score
-// the same) go to the milestone the logic puts after the others, then to one named for the whole project, then to one
+// the same) go to the milestone the logic puts after the others (not one named for a part when another is named for the
+// whole project), then to one named for the whole project, then to one
 // whose second constraint limits its finish, then to the latest forecast. The latest date alone would tie the project's
 // milestone with its latest tower and change towers from one update to the next. A second constraint decides nothing
 // else: on ordinary P6 tasks they are common, and so are open ends, so an open-ended task with one must not replace the
@@ -95,6 +98,31 @@ function downstreamOf(tied: FinishCandidate[], links: FinishLink[]): Set<string>
   return new Set([...ids].filter(id => after.has(id) && !before.has(id)))
 }
 
+/** Everything the logic puts before `id`. */
+function before(id: string, links: FinishLink[]): Set<string> {
+  const preds = new Map<string, string[]>()
+  for (const l of links) { const x = preds.get(l.to); if (x) x.push(l.from); else preds.set(l.to, [l.from]) }
+  const seen = new Set<string>(), stack = [...(preds.get(id) ?? [])]
+  while (stack.length) { const p = stack.pop()!; if (seen.has(p)) continue; seen.add(p); stack.push(...(preds.get(p) ?? [])) }
+  return seen
+}
+
+/**
+ * The completion milestones that are only a part of the job, and so cannot be its finish: those named for a tower, phase
+ * or area, when another substantial completion is named for the whole project or comes after all the others. "Project
+ * Completion" may be the end of closeout, so beside a single part ("Building Substantial Completion") it does not count.
+ */
+function partsOf(cands: FinishCandidate[], links: FinishLink[]): Set<string> {
+  const parts = cands.filter(c => PART.test(c.name) && !isInterimName(c.name) && (SUBSTANTIAL.test(c.name) || COMPLETION.test(c.name)))
+  const none = new Set<string>()
+  if (!parts.length) return none
+  const counts = (c: FinishCandidate) => /substantial/i.test(c.name) || parts.filter(p => p.id !== c.id && SUBSTANTIAL.test(p.name)).length > 1
+  const subs = cands.filter(c => c.isMilestone && SUBSTANTIAL.test(c.name))
+  if (subs.some(c => wholeProject(c.name) && counts(c))) return new Set(parts.map(c => c.id))
+  const end = subs.length > 1 && links.length ? subs.find(c => { if (!counts(c)) return false; const b = before(c.id, links); return subs.every(o => o === c || b.has(o.id)) }) : undefined
+  return end ? new Set(parts.filter(c => c !== end).map(c => c.id)) : none
+}
+
 /** `links` (predecessor -> successor, by candidate id) decide between milestones that are otherwise alike. */
 export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], designated?: string | null, links: FinishLink[] = []): { pick: T; designated: boolean } | null {
   if (designated) {
@@ -102,11 +130,13 @@ export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], desig
     const hit = cands.find(c => c.id === d) ?? cands.find(c => c.code === d) ?? cands.find(c => c.code.toLowerCase() === d.toLowerCase())
     if (hit) return { pick: hit, designated: true }
   }
-  const scored = cands.map(c => ({ c, s: finishScore(c) })).filter((x): x is { c: T; s: number } => x.s !== null)
+  const parts = partsOf(cands, links)
+  const scored = cands.filter(c => !parts.has(c.id)).map(c => ({ c, s: finishScore(c) })).filter((x): x is { c: T; s: number } => x.s !== null)
   if (!scored.length) return null
   const best = scored.reduce((m, x) => Math.max(m, x.s), -Infinity)
   const tied = scored.filter(x => x.s === best).map(x => x.c)
   const last = tied.length > 1 && links.length ? downstreamOf(tied, links) : new Set<string>()
+  if (tied.some(c => wholeProject(c.name))) for (const c of tied) if (PART.test(c.name)) last.delete(c.id)
   tied.sort((x, y) => Number(last.has(y.id)) - Number(last.has(x.id)) || Number(wholeProject(y.name)) - Number(wholeProject(x.name))
     || Number(heldBySecond(y)) - Number(heldBySecond(x)) || (y.finish || '').localeCompare(x.finish || ''))
   return { pick: tied[0], designated: false }

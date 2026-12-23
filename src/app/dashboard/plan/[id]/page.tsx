@@ -23,7 +23,7 @@ import type { Evaluation } from '@/lib/planning/evaluation'
 import type { EditImpact } from '@/lib/planning/overrides'
 import type { RecoveryPlan } from '@/lib/planning/recovery'
 import type { CheckGuidance } from '@/lib/analysis/dcma-guidance'
-import type { FinishPosition } from '@/lib/analysis/finish-position'
+import { projectMissedLine, type FinishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates, fmtDateTime } from '@/lib/format'
 import { usePageTitle } from '@/components/usePageTitle'
 import { useUrlTab } from '@/components/useUrlTab'
@@ -277,6 +277,7 @@ function Plan() {
       ? { mood: 'waiting', text: 'Ready to build: nothing left would move your finish much', onClick: () => goTab('interview') }
       : { mood: 'waiting', text: `${plural(ad.remainingThatMatter, 'question')} could still move your finish — answer what you can, then build`, onClick: () => goTab('interview') })
     : missed > 0 ? { mood: 'worried', text: <>{plural(missed, 'day')} late: {finishName ?? 'forecast'} {fmtDate(lead?.date)}, required {fmtDate(required)}</>, action: recoveryCount ? `${plural(recoveryCount, 'way')} to recover` : view.recovery ? 'See your options' : 'See the evaluation', onClick: view.recovery ? goRecovery : goEvaluation, hasFinish: true }
+    : pos?.projectMissed ? { mood: 'worried', text: `${projectMissedLine(pos.projectMissed)}`, action: view.recovery ? 'See your options' : 'See the evaluation', onClick: view.recovery ? goRecovery : goEvaluation, hasFinish: true }
     : !ad.enoughToBuild && ad.remainingThatMatter > 0 ? { mood: 'waiting', text: `${plural(ad.remainingThatMatter, 'question')} could still move your finish`, onClick: () => goTab('interview') }
     : openDecisions > 0 ? { mood: 'waiting', text: `On track — ${plural(openDecisions, 'quality check')} could use your decision`, onClick: goEvaluation }
     : { mood: 'done', text: required ? <>On track: {finishName ?? 'forecast finish'} {fmtDate(lead?.date)}, {pos?.daysLate === 0 ? 'the required date' : <>before the required {fmtDate(required)}</>}</> : <>Schedule built: {finishName ?? 'forecast finish'} {fmtDate(lead?.date)}</>, hasFinish: true }

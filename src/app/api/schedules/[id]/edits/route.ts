@@ -1,4 +1,4 @@
-import { finishPosition, finishWho } from '@/lib/analysis/finish-position'
+import { finishMove, finishPosition, finishWho } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
 import { streamedJson } from '@/lib/server/stream-response'
 import { randomUUID as uuid } from 'crypto'
@@ -15,7 +15,7 @@ const SCENARIO = { basis: 'scenario' as const }
 
 /**
  * Edits made in RunF9 to an uploaded schedule (override layer; the imported file is not changed).
- *   GET                       → { edits (active, as applied), reverted, editedActivityIds, forecastFinish (scenario), forecastFinishOf (whose date it is), submittedForecastFinish, minFloat }
+ *   GET                       → { edits (active, as applied), reverted, editedActivityIds, forecastFinish (scenario), forecastFinishOf (whose date it is), submittedForecastFinish (of the same activity), minFloat }
  *   POST { change | changes[], reason, source?: 'manual'|'recovery'|'instruction', optionId? }
  *        change: { kind: 'duration', activityId, remaining }
  *              | { kind: 'link_set', predecessorId, successorId, type: FS|SS|FF|SF, lag }
@@ -100,13 +100,14 @@ export const DELETE = api<{ id: string }>({ permission: 'schedule.write' }, asyn
 })
 
 function summary(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>) {
-  const pos = finishPosition(data.analysis)
+  // The two forecasts are of one activity (finishMove), so their difference is what the edits did.
+  const pos = finishPosition(data.analysis), move = data.submittedAnalysis ? finishMove(data.submittedAnalysis, data.analysis, data.activities) : null
   return {
     edits: data.edits, reverted: data.revertedEdits, editedActivityIds: data.editedActivityIds,
     basis: 'scenario' as const, scenarioName: data.editsApplied ? `With RunF9 edits (${data.editsApplied})` : null,
-    forecastFinish: pos.lead?.date ?? null, forecastFinishOf: pos.beside && pos.lead ? finishWho(pos.lead) : null, minFloat: data.analysis.minFloat,
+    forecastFinish: move?.to ?? pos.lead?.date ?? null, forecastFinishOf: move ? move.who : pos.beside && pos.lead ? finishWho(pos.lead) : null, minFloat: data.analysis.minFloat,
     // The stored headline is the schedule as submitted.
-    submittedForecastFinish: data.submittedAnalysis ? finishPosition(data.submittedAnalysis).lead?.date ?? null : null,
+    submittedForecastFinish: move?.from ?? null,
     editable: data.schedule.sourceType !== 'generated',
     // Pick list for the edit form: open work activities with what an edit would change.
     activities: data.activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone').map(a => ({
