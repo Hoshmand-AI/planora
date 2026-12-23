@@ -14,7 +14,7 @@ export const STAGE_EDGES: Readonly<Partial<Record<StageId, StageId[]>>> = {
   mobilize: ['demo', 'earthwork'],
   demo: ['earthwork'],
   earthwork: ['utilities', 'deepfdn', 'foundation'],
-  utilities: ['underslab', 'paving'],
+  utilities: ['underslab', 'paving', 'siteLighting'],
   deepfdn: ['foundation'],
   foundation: ['cure', 'underslab', 'structure'],
   cure: ['sog', 'structure'],
@@ -33,6 +33,7 @@ export const STAGE_EDGES: Readonly<Partial<Record<StageId, StageId[]>>> = {
   mepTrim: ['cx', 'punch'],
   specialties: ['punch'],
   paving: ['punch'],
+  siteLighting: ['punch'],
   cx: ['inspection', 'punch'],
   inspection: ['completion'],
   punch: ['completion'],
@@ -83,6 +84,9 @@ const nodeOf = (c: Classification): StageId | null => (c.modifier && c.trade && 
 const LOC_FACTOR: Record<LocationMatch, number> = { same: 1, none: 0.92, partial: 0.82, adjacent: 0.45, different: 0.3 }
 export const locationFactor = (m: LocationMatch) => LOC_FACTOR[m]
 
+/** The same work at the next location (whatever the location factor) */
+export const NEXT_LOCATION_STRENGTH = 0.7
+
 /**
  * Does `s` usually follow `p`? The strongest applicable rule, with its reason, or null. Strength is
  * before the location factor and the classification confidence are applied.
@@ -106,8 +110,11 @@ export function relation(p: Profiled, s: Profiled): Relation | null {
 
   // The same work repeated by location: the next location follows the previous one.
   if (!P.modifier && !S.modifier && P.stage === S.stage && previousLocationGap(p.loc, s.loc) === 1) {
-    return { rule: 'next_location', strength: 0.7, reason: `Same work, next location: ${label(S.stage)} ${whereText(s.loc)} usually ${verb(S.stage, 'follows', 'follow')} ${whereText(p.loc).replace(/^(on|in) /, '')}.`, location: 'adjacent' }
+    return { rule: 'next_location', strength: NEXT_LOCATION_STRENGTH, reason: `Same work, next location: ${label(S.stage)} ${whereText(s.loc)} usually ${verb(S.stage, 'follows', 'follow')} ${whereText(p.loc).replace(/^(on|in) /, '')}.`, location: 'adjacent' }
   }
+
+  // Shoring removal follows a cure whichever shoring it is; nothing else is known of its order from the name.
+  if ((P.shoringRemoval || S.shoringRemoval) && P.stage !== 'cure') return null
 
   const a = nodeOf(P), b = nodeOf(S)
   if (!a || !b) return null

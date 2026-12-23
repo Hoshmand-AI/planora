@@ -1,9 +1,11 @@
+import { renderDocumentPdf } from './doc/pdf'
 import { describe, expect, it } from 'vitest'
 import ExcelJS from 'exceljs'
 import type { Activity, Relationship } from '@/lib/db'
 import { defaultCalendar } from '@/lib/planning/calendar'
-import { parseDelayEventFields, runTia, TIA_DISCLAIMER, type DelayEvent, type TiaNetwork } from '@/lib/analysis/tia'
-import { exportTiaPdf, exportTiaXlsx, tiaMarkdown, tiaNarrative } from './tia-report'
+import { parseDelayEventFields, runTia, tiaInputs, TIA_DISCLAIMER, type DelayEvent, type TiaNetwork } from '@/lib/analysis/tia'
+import { lagCalendarText } from '@/lib/planning/cpm-input'
+import { exportTiaXlsx, tiaMarkdown, tiaNarrative } from './tia-report'
 import { checkAiNarrative, tiaNarrativeWithAi } from './tia-ai'
 import type { Provenance } from './provenance'
 
@@ -72,8 +74,29 @@ describe('TIA report', () => {
     await wb.xlsx.load(buf as unknown as ArrayBuffer)
     expect(wb.worksheets.map(w => w.name)).toEqual(['Provenance', 'Summary', 'Milestone impact', 'Fragnet', 'Fragnet logic', 'Driving path before', 'Driving path after', 'Concurrency', 'Evidence', 'Assumptions'])
     expect(wb.getWorksheet('Evidence')!.getRow(2).getCell(2).value).toBe('https://example.com/rfi-042')
-    const pdf = await exportTiaPdf(tiaMarkdown({ event, run }), 'Time Impact Analysis', { classification: 'cui', banner: 'CUI', designation: ['Controlled by: Test'] })
+    const pdf = await renderDocumentPdf(tiaMarkdown({ event, run }), { title: 'Time Impact Analysis', marking: { classification: 'cui', banner: 'CUI', designation: ['Controlled by: Test'] } })
     expect(Buffer.from(pdf.slice(0, 5)).toString()).toBe('%PDF-')
+  })
+
+  it('a report on an earlier run shows the fragnet that run was calculated with, and says the event was edited', async () => {
+    const inputs = JSON.parse(JSON.stringify(tiaInputs(net, event))) as Record<string, unknown>
+    expect(tiaMarkdown({ event, run: { ...run, inputs } })).not.toContain('edited after this run')
+    const edited: DelayEvent = { ...event, title: 'Rock, revised', fragnet: { ...fragnet, relationships: [{ from: 'A', to: 'F1', type: 'SS', lag: 3 }, fragnet.relationships[1]] } }
+    const onlyLogic = tiaMarkdown({ event: { ...event, fragnet: edited.fragnet }, run: { ...run, inputs } })
+    expect(onlyLogic).toMatch(/\| A \| F1 \| FS \| 0 \|/)
+    expect(onlyLogic).not.toMatch(/\| A \| F1 \| SS/)
+    expect(onlyLogic).toMatch(/edited after this run.* and fragnet below/)
+
+    const clock = { ...result, assumptions: [`Lags are counted on ${lagCalendarText({ lagCalendar: '24h' })}.`] }
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(await exportTiaXlsx({ event: edited, run: { ...run, result: clock, inputs }, notes: ['This update is not recorded as accepted.'] }, prov, null) as unknown as ArrayBuffer)
+    const logic = wb.getWorksheet('Fragnet logic')!
+    expect(logic.getRow(1).getCell(4).value).toBe('Lag (elapsed days)')
+    expect([1, 2, 3, 4].map(i => logic.getRow(2).getCell(i).value)).toEqual(['A', 'F1', 'FS', 0])
+    const notes: string[] = []
+    wb.getWorksheet('Summary')!.eachRow(x => { if (x.getCell(1).value === 'Note') notes.push(String(x.getCell(2).value)) })
+    expect(notes).toEqual(['This update is not recorded as accepted.', expect.stringContaining('edited after this run')])
+    expect(wb.title).toContain('Unforeseen rock')
   })
 
   it('delay event fields: responsibility is one of the labels, links must be http(s)', () => {

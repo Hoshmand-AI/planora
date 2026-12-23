@@ -338,8 +338,6 @@ const CATALOG: LongLeadSpec[] = [
   }),
 ]
 
-const BY_ID = new Map(CATALOG.map((i) => [i.id, i]))
-
 function classificationOk(id: string, p: ProjectProfile): boolean {
   const req = REQUIRES_CLASSIFICATION[id]
   if (!req) return true
@@ -382,8 +380,4 @@ export function allLongLeadItems(): LongLeadSpec[] {
 /** Items that apply (or may apply) to the profile. */
 export function listLongLeadItems(profile: ProjectProfile): LongLeadSpec[] {
   return CATALOG.filter((i) => appliesTri(i.appliesWhen, profile) !== 'no' && classificationOk(i.id, profile))
-}
-
-export function getLongLead(id: string): LongLeadSpec | undefined {
-  return BY_ID.get(id)
 }

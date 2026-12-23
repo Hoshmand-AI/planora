@@ -8,6 +8,7 @@ import { phaseLabelsFor } from '@/lib/export/wbs'
 import { fmtDate } from '@/lib/format'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 import { FINISH_LABELS } from '@/lib/analysis/schedule-analysis'
+import { finishLabel, finishPosition } from '@/lib/analysis/finish-position'
 
 export interface ProjectBrief {
   headline: string
@@ -84,6 +85,9 @@ export function projectBrief(s: Schedule, activities: Activity[], extra: { city?
   // Both finishes, labelled, when an overruled mandatory constraint separates them.
   const twoFinishes = !!an?.scheduledFinish && !!an?.logicFinish && an.scheduledFinish !== an.logicFinish && an.forecastBasis === 'logic'
 
+  // This date is the last activity's: named so when the milestone finishes on another day.
+  const pos = an && finishPosition(an), last = pos?.separate ? [pos.lead, pos.beside].find(f => f?.last) : null
+
   const headline = `${s.name}${typeLabel ? ` — ${typeLabel.toLowerCase()}` : ''}${where ? ` in ${where}` : ''}`
   const facts = [
     typeLabel && { label: 'Type', value: typeLabel },
@@ -93,7 +97,7 @@ export function projectBrief(s: Schedule, activities: Activity[], extra: { city?
     start && { label: 'Start', value: fmtDate(start) },
     ...(twoFinishes
       ? [{ label: FINISH_LABELS.scheduled, value: fmtDate(an!.scheduledFinish) }, { label: FINISH_LABELS.logic, value: fmtDate(an!.logicFinish) }]
-      : [finish && { label: 'Forecast finish', value: fmtDate(finish) }]),
+      : [finish && { label: last ? finishLabel(last) : 'Forecast finish', value: fmtDate(finish) }]),
     start && finish && { label: 'Duration', value: durationText(start, finish) },
     dataDate && { label: 'Data date', value: fmtDate(dataDate) },
     { label: 'Progress', value: `${pct}% complete by duration (${done} of ${work.length} activities finished)` },

@@ -455,7 +455,7 @@ export function Integrations() {
 const SECURITY = [
   { icon: Building2, title: 'Your firm’s data stays yours', text: 'Every record is scoped to your organization, and an automated suite tries to reach another firm’s data on every code change.' },
   { icon: KeyRound, title: 'Sign-in your IT team controls', text: 'Single sign-on with SAML or OpenID Connect, SCIM provisioning, and two-step verification that an admin can require.' },
-  { icon: Users, title: 'Roles and workspaces', text: 'Five roles from Owner to Viewer. Workspaces wall off projects from members who are not assigned to them.' },
+  { icon: Users, title: 'Roles and workspaces', text: 'Six roles from Owner to Viewer. Workspaces wall off projects from members who are not assigned to them.' },
   { icon: ScrollText, title: 'An audit log you can check', text: 'Material actions are recorded in a hash-chained log, so a removed or altered entry can be detected.' },
   { icon: EyeOff, title: 'AI is off until you turn it on', text: 'An admin switches AI on for the organization. Projects marked CUI or classified are never sent to a model.' },
   { icon: Database, title: 'Export and delete on your terms', text: 'Export your organization’s data, set how long records are kept and delete them. Connections are encrypted with TLS.' },
@@ -526,6 +526,8 @@ export function Pricing({ inviteOnly, demoHref, questionHref }: { inviteOnly: bo
 
 // ── Questions ────────────────────────────────────────────────────────────────────────────────────
 
+/** Its answer below is the one for a site that people join by invitation. */
+const ACCESS_QUESTION = 'How do we get access?'
 const FAQ: [string, string][] = [
   ['Does RunF9 replace Primavera P6 or Microsoft Project?', 'No. RunF9 reads and writes their files. Keep your schedule in the tool your contract requires, and use RunF9 to check it, compare updates, model delays and brief the team. You can also build a new baseline in RunF9 and export it to either format.'],
   ['Is the critical path calculated by AI?', 'No. Dates, float, the critical path, the DCMA checks, risk analysis and what-if results come from RunF9’s scheduling engine, which is ordinary arithmetic and gives the same answer every time. AI is used only for language: answering questions with citations, explaining a contract clause and drafting report text.'],
@@ -534,16 +536,17 @@ const FAQ: [string, string][] = [
   ['Can we use it on projects with controlled unclassified information?', 'Mark the project CUI and RunF9 never sends it to an AI model and gives it no inbox or mailbox connection. RunF9 Cloud is not FedRAMP authorized, so for CUI most firms run RunF9 inside their own boundary. Your security officer decides what your contract allows.'],
   ['Do you have a SOC 2 report?', 'Not yet. We share our security overview, control matrix and NIST SP 800-171 mapping, and we will run our security tests in front of your team. An independent penetration test is planned.'],
   ['Does it work on a phone or tablet?', 'Yes. Every page is tested at phone, tablet and desktop sizes, so a superintendent can read the brief in the field.'],
-  ['How do we get access?', 'RunF9 is in private beta and firms join by invitation. Request access and we will set up your organization and walk you through your first schedule.'],
+  [ACCESS_QUESTION, 'RunF9 is in private beta and firms join by invitation. Request access and we will set up your organization and walk you through your first schedule.'],
 ]
 
-export function Faq() {
+export function Faq({ inviteOnly }: { inviteOnly: boolean }) {
+  const items = inviteOnly ? FAQ : FAQ.map(([q, a]): [string, string] => [q, q === ACCESS_QUESTION ? 'Create your organization from Get started; it is free for up to 3 uploaded schedules.' : a])
   return (
     <section id="faq" aria-labelledby="faq-h" className={`bg-white border-t border-warm-200 ${ANCHOR}`}>
       <div className={`${WRAP} ${PAD} grid grid-cols-1 lg:grid-cols-[2fr_3fr] gap-x-16 gap-y-10 items-start`}>
         <SectionHead stacked id="faq-h" eyebrow="FAQ" title="Questions, answered plainly." className="lg:sticky lg:top-32" />
         <Reveal className="border-t border-warm-200">
-          {FAQ.map(([q, a]) => (
+          {items.map(([q, a]) => (
             <details key={q} className="group border-b border-warm-200">
               <summary className="flex items-center justify-between gap-6 py-5 cursor-pointer list-none text-copy md:text-lead font-semibold text-ink tracking-[-0.01em] hover:text-accent-700">
                 {q}

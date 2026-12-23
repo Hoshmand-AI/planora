@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { alignMspIds } from './msp-identity'
+import { parseMSProjectXML } from './xml-parser'
 
 const t = (activityId: string, sourceId: string | null) => ({ activityId, sourceId })
 
@@ -44,5 +45,21 @@ describe('MS Project task identity across updates', () => {
     alignMspIds([t('A1', '1'), t('A2', '2')], next)
     expect(next.find(a => a.sourceId === '1')!.activityId).toBe('A1')
     expect(next.find(a => a.sourceId === '2')!.activityId).toBe('A2')
+  })
+  it('activity IDs that look like row numbers are not (A1010 from P6), whatever Unique ID a new export gives them', () => {
+    const prev = [t('A1000', '1'), t('A1010', '2'), t('A1020', '3')], next = [t('A1000', '1'), t('A1005', '2'), t('A1010', '3'), t('A1020', '4')]
+    expect(alignMspIds(prev, next, new Set()).note).toBeNull()
+    expect(next.map(a => a.activityId)).toEqual(['A1000', 'A1005', 'A1010', 'A1020'])
+  })
+  it('a task keeps the ID with its Unique ID in every later update', () => {
+    const next = [t('A1', '1'), t('A2', '9'), t('A3', '7'), t('A4', '2')]
+    alignMspIds([t('A1', '1'), t('A2-U7', '7'), t('A2', '2')], next)
+    expect(next.map(a => a.activityId)).toEqual(['A1', 'A2-U9', 'A2-U7', 'A2'])
+  })
+  it('a row whose number is another task\'s own code gets another ID', () => {
+    const task = (id: number, name: string, code = '') => `<Task><UID>${id}</UID><ID>${id}</ID><Name>${name}</Name><OutlineLevel>1</OutlineLevel><Duration>PT8H0M0S</Duration>${code ? `<ExtendedAttribute><FieldID>188743731</FieldID><Value>${code}</Value></ExtendedAttribute>` : ''}</Task>`
+    const p = parseMSProjectXML(`<Project><Title>P</Title><StartDate>2026-03-02T08:00:00</StartDate><ExtendedAttributes><ExtendedAttribute><FieldID>188743731</FieldID><FieldName>Text1</FieldName><Alias>Activity ID</Alias></ExtendedAttribute></ExtendedAttributes><Tasks>${task(1, 'Uncoded')}${task(2, 'Coded', 'A1')}</Tasks></Project>`, 's')
+    expect(p.activities.map(a => [a.name, a.activityId])).toEqual([['Uncoded', 'A1-U1'], ['Coded', 'A1']])
+    expect(p.rowIds).toEqual(['A1-U1'])
   })
 })

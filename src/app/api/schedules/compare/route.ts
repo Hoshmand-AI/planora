@@ -1,19 +1,24 @@
+import { needsReading } from '@/lib/server/reread'
+import { finishPosition } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
+import { streamed, streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { getScheduleById, getScheduleFileMeta, getScheduleSeries } from '@/lib/db'
 import { basisFrom, basisWarning, loadScheduleData } from '@/lib/planning/service'
-import { compareSchedules, orderSeries, pickDefaultBase, type CompareSide } from '@/lib/analysis/compare'
+import { orderSeries, pickDefaultBase } from '@/lib/analysis/compare'
+import { comparePair } from '@/lib/planning/compare-service'
 import { getScheduleRoles } from '@/lib/server/schedule-roles'
 import { registerKey } from '@/lib/server/register'
-import { analyzeWindow, type WindowRow, type WindowUpdate } from '@/lib/analysis/windows'
 import { exportComparisonCsv } from '@/lib/export/csv'
 import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
-import { isRestrictedClassification, mostRestrictive, scheduleClassification } from '@/lib/server/classification'
+import { isRestrictedClassification, mostRestrictive, projectClassification } from '@/lib/server/classification'
 import { exportComparisonXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
+import { attachment } from '@/lib/content-disposition'
+import { projectIdOf } from '@/lib/project-id'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -70,7 +75,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     }
   }
   if (!before) before = pickDefaultBase(series, after)
-  const seriesOut = series.map(s => ({ id: s.id, name: s.name, version: s.version, dataDate: s.dataDate, uploadedAt: s.uploadedAt, forecastFinish: s.analysis?.forecastFinish ?? s.projectFinish, varianceDays: s.analysis?.varianceDays ?? s.varianceDays, status: s.analysis?.status ?? null }))
+  const seriesOut = series.map(s => ({ id: s.id, name: s.name, version: s.version, dataDate: s.dataDate, uploadedAt: s.uploadedAt, ...(needsReading(s) ? { forecastFinish: null, varianceDays: null, status: null } // stored by an earlier version and not brought up to date yet
+    : { forecastFinish: s.analysis ? finishPosition(s.analysis).forecast : s.projectFinish, varianceDays: s.analysis?.varianceDays ?? s.varianceDays, status: s.analysis?.status ?? null }) }))
   if (!before) {
     const message = series.length > 1
       ? 'No upload of this project has an earlier data date than this one. Pick an update to compare against.'
@@ -87,38 +93,25 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   const basis = basisFrom(req.nextUrl.searchParams)
   const [a, b] = await Promise.all([loadScheduleData(after.id, auth.orgId, { basis }), loadScheduleData(before.id, auth.orgId, { basis })])
   if (!a || !b) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const side = (d: NonNullable<typeof a>): CompareSide => ({
-    schedule: { id: d.schedule.id, name: d.schedule.name, version: d.schedule.version, dataDate: d.schedule.dataDate, forecastFinish: d.analysis.forecastFinish, projectKey: d.schedule.projectKey ?? null },
-    // File to file: a change of the file's own target dates (re-baselined in P6) still shows.
-    activities: d.fileActivities, relationships: d.relationships, longestPath: d.analysis.longestPath,
-    finishMilestone: d.analysis.finishMilestone ? { code: d.analysis.finishMilestone.code, forecastFinish: d.analysis.finishMilestone.forecastFinish } : null,
-    calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId, violations: d.analysis.violations ?? [],
-    logicLongestPath: d.cpm?.logicLongestPath ?? [], logicFinish: d.cpm?.logicFinish ?? null,
-  })
-  // The windows attribution of this pair, so compare's finish causes agree with the windows analysis.
-  const wu = (d: NonNullable<typeof a>): WindowUpdate => ({ schedule: d.schedule, activities: d.activities, relationships: d.relationships, analysis: d.analysis })
-  let window: WindowRow | null = null
-  try { window = analyzeWindow(wu(b), wu(a)) } catch { window = null }
-  const comparison = compareSchedules(side(b), side(a), { window })
+  // Causes come from the windows attribution of this pair, as in the written reports.
+  const comparison = comparePair(b, a)
   // Say which network each side is: as submitted, or the scenario with its RunF9 edits.
   const basisNotes = [basisWarning(basis, b.editsApplied, b.schedule.version), basisWarning(basis, a.editsApplied, a.schedule.version)].filter((x): x is string => !!x)
   if (basisNotes.length) { comparison.warnings.unshift(...basisNotes); comparison.summary.unshift(...basisNotes) }
+  // CUI markings apply when either side's project is CUI or classified (most restrictive wins).
+  const classification = mostRestrictive(...await Promise.all([after.id, before.id].map(id => projectClassification(id, auth.orgId))))
+  // A CSV cannot carry CUI markings: refused before the audit entry, which records what was sent.
+  if (format === 'csv' && isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
   await audit({ action: 'schedule.compare', targetType: 'schedule', targetId: after.id, detail: { name: after.name, after: after.version, before: before.version, baseId: before.id, format, basis } })
-  const slug = `${after.name}-${before.version}-vs-${after.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'comparison'
-  // CUI markings apply when either upload is CUI or classified (most restrictive wins).
-  const classification = format === 'xlsx' || format === 'csv'
-    ? mostRestrictive(...await Promise.all([after.id, before.id].map(id => scheduleClassification(id, auth.orgId).catch(() => 'classified' as const))))
-    : null
+  const slug = `${projectIdOf(after)}-${before.version}-vs-${after.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'comparison'
   if (format === 'xlsx') {
     const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
     const prov = await loadProvenance(auth.orgId, [{ role: 'Earlier update', schedule: b.schedule, analysis: b.analysis, editsApplied: basis === 'scenario' ? b.editsApplied : 0 }, { role: 'Later update', schedule: a.schedule, analysis: a.analysis, editsApplied: basis === 'scenario' ? a.editsApplied : 0 }], auth.settings.quality)
     const buf = await exportComparisonXlsx(comparison, prov, marking)
-    return new NextResponse(buf as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
   if (format === 'csv') {
-    // A CSV cannot carry CUI markings: refused when either upload is CUI or classified.
-    if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
-    return new NextResponse(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
+    return streamed(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}.csv`) } })
   }
-  return NextResponse.json({ series: seriesOut, comparison, basis, kept })
+  return streamedJson({ series: seriesOut, comparison, basis, kept, csv: !isRestrictedClassification(classification) })
 })

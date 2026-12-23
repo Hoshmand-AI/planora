@@ -6,6 +6,8 @@ import { extractPdfText, PdfReadError } from '@/lib/parsers/pdf-parser'
 import { extractDocxText, DocxReadError } from './docx'
 import { textDensity, type PageText } from './chunk'
 import { log, errorFields } from '@/lib/server/log'
+import { decodeText, isUtf16 } from '@/lib/parsers/text-decode'
+import { AiQuotaError, RestrictedDataError } from '@/lib/llm/provider'
 
 export const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 export const MAX_DOCUMENT_CHARS = 2_000_000
@@ -40,11 +42,13 @@ export function formatOf(fileName: string, head: Buffer): DocFormat {
   throw new DocumentRejected(`Unsupported file type "${ext ? '.' + ext : fileName}". Upload a PDF, Word (.docx), text (.txt), Markdown (.md), a saved email (.eml) or a meeting transcript (.vtt, .srt).`, 'unsupported_format')
 }
 
-/** UTF-8 text; refuses binary content that slipped in under a .txt name. */
-function decodeText(buf: Buffer): string {
-  const text = buf.toString('utf8').replace(/^﻿/, '')
+/** The text of a file, decoded as schedule files are (UTF-16, UTF-8, else Windows-1252); refuses binary content that slipped in under a .txt name. */
+function plainText(buf: Buffer): string {
+  const text = decodeText(buf)
+  // decodeText drops NUL characters: outside UTF-16 they mark binary content, so they are counted in the bytes.
+  const nuls = isUtf16(buf) ? 0 : buf.reduce((n, b) => n + (b === 0 ? 1 : 0), 0)
   // eslint-disable-next-line no-control-regex
-  const control = (text.match(/[\u0000-\u0008\u000e-\u001f]/g) || []).length
+  const control = nuls + (text.match(/[\u0000-\u0008\u000e-\u001f]/g) || []).length
   if (control > Math.max(10, text.length * 0.01)) throw new DocumentRejected('This file does not look like plain text. Upload a PDF, Word (.docx), text or Markdown document.', 'not_text')
   return text
 }
@@ -90,12 +94,14 @@ export async function extractDocument(buf: Buffer, fileName: string, opts: { dra
       pages = [{ page: null, text: extractDocxText(buf) }]
     } else {
       const ext = fileName.toLowerCase().split('.').pop()
-      const text = decodeText(buf)
+      const text = plainText(buf)
       pages = [{ page: null, text: ext === 'eml' ? emailToText(text) : ext === 'vtt' || ext === 'srt' ? transcriptToText(text) : text }]
     }
   } catch (err) {
     if (err instanceof DocumentRejected) throw err
     if (err instanceof PdfReadError || err instanceof DocxReadError) throw new DocumentRejected(err.message, 'unreadable')
+    // An AI limit or a project that may not use AI: the file is fine, and the message says what to do.
+    if (err instanceof AiQuotaError || err instanceof RestrictedDataError) throw new DocumentRejected(err.message, 'ai_unavailable')
     // Error name and message only (never document text).
     log('warn', 'document extraction failed', { format, ...errorFields(err) })
     throw new DocumentRejected('The document could not be read. Check that it opens on your computer, then upload it again.', 'unreadable')

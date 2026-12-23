@@ -20,14 +20,19 @@
 
 import { createHash } from 'crypto'
 import type { Activity, Relationship } from '@/lib/db'
-import type { CpmResult, LinkType, ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import type { CpmResult, LinkType, ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
-import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
-import { contractTarget, FINISH_DATE_CONSTRAINTS } from '@/lib/planning/contract-target'
+import { defaultCalendar, isDay, workDaysBetween } from '@/lib/planning/calendar'
+import { dayDelta, lagCalendarText } from '@/lib/planning/cpm-input'
+import { constraintText } from '@/lib/planning/uploaded-edits'
+import { contractTarget, finishLimitOf, MUST_FINISH } from '@/lib/planning/contract-target'
 import { analyzeSchedule, type ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
+import { finishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate } from '@/lib/format'
 
-export const TIA_ENGINE = 'runf9-tia/1'
+// 2: the CPM's late dates, FF leads and work with only SS / SF successors were corrected, and schedules can run to the minute.
+// 3: a Must Finish By is held against the project finish, no longer against the contract milestone when work follows it.
+export const TIA_ENGINE = 'runf9-tia/3'
 
 export const RESPONSIBILITIES = ['owner', 'contractor', 'third_party', 'force_majeure', 'unassigned'] as const
 export type Responsibility = typeof RESPONSIBILITIES[number]
@@ -85,8 +90,12 @@ export interface TiaNetwork {
   dataDate: string | null
   mustFinishBy: string | null
   progressMode: ProgressMode
+  /** The schedule's calculation options (Schedule.options); none = whole days */
+  options?: ScheduleOptions | null
   /** Contract milestone the scheduler designated (id or code); null = picked automatically */
   finishMilestoneId?: string | null
+  /** Required date of the contract milestone entered in RunF9; null = the file's own */
+  enteredRequired?: string | null
   basis?: 'submitted' | 'scenario'
   editsApplied?: number
 }
@@ -179,9 +188,7 @@ export interface TiaSide { forecastFinish: string | null; scheduledFinish: strin
 /* ─── Helpers ───────────────────────────────────────── */
 
 const DAY = 86_400_000
-const ISO = /^\d{4}-\d{2}-\d{2}$/
 const LINK_TYPES: readonly LinkType[] = ['FS', 'SS', 'FF', 'SF']
-const isoDay = (v: unknown): v is string => typeof v === 'string' && ISO.test(v) && !Number.isNaN(Date.parse(v))
 const calDays = (a: string | null | undefined, b: string | null | undefined) => (a && b ? Math.round((Date.parse(b.slice(0, 10)) - Date.parse(a.slice(0, 10))) / DAY) : null)
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
 const isOpen = (a: Pick<Activity, 'status' | 'actualFinish'>) => a.status !== 'complete' && !a.actualFinish
@@ -221,7 +228,7 @@ export function parseFragnet(raw: unknown): { fragnet: Fragnet } | { error: stri
     const duration = Number(a.duration)
     if (!Number.isFinite(duration)) return { error: `Fragnet activity ${code}: duration must be a number of work days.` }
     const snet = a.startNoEarlierThan == null || a.startNoEarlierThan === '' ? null : a.startNoEarlierThan
-    if (snet !== null && !isoDay(snet)) return { error: `Fragnet activity ${code}: earliest start must be a date (YYYY-MM-DD).` }
+    if (snet !== null && !isDay(snet)) return { error: `Fragnet activity ${code}: earliest start must be a date (YYYY-MM-DD).` }
     activities.push({ code, name, duration, calendarId: typeof a.calendarId === 'string' && a.calendarId ? a.calendarId : null, startNoEarlierThan: snet })
   }
   const relationships: FragnetLink[] = []
@@ -301,8 +308,9 @@ export function validateFragnet(fragnet: Fragnet, net: Pick<TiaNetwork, 'schedul
     const from = fFrom ? fragId(fFrom) : eFrom!.id
     const to = fTo ? fragId(fTo) : eTo!.id
     if (from === to) { errors.push(`Relationship ${label}: an activity cannot be its own predecessor.`); continue }
-    const key = `${from}>${to}`
-    if (seen.has(key)) { errors.push(`Relationship ${label} is listed twice.`); continue }
+    // P6 allows one relationship of each type between two activities: SS + FF is normal for overlapping work.
+    const key = `${from}>${to}|${r.type}`
+    if (seen.has(key)) { errors.push(`Relationship ${label} (${r.type}) is listed twice.`); continue }
     seen.add(key)
     if (eTo && !isOpen(eTo)) {
       warnings.push(`Relationship ${label}: ${eTo.activityId} is complete, so the fragnet cannot delay it; the tie is ignored (completed work is not moved).`)
@@ -389,11 +397,11 @@ interface Side {
 function recalc(net: TiaNetwork, activities: Activity[], relationships: Relationship[], finishMilestoneId: string | null | undefined): Side {
   const done = completeSchedule({
     activities, relationships, calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
-    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode,
+    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, options: net.options,
   })
   const analysis = analyzeSchedule({
     activities: done.activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm,
-    reportedFinish: null, mustFinishBy: net.mustFinishBy, dataDate: net.dataDate, finishMilestoneId: finishMilestoneId ?? null,
+    reportedFinish: null, mustFinishBy: net.mustFinishBy, dataDate: net.dataDate, finishMilestoneId: finishMilestoneId ?? null, enteredRequired: net.enteredRequired ?? null,
     calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
   })
   return { done, analysis, byId: new Map(done.activities.map(a => [a.id, a])) }
@@ -412,8 +420,8 @@ function datesOf(s: Side, id: string): DatePair & { totalFloat: number | null; s
 
 /**
  * The driving path to one activity: the presented driving trace (cpm.drivingTrace, traced through
- * constraints) when the target is on it; otherwise walk back through driving relationships (relationship
- * free float ≤ 0), preferring the most critical, latest-finishing predecessor.
+ * constraints) when the target is on it; otherwise walk back through driving relationships (the
+ * engine's test, or overrun where a mandatory constraint holds the successor), preferring the most critical, latest-finishing predecessor.
  */
 function pathTo(s: Side, targetId: string | null): { ids: string[]; basis: 'scheduled' | 'logic' } {
   const cpm = s.done.cpm
@@ -422,10 +430,10 @@ function pathTo(s: Side, targetId: string | null): { ids: string[]; basis: 'sche
   if (!targetId) return { ids: trace.path, basis: trace.basis }
   const at = trace.path.indexOf(targetId)
   if (at >= 0) return { ids: trace.path.slice(0, at + 1), basis: trace.basis }
-  const into = new Map<string, { from: string; ff: number }[]>()
+  const into = new Map<string, { from: string; drives: boolean }[]>()
   for (const l of cpm.linkFloat ?? []) {
     const list = into.get(l.to)
-    const e = { from: l.from, ff: l.freeFloat }
+    const e = { from: l.from, drives: l.driving || l.freeFloat < 0 }
     if (list) list.push(e); else into.set(l.to, [e])
   }
   const ids: string[] = []
@@ -434,7 +442,7 @@ function pathTo(s: Side, targetId: string | null): { ids: string[]; basis: 'sche
   while (cur && !visited.has(cur)) {
     visited.add(cur)
     ids.unshift(cur)
-    const cands: { id: string; tf: number; ef: string }[] = (into.get(cur) ?? []).filter(e => e.ff <= 0 && !visited.has(e.from))
+    const cands: { id: string; tf: number; ef: string }[] = (into.get(cur) ?? []).filter(e => e.drives && !visited.has(e.from))
       .map(e => ({ id: e.from, tf: cpm.times[e.from]?.totalFloat ?? 0, ef: cpm.times[e.from]?.earlyFinish ?? '' }))
       .filter(c => { const a = s.byId.get(c.id); return !!a && isOpen(a) })
     cands.sort((x, y) => x.tf - y.tf || y.ef.localeCompare(x.ef) || x.id.localeCompare(y.id))
@@ -453,13 +461,18 @@ function steps(s: Side, ids: string[]): PathStep[] {
 
 /* ─── Inputs fingerprint ────────────────────────────── */
 
+const EXACT_FIELDS = ['durationMinutes', 'remainingMinutes', 'actualStartAt', 'actualFinishAt', 'constraintAt', 'constraint2Type', 'constraint2Date', 'constraint2At', 'resumeDate', 'externalEarlyStart', 'externalLateFinish'] as const
+const exactValues = (a: Activity) => Object.fromEntries(EXACT_FIELDS.filter(k => a[k] != null).map(k => [k, a[k]]))
+
 /** The canonical calculation inputs: everything that can change a number in the result, nothing else. */
 export function tiaInputs(net: TiaNetwork, event: Pick<TiaEventInput, 'eventStart' | 'eventEnd' | 'fragnet'>, previous?: TiaPrevious | null) {
   const acts = net.activities.map(a => ({
     id: a.id, code: a.activityId, type: a.activityType, mk: a.milestoneKind ?? null, d: a.duration, rd: a.remainingDuration, st: a.status,
     as: a.actualStart, af: a.actualFinish, cal: a.calendarId ?? null, ct: a.constraintType ?? null, cd: a.constraintDate ?? null, bf: a.baselineFinish,
+    // Exact values, only where the schedule has them, so the fingerprint of an older analysis does not change.
+    ...exactValues(a),
   })).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
-  const rels = net.relationships.map(r => [r.predecessorId, r.successorId, r.type, r.lag] as const)
+  const rels = net.relationships.map(r => [r.predecessorId, r.successorId, r.type, r.lag, ...(r.lagMinutes != null || r.lagCalendar ? [r.lagMinutes ?? '', r.lagCalendar ?? ''] : [])])
     .sort((x, y) => (x.join('|') < y.join('|') ? -1 : x.join('|') > y.join('|') ? 1 : 0))
   const prev = previous ? {
     id: previous.scheduleId, dd: previous.dataDate,
@@ -467,7 +480,7 @@ export function tiaInputs(net: TiaNetwork, event: Pick<TiaEventInput, 'eventStar
   } : null
   return {
     engine: TIA_ENGINE,
-    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0 },
+    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, enteredRequired: net.enteredRequired ?? undefined, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0, ...(net.options ? { options: net.options } : {}) },
     calendars: [...net.calendars].sort((a, b) => a.id.localeCompare(b.id)), defaultCalendarId: net.defaultCalendarId,
     network: { activities: sha(canonical(acts)), relationships: sha(canonical(rels)) },
     fragnet: {
@@ -520,7 +533,9 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     return { result: r, before: null, after: null }
   }
   const target = contractTarget(before.analysis)
-  const contractMilestone = fmBefore && target ? { id: fmBefore.id, code: fmBefore.code, name: fmBefore.name, date: target.date, dateSource: target.dateSource, designated: target.designated } : null
+  // A Must Finish By is the project's date when work follows the milestone: it is held against the project finish, below.
+  const own = target && !target.project ? target : null
+  const contractMilestone = fmBefore && target ? { id: fmBefore.id, code: fmBefore.code, name: fmBefore.name, date: own?.date ?? null, dateSource: own?.dateSource ?? null, designated: target.designated } : null
 
   // Project finish (all work).
   const defCal = calOf(defCalId)
@@ -541,16 +556,16 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     const b = datesOf(before, a.id), f = datesOf(after, a.id)
     const cal = calOf(a.calendarId)
     const isContract = a.id === fmBefore?.id
-    const k = a.constraintType && FINISH_DATE_CONSTRAINTS.has(a.constraintType) && a.constraintDate ? { date: a.constraintDate.slice(0, 10), src: `${a.activityId} ${a.constraintType} constraint` } : null
-    const contractDate = isContract ? target?.date ?? null : k?.date ?? null
-    const contractSource = isContract ? target?.dateSource ?? null : k?.src ?? null
+    const limit = finishLimitOf(a), k = limit && { date: limit.date.slice(0, 10), src: `${a.activityId} ${limit.type} constraint` }
+    const contractDate = isContract ? own?.date ?? null : k?.date ?? null
+    const contractSource = isContract ? own?.dateSource ?? null : k?.src ?? null
     return {
       id: a.id, code: a.activityId, name: a.name, kind: isContract ? 'contract' : k ? 'interim' : 'milestone',
-      contractDate, contractSource, calendar: cal.name, constraint: a.constraintType && a.constraintDate ? `${a.constraintType} ${a.constraintDate.slice(0, 10)}` : null,
+      contractDate, contractSource, calendar: cal.name, constraint: constraintText(a),
       before: { scheduled: b.scheduled, logic: b.logic, totalFloat: b.totalFloat }, after: { scheduled: f.scheduled, logic: f.logic, totalFloat: f.totalFloat },
       impactCd: { scheduled: calDays(b.scheduled, f.scheduled), logic: calDays(b.logic, f.logic) },
       impactWd: { scheduled: wd(b.scheduled, f.scheduled, cal), logic: wd(b.logic, f.logic, cal) },
-      floatChange: b.totalFloat != null && f.totalFloat != null ? f.totalFloat - b.totalFloat : null,
+      floatChange: b.totalFloat != null && f.totalFloat != null ? dayDelta(b.totalFloat, f.totalFloat) : null,
       lateVsContract: { before: calDays(contractDate, b.logic), after: calDays(contractDate, f.logic) },
     }
   }).sort((x, y) => (x.kind === 'contract' ? -1 : y.kind === 'contract' ? 1 : 0) || (x.before.logic ?? '').localeCompare(y.before.logic ?? '') || x.code.localeCompare(y.code))
@@ -619,13 +634,13 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     `Update analysed: ${net.scheduleName} (${net.version}), data date ${fmtDate(net.dataDate)}, ${update.basis === 'scenario' && update.editsApplied ? `with ${update.editsApplied} RunF9 edit${update.editsApplied === 1 ? '' : 's'} applied (a what-if scenario)` : 'as submitted'}.`,
     `The fragnet (${v.activities.length} activit${v.activities.length === 1 ? 'y' : 'ies'}, ${v.relationships.length} relationship${v.relationships.length === 1 ? '' : 's'}) is inserted as modelled by the user; durations, logic and lags are the user's.`,
     'Fragnet work cannot start before the data date; completed activities and actual dates are not moved.',
-    `Recalculated with RunF9's CPM: ${net.progressMode === 'retained' ? 'retained logic' : 'progress override'} for out-of-sequence progress; relationship lags on the predecessor's calendar; float in work days of each activity's own calendar.`,
+    `Recalculated with RunF9's CPM: ${net.progressMode === 'retained' ? 'retained logic' : 'progress override'} for out-of-sequence progress; relationship lags on ${lagCalendarText(net.options)}; float in work days of each activity's own calendar.`,
     `Calendars: ${cals.map(c => c.name).join(', ')} (default ${defCal.name}); fragnet activities use ${[...new Set(v.activities.map(a => calOf(a.calendarId).name))].join(', ') || defCal.name}.`,
     mand
       ? `Mandatory constraints (MSO/MFO) are honoured as scheduled and relaxed for the logic-driven dates; ${mand} overrule${mand === 1 ? 's' : ''} logic in this update, so both dates are reported.`
       : 'Mandatory constraints (MSO/MFO), when present, are honoured as scheduled and relaxed for the logic-driven dates; both are reported.',
     net.mustFinishBy ? `Float is measured against the required finish (Must Finish By) ${fmtDate(net.mustFinishBy)}.` : 'Float is measured against the project finish (no Must Finish By date).',
-    contractMilestone ? `Contract milestone: ${contractMilestone.code} ${contractMilestone.name}${contractMilestone.designated ? ' (designated)' : ' (picked automatically)'}${contractMilestone.date ? `, to be met by ${fmtDate(contractMilestone.date)} (${contractMilestone.dateSource})` : ', no contract date'}.` : 'No contract milestone was identified; the project finish is measured.',
+    contractMilestone ? `Contract milestone: ${contractMilestone.code} ${contractMilestone.name}${contractMilestone.designated ? ' (designated)' : ' (picked automatically)'}${contractMilestone.date ? `, to be met by ${fmtDate(contractMilestone.date)} (${contractMilestone.dateSource})` : target?.project ? `. The required finish ${fmtDate(target.date)} (${target.dateSource}) is the project's and is measured on the project finish` : ', no contract date'}.` : 'No contract milestone was identified; the project finish is measured.',
     'Impacts are after minus before, in calendar days (cd) and in work days (wd) of the milestone\'s calendar; + means later.',
   ]
 
@@ -639,6 +654,15 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     if (cm.impactCd.scheduled === 0 && (cm.impactCd.logic ?? 0) > 0) findings.push(`${cm.code}'s scheduled date does not move because a mandatory constraint holds it; the logic-driven date moves ${cm.impactCd.logic} cd.`)
   }
   findings.push(`Project finish (logic-driven): ${fmtDate(pfB.logic)} → ${fmtDate(pfA.logic)} (${signed(projectFinish.impactCd.logic)} cd, ${signed(projectFinish.impactWd.logic)} wd on ${defCal.name}).`)
+  if (target?.project) findings.push(`Against the required finish ${fmtDate(target.date)} (${target.dateSource}), the project finish is ${signed(calDays(target.date, pfB.logic))} cd before and ${signed(calDays(target.date, pfA.logic))} cd after insertion (+ = late).`)
+  else if (net.mustFinishBy) {
+    // The milestone is held to its own date: the file's Must Finish By is still the last activity's to meet.
+    const pos = finishPosition(after.analysis), late = calDays(net.mustFinishBy, pfA.logic) ?? 0, was = calDays(net.mustFinishBy, pfB.logic) ?? 0
+    const last = after.analysis.lastActivity
+    if (late > 0 && (pos.projectMissed || (pos.separate && pos.required?.source === MUST_FINISH))) {
+      findings.push(`The last activity${last ? ` (${last.code} ${last.name})` : ''} is forecast ${fmtDate(pfA.logic)}, ${late} calendar day${late === 1 ? '' : 's'} after the ${MUST_FINISH} ${fmtDate(net.mustFinishBy)}; without the fragnet it ${was > 0 ? `is ${was} calendar day${was === 1 ? '' : 's'} after it` : 'meets that date'}.`)
+    }
+  }
   findings.push(fragnetOnPath.length ? `Fragnet activities on the driving path to ${drivingPath.target ?? 'the project finish'} after insertion: ${fragnetOnPath.join(', ')}.` : `No fragnet activity is on the driving path to ${drivingPath.target ?? 'the project finish'} after insertion.`)
   const moved = milestones.filter(m => m.kind !== 'contract' && (m.impactCd.logic ?? 0) !== 0)
   if (moved.length) findings.push(`Other milestones that move: ${moved.map(m => `${m.code} ${signed(m.impactCd.logic)} cd`).join(', ')}.`)
@@ -740,7 +764,7 @@ export function parseDelayEventFields(raw: unknown, partial: boolean): { fields:
     if (!partial || k in b) {
       const v = b[k]
       if (v == null || v === '') f[k] = null
-      else if (isoDay(v)) f[k] = v
+      else if (isDay(v)) f[k] = v
       else return { error: `${label} must be a date (YYYY-MM-DD).` }
     }
   }

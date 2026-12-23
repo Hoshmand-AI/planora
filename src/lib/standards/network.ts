@@ -2,13 +2,13 @@
 // computed CPM and total float. Population conventions match DCMA (src/lib/analysis/dcma.ts):
 // "scheduled" = not WBS summary and not level of effort; "open" = scheduled and not complete.
 
-import type { AnalyzableActivity, CpmLink, CpmResult } from '@/lib/planning/types'
+import type { AnalyzableActivity, ConstraintType, CpmLink, CpmResult } from '@/lib/planning/types'
 import { runCpm } from '@/lib/planning/cpm'
 import { isValidDate, toDayNumber } from '@/lib/planning/calendar'
+import { HARD_CONSTRAINTS } from '@/lib/planning/cpm-input'
 import { isCompleteActivity, normalizeConstraintType, scheduleToCpmInput } from '@/lib/analysis/dcma'
 import type { StandardsInput } from './types'
-
-export const HARD_CONSTRAINTS = new Set(['MSO', 'MFO', 'SO', 'FO', 'SNLT', 'FNLT'])
+import { pushTo } from '@/lib/push-to'
 
 export interface Network {
   input: StandardsInput
@@ -36,6 +36,11 @@ export interface Network {
   code: (id: string) => string
 }
 
+/** An activity's constraints, the secondary one included, as canonical types. */
+export function constraintsOf(a: AnalyzableActivity): { type: ConstraintType; date: string | null }[] {
+  return [a.constraint, a.constraint2].flatMap(k => { const type = normalizeConstraintType(k?.type); return type ? [{ type, date: k!.date ?? null }] : [] })
+}
+
 export function buildNetwork(input: StandardsInput): Network {
   const s = input.schedule
   const every = s.activities
@@ -49,8 +54,8 @@ export function buildNetwork(input: StandardsInput): Network {
   const preds = new Map<string, CpmLink[]>()
   const succs = new Map<string, CpmLink[]>()
   for (const l of links) {
-    preds.set(l.to, [...(preds.get(l.to) ?? []), l])
-    succs.set(l.from, [...(succs.get(l.from) ?? []), l])
+    pushTo(preds, l.to, l)
+    pushTo(succs, l.from, l)
   }
 
   let cpmCache: CpmResult | null | undefined = input.cpm === undefined ? undefined : input.cpm
@@ -79,7 +84,7 @@ export function buildNetwork(input: StandardsInput): Network {
     input, every, byId, all, open, openIds, links, rawLinks: s.links, preds, succs,
     startId: start?.id ?? null, finishId: finish?.id ?? null,
     cpm, totalFloat, isComplete: isCompleteActivity,
-    hardConstraint: a => { const t = normalizeConstraintType(a.constraint?.type); return t && HARD_CONSTRAINTS.has(t) ? t : null },
+    hardConstraint: a => constraintsOf(a).find(k => HARD_CONSTRAINTS.has(k.type))?.type ?? null,
     code: id => byId.get(id)?.code ?? id,
   }
 }

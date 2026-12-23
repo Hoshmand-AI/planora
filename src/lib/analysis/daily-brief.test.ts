@@ -2,9 +2,11 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseXER } from '@/lib/parsers/xer-parser'
+import { makeActivity } from '@/lib/parsers/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { applyScheduleEdits, validateEditChange, type ScheduleEdit } from '@/lib/planning/uploaded-edits'
-import { buildDailyBrief, missingScope, previousWorkday, type DailyBriefInput, type RegisterItem } from './daily-brief'
+import { buildDailyBrief, missingScope, pathSettingFinish, previousWorkday, type DailyBriefInput, type RegisterItem } from './daily-brief'
+import { analyzeSchedule } from './schedule-analysis'
 import { extractSignals } from './correspondence'
 import { parseRegisterFields } from '@/lib/server/register'
 import { exportXerFromOriginal, xerEditsFrom } from '@/lib/export/xer'
@@ -33,12 +35,32 @@ describe('daily brief', () => {
   it('a required date that has passed with the work unfinished is behind, even when the file still shows that date', () => {
     // The finish equals the required date (a milestone pinned by a "Finish On" constraint), and today is long after it.
     const d = new Date(finish + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 134)
-    const late = buildDailyBrief(input({ today: d.toISOString().slice(0, 10), required: { date: finish, source: 'A1070 FO constraint', milestone: null } }))
+    // Between two updates: the data date is two weeks old. This passed the file's own data date, months before, and so
+    // encoded the fault that an old file was read as today's disaster (next test).
+    const today = d.toISOString().slice(0, 10), recent = new Date(d.getTime() - 14 * 86_400_000).toISOString().slice(0, 10)
+    const late = buildDailyBrief(input({ today, dataDate: recent, required: { date: finish, source: 'A1070 FO constraint', milestone: null } }))
     expect(late.headline.status).toBe('behind')
     expect(late.headline.daysBehind).toBe(134)
     expect(late.audiences.pm.join(' ')).toMatch(/is not finished, 134 calendar days ago/)
     // On the required date itself, with the forecast on it, it is on time.
     expect(buildDailyBrief(input({ required: { date: finish, source: 'Contract', milestone: null } })).headline.status).toBe('on_track')
+  })
+
+  it('an old data date: late work is counted to the data date, and the age of the file is said first', () => {
+    const today = new Date(Date.parse(p.dataDate!.slice(0, 10)) + 261 * 86_400_000).toISOString().slice(0, 10)
+    const b = buildDailyBrief(input({ today, required: { date: finish, source: 'Contract', milestone: null } }))
+    expect(b.overdue).toMatchObject({ finishCount: 0, startCount: 0 })
+    expect(b.headline).toMatchObject({ status: 'on_track', daysBehind: 0 })
+    const us = `${p.dataDate!.slice(5, 7)}/${p.dataDate!.slice(8, 10)}/${p.dataDate!.slice(0, 4)}`
+    const note = `The schedule is statused to ${us}, 261 days ago. Upload the latest update to see what is late today.`
+    expect([b.staleNote, b.audiences.pm[0], b.audiences.field[0], b.issues[0].text]).toEqual([note, note, note, note])
+    expect(b.audiences.client[0]).toBe(`These dates come from the schedule update of ${us}, 261 days ago.`)
+    const all = [...b.audiences.pm, ...b.audiences.field, ...b.issues.map(i => i.text), ...b.risks.map(r => r.text)].join(' ')
+    expect(all).not.toMatch(/Overdue|Starting today|Must finish today|the finish today|should have (started|finished)/)
+    // 45 days is still between two updates: late work is counted to today, and the sentence gives the data date.
+    const month = buildDailyBrief(input({ today: new Date(Date.parse(p.dataDate!.slice(0, 10)) + 45 * 86_400_000).toISOString().slice(0, 10) }))
+    expect(month.staleNote).toBeNull()
+    expect(month.audiences.pm.join(' ')).toContain(`have no actual dates (data date ${us})`)
   })
 
   it('says how many days behind against the required date, and ahead when early', () => {
@@ -55,7 +77,7 @@ describe('daily brief', () => {
 
   it('lists overdue work, and every list holds only open activities', () => {
     const far = new Date(finish + 'T00:00:00Z'); far.setUTCDate(far.getUTCDate() + 30)
-    const b = buildDailyBrief(input({ today: far.toISOString().slice(0, 10) }))
+    const b = buildDailyBrief(input({ today: far.toISOString().slice(0, 10), dataDate: new Date(far.getTime() - 14 * 86_400_000).toISOString().slice(0, 10) }))
     const open = acts.filter(a => a.activityType === 'task' && a.status !== 'complete' && !a.actualFinish)
     expect(b.overdue.finishCount).toBeGreaterThanOrEqual(open.length) // open tasks, plus any open milestone
     expect(b.overdue.shouldHaveFinished.every(r => (r.daysLate ?? 0) > 0)).toBe(true)
@@ -68,6 +90,34 @@ describe('daily brief', () => {
     const b = buildDailyBrief(input())
     const firstOpen = (done.cpm?.longestPath ?? []).map(id => acts.find(a => a.id === id)!).find(a => a.status !== 'complete' && !a.actualFinish)
     expect(b.driving.today?.id).toBe(firstOpen?.id)
+  })
+
+  it('work before a start constraint that holds the rest of the path has float, so it does not drive the finish', () => {
+    const chain = ['A1000', 'A1010', 'A1070', 'A1080'].map((code, i) => makeActivity('s', { activityId: code, name: code, duration: 5, ...(i === 2 ? { constraintType: 'SNET', constraintDate: '2027-07-01' } : {}) }))
+    const links = chain.slice(1).map((a, i) => ({ id: `r${i}`, scheduleId: 's', predecessorId: chain[i].id, successorId: a.id, type: 'FS' as const, lag: 0 }))
+    const cpm = completeSchedule({ activities: chain, relationships: links, calendars: [], defaultCalendarId: null, projectStart: '2027-01-04', projectFinish: null, dataDate: '2027-01-04' })
+    const traced = analyzeSchedule({ activities: cpm.activities, links: [], cpm: cpm.cpm, reportedFinish: null, mustFinishBy: null, dataDate: '2027-01-04' }).drivingPath!
+    expect(traced.ids).toHaveLength(4)
+    const b = buildDailyBrief(input({ today: '2027-01-04', dataDate: '2027-01-04', activities: cpm.activities, relationships: links, drivingPathIds: pathSettingFinish(traced) }))
+    expect([b.driving.today?.code, b.driving.path.map(x => x.code)]).toEqual(['A1070', ['A1070', 'A1080']])
+    // An activity held earlier than its logic, or a path that only starts at a constraint, changes nothing.
+    expect(pathSettingFinish({ basis: 'scheduled', ids: ['a', 'b'], constraints: [{ id: 'b', type: 'MSO', effect: 'earlier' }, { id: 'a', type: 'SNET', effect: 'start' }] })).toEqual(['a', 'b'])
+  })
+
+  it('where the forecast ignores mandatory dates, the work before one held later still drives the finish', () => {
+    // A2 must start a week after its logic, A3 before it: the forecast is the logic finish, which A0 sets.
+    const must: Record<number, string> = { 2: '2027-02-01', 3: '2027-01-20' }
+    const finishWith = (first: number) => {
+      const chain = [first, 5, 5, 20, 5].map((duration, i) => makeActivity('s', { activityId: `A${i}`, name: `A${i}`, duration, ...(must[i] ? { constraintType: 'MSO', constraintDate: must[i] } : {}) }))
+      const links = chain.slice(1).map((a, i) => ({ id: `r${i}`, scheduleId: 's', predecessorId: chain[i].id, successorId: a.id, type: 'FS' as const, lag: 0 }))
+      const done = completeSchedule({ activities: chain, relationships: links, calendars: [], defaultCalendarId: null, projectStart: '2027-01-04', projectFinish: null, dataDate: '2027-01-04' })
+      const an = analyzeSchedule({ activities: done.activities, links: [], cpm: done.cpm, reportedFinish: null, mustFinishBy: null, dataDate: '2027-01-04' })
+      return { finish: an.forecastFinish, traced: an.drivingPath!, path: pathSettingFinish(an.drivingPath!).map(id => chain.find(a => a.id === id)!.activityId) }
+    }
+    const now = finishWith(10)
+    expect(now.traced).toMatchObject({ basis: 'logic', constraints: [{ code: 'A2', effect: 'later' }, { code: 'A3', effect: 'earlier' }] })
+    expect([now.finish, finishWith(15).finish]).toEqual(['2027-03-05', '2027-03-12'])
+    expect(now.path).toEqual(['A0', 'A1', 'A2', 'A3', 'A4'])
   })
 
   it('open register items reach the right sections; closed ones do not', () => {
@@ -101,12 +151,39 @@ describe('daily brief', () => {
     expect(buildDailyBrief(input({ activities: [], drivingPathIds: [] })).progress).toEqual({ percentComplete: null, finished: 0, total: 0 })
   })
 
+  it('work with a few days of float can reach the finish; it is not said to', () => {
+    const base = acts.find(a => a.activityType === 'task' && a.status !== 'complete' && !a.actualStart)!
+    const near = (id: string, totalFloat: number) => ({ ...base, id, activityId: id, isCritical: false, totalFloat, earlyStart: '2027-01-06', earlyFinish: '2027-01-20' })
+    const said = (activities: typeof acts) => buildDailyBrief(input({ today: '2027-01-04', dataDate: '2027-01-04', activities, drivingPathIds: activities.map(a => a.id) })).risks.map(r => r.text).find(t => /in the next 7 days/.test(t))
+    expect(said([near('N1', 8)])).toBe('1 critical or near-critical activity starts or finishes in the next 7 days; it has little or no float (10 work days or less), so a miss can reach the finish.')
+    expect(said([near('N1', 8), near('N2', 3)])).toMatch(/they have little or no float/)
+  })
   it('missing scope: flags data-center systems that no activity names, and stays quiet on small schedules', () => {
     expect(missingScope(acts, 'data_center')).toEqual([]) // under 25 activities: not enough to judge
     const many = Array.from({ length: 40 }, (_, i) => ({ ...acts[0], id: `x${i}`, activityId: `X${i}`, name: i % 2 ? 'Install generators and UPS' : 'Pour slab on grade', wbsName: 'Building' }))
     const miss = missingScope(many, 'data_center')
     expect(miss.some(m => /commission/i.test(m))).toBe(true)
     expect(miss.some(m => /generator/i.test(m))).toBe(false)
+  })
+
+  describe('only a data center is asked for data center scope', () => {
+    const list = (names: string[]) => Array.from({ length: 40 }, (_, i) => ({ name: names[i] ?? `Pour slab ${i}`, wbs: 'Building', activityType: 'task' as const }))
+    const dcItems = (m: string[]) => m.filter(x => /UPS|CRAH|MMR|EPMS|Data hall/.test(x))
+    const hospital = list(['Generator submittal', 'Generator review', 'Generator delivery', 'Install chillers', 'Integrated systems test (IST)', 'UPS for operating rooms'])
+    it('a hospital with a generator, chillers and a UPS, typed or not', () => {
+      expect(dcItems(missingScope(hospital, 'healthcare', 'Riverside Medical Center'))).toEqual([])
+      expect(dcItems(missingScope(hospital, null, 'Riverside Medical Center'))).toEqual([])
+    })
+    it('an office with three chiller activities', () => {
+      expect(dcItems(missingScope(list(['Chiller 1', 'Chiller 2', 'Chiller 3']), null, 'Main Street Offices'))).toEqual([])
+    })
+    it('an untyped data center is still recognised, by its name or by its equipment', () => {
+      expect(dcItems(missingScope(list([]), null, 'Ashburn Data Center 4')).length).toBeGreaterThan(3)
+      expect(dcItems(missingScope(list(['Set CRAH units', 'Install RPPs', 'White space painting']), null, 'Building 7')).length).toBeGreaterThan(1)
+    })
+    it('one word repeated is not enough', () => {
+      expect(dcItems(missingScope(list(['CRAC 1', 'CRAC 2', 'CRAC 3', 'CRAC 4']), null, 'Lab'))).toEqual([])
+    })
   })
 })
 
@@ -133,6 +210,7 @@ describe('register fields', () => {
     expect(parseRegisterFields({ kind: 'nope', title: 'abc' }, true)).toHaveProperty('error')
     expect(parseRegisterFields({ kind: 'risk', title: 'a' }, true)).toHaveProperty('error')
     expect(parseRegisterFields({ kind: 'pco', title: 'PCO 14', dueDate: '11/10/2026' }, true)).toHaveProperty('error')
+    expect(parseRegisterFields({ kind: 'pco', title: 'PCO 14', dueDate: '2027-02-30' }, true)).toHaveProperty('error')
     expect(parseRegisterFields({ kind: 'pco', title: 'PCO 14', impactDays: 99999 }, true)).toHaveProperty('error')
     const ok = parseRegisterFields({ kind: 'pco', title: ' PCO 14 ', impactDays: '6', activityCodes: ['A1050', 'A1050', ''] }, true)
     expect(ok).toMatchObject({ fields: { kind: 'pco', title: 'PCO 14', impactDays: 6, activityCodes: ['A1050'] } })

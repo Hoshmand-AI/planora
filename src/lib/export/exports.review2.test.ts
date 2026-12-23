@@ -79,14 +79,19 @@ describe('M2: the CUI banner rows are on every sheet of every workbook', () => {
     const rows: LookaheadRow[] = [{ code: 'A1', name: 'Pour', wbs: '1', status: 'Not Started', start: '2026-01-06', finish: '2026-01-09', duration: 4, remaining: 4, totalFloat: 0, critical: true, predecessors: '', constraint: '' }]
     const wb = await load(await exportLookaheadXlsx(rows, prov, { project: 'Clinic', dataDate: '2026-01-05' }, cui))
     marked(wb)
-    const ws = wb.worksheets[1]
+    // The look-ahead comes first (it is printed for the field); Provenance used to, so the file opened and printed on it.
+    expect(wb.worksheets.map(w => w.name)).toEqual(['3-Week Look-Ahead', 'Provenance'])
+    const ws = wb.worksheets[0]
+    expect(ws.pageSetup).toMatchObject({ orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:4' })
     expect(String(ws.getRow(3).getCell(1).value)).toContain('Clinic: activities in progress')
     expect(ws.getRow(4).getCell(1).value).toBe('Activity ID')
     expect(ws.getRow(5).getCell(1).value).toBe('A1')
     expect(ws.views[0]).toMatchObject({ state: 'frozen', ySplit: 4 })
     expect(JSON.stringify(ws.autoFilter)).toMatch(/A4/)
     // Unmarked workbooks are as before.
-    const plain = (await load(await exportLookaheadXlsx(rows, prov, { project: 'Clinic', dataDate: '2026-01-05' }))).worksheets[1]
+    const plain = (await load(await exportLookaheadXlsx(rows, prov, { project: 'Clinic', dataDate: '2026-01-05' }))).worksheets[0]
+    expect(plain.pageSetup.printTitlesRow).toBe('1:2')
+    expect(plain.headerFooter.oddFooter).toContain('Page &P of &N')
     expect(plain.getRow(2).getCell(1).value).toBe('Activity ID')
     expect(plain.views[0]).toMatchObject({ state: 'frozen', ySplit: 2 })
   })

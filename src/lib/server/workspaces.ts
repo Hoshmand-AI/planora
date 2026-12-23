@@ -7,11 +7,13 @@
 // scoped reads in src/lib/db.ts apply it to every schedule and plan query.
 
 import { randomUUID } from 'crypto'
-import { initSchema, query, withTransaction } from '@/lib/db'
+import { initSchema, query, withTransaction, type Exec } from '@/lib/db'
 import type { AuthContext } from '@/lib/auth'
 import type { WorkspaceAccess } from './context'
 import { canSeeWorkspace, FULL_ACCESS, SEES_ALL_ROLES } from './workspace-scope'
 import { ApiError } from './api'
+import { lockProject } from './schedule-import'
+import { baseProjectKey } from './upload-keys'
 
 export interface Workspace {
   id: string; orgId: string; name: string; walled: boolean; createdBy: string | null; createdAt: string
@@ -136,6 +138,25 @@ export async function restrictedMemberIds(orgId: string): Promise<string[]> {
 }
 
 /**
+ * Files everything kept for a project (its register, site captures and plans, inboxes, mailboxes, chosen baseline,
+ * program membership and brief subscriptions) under a new key. Where the destination already holds one, it stays.
+ */
+export async function moveProjectRecords(q: Exec, orgId: string, from: string, to: string): Promise<void> {
+  await q('UPDATE project_items SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  await q('UPDATE project_inboxes SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  await q('UPDATE site_captures SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  await q('UPDATE site_plans SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  await q('DELETE FROM project_schedule_roles d WHERE d.org_id=$1 AND d.project_key=$3 AND EXISTS (SELECT 1 FROM project_schedule_roles s WHERE s.org_id=$1 AND s.project_key=$2)', [orgId, from, to])
+  await q('UPDATE project_schedule_roles SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  await q('UPDATE project_mailboxes SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  // A program names the project by the same key; where the program already holds the destination, the moved row gives way.
+  await q('DELETE FROM program_projects d WHERE d.org_id=$1 AND d.project_key=$2 AND EXISTS (SELECT 1 FROM program_projects x WHERE x.org_id=$1 AND x.project_key=$3 AND x.program_id=d.program_id)', [orgId, from, to])
+  await q('UPDATE program_projects SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+  await q('DELETE FROM brief_subscriptions b WHERE b.org_id=$1 AND b.project_key=$2 AND EXISTS (SELECT 1 FROM brief_subscriptions x WHERE x.org_id=$1 AND x.project_key=$3 AND x.user_id=b.user_id)', [orgId, from, to])
+  await q('UPDATE brief_subscriptions SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+}
+
+/**
  * Moves a schedule (with every upload in its update series, so comparisons never straddle a wall)
  * or a plan (with the schedules published from it) into a workspace, or back to organization-wide
  * with null. Returns what moved.
@@ -144,6 +165,9 @@ export async function assignToWorkspace(orgId: string, item: { type: 'schedule' 
   if (workspaceId && !(await getWorkspace(orgId, workspaceId))) throw new ApiError(404, 'Workspace not found.')
   return withTransaction(async q => {
     if (item.type === 'schedule') {
+      // An update being imported is saved before the move, and moves too, or after it, in the project's new workspace.
+      const key = (await q('SELECT project_key FROM schedules WHERE id=$1 AND org_id=$2', [item.id, orgId])).rows[0]?.project_key as string | null | undefined
+      await lockProject(q, orgId, baseProjectKey(key ?? `upload:${item.id}`))
       const cur = await q('SELECT id, name, project_key, workspace_id FROM schedules WHERE id=$1 AND org_id=$2 FOR UPDATE', [item.id, orgId])
       const s = cur.rows[0]
       if (!s) throw new ApiError(404, 'Schedule not found.')
@@ -158,18 +182,7 @@ export async function assignToWorkspace(orgId: string, item: { type: 'schedule' 
         const key = (ws: string | null) => (ws ? `ws:${ws}|${s.project_key}` : String(s.project_key))
         const from = key((s.workspace_id as string) ?? null), to = key(workspaceId)
         if (from !== to) {
-          await q('UPDATE project_items SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          await q('UPDATE project_inboxes SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          await q('UPDATE site_captures SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          await q('UPDATE site_plans SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          await q('DELETE FROM project_schedule_roles d WHERE d.org_id=$1 AND d.project_key=$3 AND EXISTS (SELECT 1 FROM project_schedule_roles s WHERE s.org_id=$1 AND s.project_key=$2)', [orgId, from, to])
-          await q('UPDATE project_schedule_roles SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          await q('UPDATE project_mailboxes SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          // A program names the project by the same key; where the program already holds the destination, the moved row gives way.
-          await q('DELETE FROM program_projects d WHERE d.org_id=$1 AND d.project_key=$2 AND EXISTS (SELECT 1 FROM program_projects x WHERE x.org_id=$1 AND x.project_key=$3 AND x.program_id=d.program_id)', [orgId, from, to])
-          await q('UPDATE program_projects SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
-          await q('DELETE FROM brief_subscriptions b WHERE b.org_id=$1 AND b.project_key=$2 AND EXISTS (SELECT 1 FROM brief_subscriptions x WHERE x.org_id=$1 AND x.project_key=$3 AND x.user_id=b.user_id)', [orgId, from, to])
-          await q('UPDATE brief_subscriptions SET project_key=$3 WHERE org_id=$1 AND project_key=$2', [orgId, from, to])
+          await moveProjectRecords(q, orgId, from, to)
         }
       }
       return { name: String(s.name), before: (s.workspace_id as string) ?? null, schedules: moved.rowCount ?? 0, plans: 0 }

@@ -89,7 +89,8 @@ export function parseXmlTree(src: string): XNode {
       const m = body.match(/^([^\s/>]+)/)
       if (!m) throw new XmlError('Element without a name')
       const node: XNode = { name: localName(m[1]), attrs: {}, children: [], text: '' }
-      const attrRe = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g
+      // Sticky: it stops at the first text that is no attribute, instead of trying again from every character after it.
+      const attrRe = /\s*([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/y
       let a: RegExpExecArray | null
       const rest = body.slice(m[1].length)
       while ((a = attrRe.exec(rest)) !== null) node.attrs[localName(a[1])] = decodeEntities(a[3] ?? a[4] ?? '')

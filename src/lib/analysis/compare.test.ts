@@ -217,3 +217,21 @@ describe('compare and windows agree on a pair', () => {
     expect(withW.changes.find(c => c.code === 'B200' && c.field === 'finish')).toMatchObject({ unit: 'cd', delta: 4 })
   })
 })
+
+describe('baseline finish', () => {
+  const act = (id: string, over: Partial<Activity> = {}) => makeActivity(id, { activityId: 'E-30', name: 'Fine Grading', duration: 5, remainingDuration: 5, earlyStart: '2027-01-01', earlyFinish: '2027-01-05', ...over })
+  const side = (id: string, finish: string, extra: Partial<CompareSide> = {}): CompareSide => ({ schedule: { id, name: 'P', version: id, dataDate: id === 'B' ? '2026-11-02' : '2026-12-14', forecastFinish: null }, activities: [act(id, { baselineFinish: finish })], relationships: [], ...extra })
+  const rows = (b: CompareSide, a: CompareSide) => compareSchedules(b, a).changes.filter(c => c.field === 'baseline_finish').map(c => [c.before, c.after, c.delta])
+  it('is not read from the planned dates of a P6 file, which move with every reschedule', () => {
+    const p6 = { baselineFinishes: null }
+    expect(rows(side('B', '2027-01-01', { p6 }), side('C', '2027-01-05', { p6 }))).toEqual([])
+  })
+  it('is reported from the project baseline two P6 files carry, whatever their planned dates do', () => {
+    const p6 = (f: string) => ({ p6: { baselineFinishes: { 'E-30': f } } })
+    expect(rows(side('B', '2027-01-01', p6('2026-12-18')), side('C', '2027-01-05', p6('2026-12-18')))).toEqual([])
+    expect(rows(side('B', '2027-01-01', p6('2026-12-18')), side('C', '2027-01-05', p6('2026-12-23')))).toEqual([['2026-12-18', '2026-12-23', 5]])
+  })
+  it('stays a column of the file for Microsoft Project and spreadsheets', () => {
+    expect(rows(side('B', '2027-01-01'), side('C', '2027-01-05'))).toEqual([['2027-01-01', '2027-01-05', 4]])
+  })
+})

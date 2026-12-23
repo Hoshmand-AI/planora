@@ -4,6 +4,7 @@ import { savePlan } from '@/lib/db'
 import { applyEdit, combinedImpact, EditError, type Edit } from '@/lib/planning/overrides'
 import { approvalOfCurrentVersion } from '@/lib/server/approval'
 import { loadPlanContext, planView } from '../context'
+import { readJson } from '@/lib/server/read-json'
 
 /** Most edits in one change (a plain-English instruction becomes several). */
 const MAX_EDITS = 20
@@ -17,7 +18,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.write' }, async (req
   const r = await loadPlanContext(req, params.id, auth)
   const { plan, ctx } = r
   if (!plan.generated) return NextResponse.json({ error: 'Generate the schedule first.' }, { status: 400 })
-  const b = await req.json().catch(() => ({})) as { edit?: Edit; edits?: Edit[]; source?: string }
+  const b = await readJson(req).catch(() => ({})) as { edit?: Edit; edits?: Edit[]; source?: string }
   const edits = Array.isArray(b.edits) ? b.edits : b.edit ? [b.edit] : []
   if (!edits.length) return NextResponse.json({ error: 'edit required' }, { status: 400 })
   if (edits.length > MAX_EDITS) return NextResponse.json({ error: `Send at most ${MAX_EDITS} edits at a time.` }, { status: 400 })

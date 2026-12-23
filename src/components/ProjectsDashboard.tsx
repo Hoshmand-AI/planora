@@ -9,18 +9,18 @@
 // in this browser.
 // Research behind the choices: docs/strategy/HOME-DASHBOARD-RESEARCH.md.
 
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Check, Search, Star, Plus, Cloud, ChevronDown, ArrowUpDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, X, Folder, TriangleAlert, ShieldAlert, Clock, TrendingUp, Layers, Columns3, GripVertical, type LucideIcon } from 'lucide-react'
 import { useApp } from '@/app/dashboard/layout'
+import { useUploadsUpdated } from '@/components/useBringUpToDate'
 import { fmtDate, fmtDay, fmtDates } from '@/lib/format'
-import { digitsFont } from '@/app/fonts/digits'
 import { Alert, Button, Field, inputClass, postJson } from '@/components/ui'
 import type { Portfolio as PortfolioData, PortfolioRow } from '@/lib/planning/portfolio'
 import { EmptyState } from '@/components/EmptyState'
-import { DataCenterSampleButton } from '@/components/DataCenterSample'
+import { DataCenterSampleButton, SampleTag } from '@/components/DataCenterSample'
 import type { DataLocation } from '@/lib/server/data-location'
 
 type Filter = 'all' | 'at_risk' | 'attention' | 'stale' | 'on_track'
@@ -35,7 +35,7 @@ const STATUS: Record<PortfolioRow['status'], { label: string; cls: string; dot: 
   not_started: { label: 'Draft', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
   complete: { label: 'Complete', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
 }
-const statusOf = (r: PortfolioRow) => r.kind === 'schedule' && r.status === 'not_started' ? { ...STATUS.not_started, label: 'Not analyzed' } : STATUS[r.status]
+const statusOf = (r: PortfolioRow) => r.updating ? { ...STATUS.not_started, label: 'Updating' } : r.notProcessed ? { ...STATUS.not_started, label: 'Not processed here' } : r.kind === 'schedule' && r.status === 'not_started' ? { ...STATUS.not_started, label: 'Not analyzed' } : STATUS[r.status]
 const SEVERITY = { error: 0, warning: 1, info: 2 } as const
 /** The one reason that matters most (errors, then warnings), for projects that need someone */
 const reason = (r: PortfolioRow) => [...r.alerts].filter(a => a.severity !== 'info').sort((a, b) => SEVERITY[a.severity] - SEVERITY[b.severity])[0]?.text ?? null
@@ -49,8 +49,8 @@ const openItems = (r: PortfolioRow) => r.alerts.filter(a => a.severity !== 'info
 
 /** Project ID and Project are always the first two columns; the rest are in the reader's order. */
 const COLS: Record<Col, { label: string; num?: boolean }> = {
-  projectId: { label: 'Project ID' }, name: { label: 'Project' }, status: { label: 'Status' }, open: { label: 'Open items' },
-  finish: { label: 'Forecast finish', num: true }, required: { label: 'Contract finish', num: true }, variance: { label: 'Variance', num: true },
+  projectId: { label: 'Project ID' }, name: { label: 'Project' }, status: { label: 'Status' }, open: { label: 'Schedule warnings' },
+  finish: { label: 'Forecast finish', num: true }, required: { label: 'Required finish', num: true }, variance: { label: 'Variance', num: true },
   dataDate: { label: 'Data date', num: true }, start: { label: 'Start', num: true }, progress: { label: 'Complete', num: true }, uploads: { label: 'Uploads', num: true },
   addedBy: { label: 'Added by' }, addedAt: { label: 'Date added', num: true },
 }
@@ -100,13 +100,15 @@ export function ProjectsDashboard() {
   const [col, setCol] = useState<{ c: Col; dir: 1 | -1 } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     fetch('/api/portfolio').then(async r => {
       const d = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(d.error || 'Could not load your projects.')
       setData(d)
     }).catch(e => setError(e.message))
   }, [])
+  useEffect(load, [load])
+  useUploadsUpdated(load)
 
   // "/" focuses search, like most project tools
   useEffect(() => {
@@ -200,7 +202,7 @@ export function ProjectsDashboard() {
         Every project you upload or build shows up here, with its status and forecast finish.
       </EmptyState>
       {can('schedule.write') && <div className="-mt-8 pb-12 text-center">
-        <p className="text-body text-warm-600 mb-2">Or see a live project first: a data center in construction, with late switchgear, meeting minutes and a risk register.</p>
+        <p className="text-body text-warm-600 mb-2">Or see a live project first: a data center in construction, with its baseline, three monthly updates and late switchgear.</p>
         <DataCenterSampleButton />
       </div>}
       </>
@@ -387,28 +389,29 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
       case 'name': return (
         <td key={c} className="px-3 py-3 min-w-[220px]">
           <button type="button" onClick={() => onOpen(r)} title={r.title} className="block max-w-[22rem] truncate text-left font-semibold text-ink hover:underline">{r.title}</button>
-          <div className="text-caption text-warm-600">{sourceLine(r)}</div>
+          <div className="text-caption text-warm-600">{r.sample && <><SampleTag /> </>}{sourceLine(r)}</div>
         </td>
       )
       case 'status': return <td key={c} className="px-3 py-3 whitespace-nowrap"><span className="inline-flex items-center gap-1.5 text-warm-700"><span className={`w-2 h-2 rounded-full ${st.dot}`} aria-hidden />{st.label}</span></td>
+      // Counts the reasons behind the status, not the alerts of the Daily Brief ("to act on", "to watch"), so it has its own words.
       case 'open': {
-        const act = items.filter(a => a.severity === 'error').length, watch = items.length - act
+        const serious = items.filter(a => a.severity === 'error').length, check = items.length - serious
         return (
           <td key={c} className="px-3 py-3 whitespace-nowrap">
             {items.length === 0 ? <span className="text-warm-600">None</span> : (
               <button type="button" aria-expanded={openFor === key(r)} aria-controls={`open-${key(r)}`} onClick={() => setOpenFor(openFor === key(r) ? null : key(r))}
                 className="pressable inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-warm-100">
-                {act > 0 && <span className="rounded-lg bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">{act} to act on</span>}
-                {watch > 0 && <span className="rounded-lg bg-status-attention-bg px-2 py-0.5 text-caption font-semibold text-status-attention">{watch} to watch</span>}
+                {serious > 0 && <span className="rounded-lg bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">{serious} serious</span>}
+                {check > 0 && <span className="rounded-lg bg-status-attention-bg px-2 py-0.5 text-caption font-semibold text-status-attention">{check} to check</span>}
                 <ChevronDown size={14} aria-hidden="true" className={`text-warm-600 transition-transform ${openFor === key(r) ? 'rotate-180' : ''}`} />
               </button>
             )}
           </td>
         )
       }
-      case 'finish': return <td key={c} className="px-3 py-3 text-right tabular-nums text-ink font-medium whitespace-nowrap">{fmtDate(r.finish)}</td>
+      case 'finish': return <td key={c} className="px-3 py-3 text-right tabular-nums text-ink font-medium whitespace-nowrap">{fmtDate(r.finish)}{r.finishOf && <span className="block max-w-[180px] truncate text-caption font-normal text-warm-600" title={`${r.finishOf}. Also ${r.otherOf}: ${fmtDate(r.otherFinish)}.`}>{r.finishOf.replace(/ \([^()]*\)$/, '')}</span>}</td>
       case 'required': return <td key={c} className="px-3 py-3 text-right tabular-nums text-warm-700 whitespace-nowrap">{r.required ? fmtDate(r.required) : '—'}</td>
-      case 'variance': return <td key={c} className={`px-3 py-3 text-right whitespace-nowrap font-medium ${v?.cls ?? 'text-warm-600'}`}>{v?.text ?? '—'}</td>
+      case 'variance': return <td key={c} className={`px-3 py-3 text-right whitespace-nowrap font-medium ${v?.cls ?? 'text-warm-600'}`}>{v ? <>{v.text}<span className="block text-caption font-normal text-warm-600">{r.kind === 'plan' ? 'against required' : 'against baseline'}</span></> : '—'}</td>
       case 'dataDate': return <td key={c} className={`px-3 py-3 text-right tabular-nums whitespace-nowrap ${isStale(r) ? 'text-status-attention font-semibold' : 'text-warm-700'}`}>{r.dataDate ? fmtDate(r.dataDate) : '—'}</td>
       case 'start': return <td key={c} className="px-3 py-3 text-right tabular-nums text-warm-700 whitespace-nowrap">{fmtDate(r.start)}</td>
       case 'progress': return <td key={c} className="px-3 py-3 text-right tabular-nums text-warm-700">{r.percentComplete == null || r.status === 'not_started' ? '—' : `${Math.round(r.percentComplete)}%`}</td>
@@ -475,7 +478,7 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
                       <ul className="max-w-[900px] space-y-1.5">
                         {items.map((a, i) => (
                           <li key={`${a.code}-${i}`} className="flex items-start gap-3">
-                            <span className={`mt-px flex-shrink-0 w-[62px] rounded-lg px-2 py-0.5 text-center text-caption font-semibold ${a.severity === 'error' ? 'bg-status-at-risk-bg text-status-at-risk' : 'bg-status-attention-bg text-status-attention'}`}>{a.severity === 'error' ? 'Act' : 'Watch'}</span>
+                            <span className={`mt-px flex-shrink-0 w-[68px] rounded-lg px-2 py-0.5 text-center text-caption font-semibold ${a.severity === 'error' ? 'bg-status-at-risk-bg text-status-at-risk' : 'bg-status-attention-bg text-status-attention'}`}>{a.severity === 'error' ? 'Serious' : 'Check'}</span>
                             <p className="min-w-0 flex-1 text-body leading-snug text-warm-700 pt-0.5 whitespace-normal">{fmtDates(a.text)}</p>
                           </li>
                         ))}
@@ -526,7 +529,7 @@ function BuildMasterDialog({ rows, onClose, onBuilt }: { rows: PortfolioRow[]; o
     onBuilt(target)
   }
   return createPortal(
-    <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start`} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-labelledby="build-h" className="relative w-full max-w-xl rounded-2xl bg-warm-50 border border-warm-200 p-5 md:p-6 space-y-4 shadow-[0_24px_60px_-20px_rgb(29_33_37/0.45)]">
         <button ref={close} type="button" onClick={onClose} aria-label="Close" className="absolute right-3 top-3 inline-flex items-center justify-center w-10 h-10 rounded-lg text-ink hover:bg-warm-200"><X size={18} aria-hidden="true" /></button>
         <div className="pr-10">

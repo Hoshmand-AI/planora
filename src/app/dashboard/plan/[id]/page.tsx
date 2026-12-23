@@ -1,7 +1,7 @@
 'use client'
 
 import { askText } from '@/components/AskText'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import {
@@ -11,8 +11,10 @@ import {
 import { Robot, type RobotMood } from '@/components/Robot'
 import { MoreNumbers, type NumberRow } from '@/components/plan/MoreNumbers'
 import { FinishDistribution } from '@/components/FinishDistribution'
+import type { RiskCurve } from '@/lib/planning/risk-curve'
 import { RecoveryPanel } from '@/components/plan/RecoveryPanel'
 import { MoreMenu } from '@/components/MoreMenu'
+import { useDownload } from '@/components/ExportMenu'
 import { phaseLabelsFor } from '@/lib/export/wbs'
 import { PHASES } from '@/lib/planning/types'
 import type {
@@ -22,7 +24,10 @@ import type { Evaluation } from '@/lib/planning/evaluation'
 import type { EditImpact } from '@/lib/planning/overrides'
 import type { RecoveryPlan } from '@/lib/planning/recovery'
 import type { CheckGuidance } from '@/lib/analysis/dcma-guidance'
+import { projectMissedLine, type FinishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates, fmtDateTime } from '@/lib/format'
+import { usePageTitle } from '@/components/usePageTitle'
+import { useUrlTab } from '@/components/useUrlTab'
 import { useApp } from '../../layout'
 import type { AdaptiveInterview } from '@/lib/planning/adaptive'
 import { SmartInterview } from '@/components/interview/SmartInterview'
@@ -44,6 +49,8 @@ interface View {
   history: { projectCount: number; similarCount: number } | null
   answered: { id: string; prompt: string; section: string; label: string; status: string; value: Answer['value'] | null; note: string | null; custom: boolean }[]
   recovery: RecoveryPlan | null
+  /** The milestone, required date and days late (src/lib/analysis/finish-position.ts); null before there is a schedule */
+  finish: FinishPosition | null
   guidance: (CheckGuidance & { decision: { decision: 'accept' | 'fix'; note: string; by: string; at: string } | null })[]
   /** The latest scheduler change, which can be undone */
   undo?: { at: string; by: string; summary: string } | null
@@ -56,10 +63,17 @@ const SOURCE_LABEL: Record<SourceRef['kind'], string> = {
   model: 'AI suggestion', override: 'Override', assumption: 'Assumption',
 }
 export default function PlanPage() {
+  // The open tab is in the address, and reading it on the client needs a boundary.
+  return <Suspense fallback={null}><Plan /></Suspense>
+}
+
+function Plan() {
   const { id } = useParams<{ id: string }>()
   const router = useRouter()
   const [view, setView] = useState<View | null>(null)
-  const [tab, setTab] = useState<Tab>('interview')
+  const [wanted, setTab, setDefaultTab] = useUrlTab<Tab>(['interview', 'schedule', 'evaluation', 'audit'], 'interview')
+  // Without a schedule only the interview and the audit log have anything to show.
+  const tab: Tab = view?.plan.generated || wanted === 'audit' ? wanted : 'interview'
   const opened = useRef(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -97,10 +111,11 @@ export default function PlanPage() {
     if (hasCpm) runSra()
   }, [planVersion, hasCpm, runSra])
   const { can, refreshSchedules, setSelectedSchedule } = useApp()
+  usePageTitle(view ? ['Plan', view.plan.name] : null)
   const stickyRef = useRef<HTMLDivElement>(null)
   const [stickyTop, setStickyTop] = useState(0)
   useEffect(() => {
-    // Sit directly under the app's navigation bar, whatever its height on this screen size.
+    // On a phone this header scrolls away, and what is above a section is the app's own top bar.
     const measure = () => setStickyTop(document.querySelector('header')?.getBoundingClientRect().height ?? 0)
     measure()
     window.addEventListener('resize', measure)
@@ -112,9 +127,9 @@ export default function PlanPage() {
     const data = res ? await res.json().catch(() => ({})) : {}
     if (!res?.ok || !data.plan) { setError(data.error || (res ? 'Could not load plan.' : 'Network error. Check your connection and reload the page.')); return }
     // A plan that already has a schedule opens on it; a new one opens on the interview.
-    if (!opened.current) { opened.current = true; if (data.plan?.generated) setTab('schedule') }
+    if (!opened.current) { opened.current = true; if (data.plan?.generated) setDefaultTab('schedule') }
     setView(data)
-  }, [id])
+  }, [id, setDefaultTab])
   useEffect(() => { load() }, [load])
 
   const [pendingEdits, setPendingEdits] = useState<unknown[]>([])
@@ -192,6 +207,7 @@ export default function PlanPage() {
     if (errs && Object.keys(errs).length) setError(Object.values(errs)[0])
     const issues = (data?.newDateIssues as { text: string }[] | undefined) || []
     if (issues.length) setDateAlerts(issues.map(i => i.text))
+    if (typeof data?.markingNote === 'string') setNotice(data.markingNote)
   }
   const saveAnswer = (qid: string, a: Partial<Answer> | null) => saveAnswers({ [qid]: a }, `answer:${qid}`)
   const generate = async (fresh = false) => {
@@ -210,7 +226,7 @@ export default function PlanPage() {
       // Make the published schedule the open project, so Overview and the other tabs work at once.
       await refreshSchedules().catch(() => {})
       if (data.schedule) { setSelectedSchedule(data.schedule as never); setPublishedId(String((data.schedule as { id: string }).id)) }
-      setNotice('Published. Overview, Quality, Schedule and Ask AI now work on this schedule; it is also the baseline for progress updates.')
+      setNotice(`Published. Overview, Health, the Gantt chart and Ask now work on this schedule; it is also the baseline for progress updates.${data.marking ? ` ${(data.marking as { note: string }).note}` : ''}`)
     }
   }
   const suggest = async () => {
@@ -220,8 +236,8 @@ export default function PlanPage() {
   const remove = async () => {
     if (!confirm('Delete this plan? This cannot be undone.')) return
     const res = await fetch(`/api/plans/${id}`, { method: 'DELETE' }).catch(() => null)
-    if (res?.ok) { router.push('/dashboard/plan'); return }
     const d = res ? await res.json().catch(() => ({})) : {}
+    if (res?.ok) { if (d.warning) alert(`Deleted. ${d.warning}`); router.push('/dashboard/plan'); return }
     setError(d.error || 'The plan was not deleted. Try again.')
   }
 
@@ -231,8 +247,13 @@ export default function PlanPage() {
   const { plan, elicitation: el, evaluation: ev, llm } = view
   const g = plan.generated
 
-  const lateDays = g?.mustFinishBy && g.cpm && g.cpm.projectFinish > g.mustFinishBy
-    ? Math.round((Date.parse(g.cpm.projectFinish) - Date.parse(g.mustFinishBy)) / 86_400_000) : 0
+  // The same milestone, dates and days as the Overview of the published schedule and the Projects row.
+  const pos = view.finish
+  const missed = Math.max(0, pos?.daysLate ?? 0)
+  // The date the interview asks for is the project's, so the last activity must meet it; a date typed on the Overview is the milestone's.
+  const lead = pos?.lead ?? null, beside = pos?.beside ?? null
+  const finishName = beside && lead ? lead.activity?.name ?? 'the last activity' : null
+  const required = pos?.required?.date ?? null
   const failing = ev ? ev.dcma.checks.filter(c => c.result === 'fail').length : 0
   const openDecisions = view.guidance.filter(x => !x.decision).length
   const fc = headline(ev, sra)
@@ -256,25 +277,27 @@ export default function PlanPage() {
     : !g ? (ad.enoughToBuild
       ? { mood: 'waiting', text: 'Ready to build: nothing left would move your finish much', onClick: () => goTab('interview') }
       : { mood: 'waiting', text: `${plural(ad.remainingThatMatter, 'question')} could still move your finish — answer what you can, then build`, onClick: () => goTab('interview') })
-    : lateDays > 0 ? { mood: 'worried', text: <>{lateDays} days late{g.mustFinishBy ? <>: forecast {fmtDate(g.cpm?.projectFinish)}, required {fmtDate(g.mustFinishBy)}</> : null}</>, action: recoveryCount ? `${plural(recoveryCount, 'way')} to recover` : 'See your options', onClick: goRecovery, hasFinish: !!g.mustFinishBy }
+    : missed > 0 ? { mood: 'worried', text: <>{plural(missed, 'day')} late: {finishName ?? 'forecast'} {fmtDate(lead?.date)}, required {fmtDate(required)}</>, action: recoveryCount ? `${plural(recoveryCount, 'way')} to recover` : view.recovery ? 'See your options' : 'See the evaluation', onClick: view.recovery ? goRecovery : goEvaluation, hasFinish: true }
+    : pos?.projectMissed ? { mood: 'worried', text: `${projectMissedLine(pos.projectMissed)}`, action: view.recovery ? 'See your options' : 'See the evaluation', onClick: view.recovery ? goRecovery : goEvaluation, hasFinish: true }
     : !ad.enoughToBuild && ad.remainingThatMatter > 0 ? { mood: 'waiting', text: `${plural(ad.remainingThatMatter, 'question')} could still move your finish`, onClick: () => goTab('interview') }
     : openDecisions > 0 ? { mood: 'waiting', text: `On track — ${plural(openDecisions, 'quality check')} could use your decision`, onClick: goEvaluation }
-    : { mood: 'done', text: g.mustFinishBy ? <>On track for {fmtDate(g.cpm?.projectFinish)}, before the required {fmtDate(g.mustFinishBy)}</> : <>Schedule built — forecast finish {fmtDate(g.cpm?.projectFinish)}</>, hasFinish: true }
+    : { mood: 'done', text: required ? <>On track: {finishName ?? 'forecast finish'} {fmtDate(lead?.date)}, {pos?.daysLate === 0 ? 'the required date' : <>before the required {fmtDate(required)}</>}</> : <>Schedule built: {finishName ?? 'forecast finish'} {fmtDate(lead?.date)}</>, hasFinish: true }
 
   const aiLabel = llm.mode === 'cloud' ? 'Cloud AI' : llm.mode === 'local' ? 'On-prem AI' : 'Rules only'
   const numbers: NumberRow[] = [
     { key: 'questions', label: 'Questions that matter', value: ad.enoughToBuild ? 'none left' : String(ad.remainingThatMatter),
       explain: `Open interview questions whose answer could still move the finish by ${ad.thresholdDays} days or more. Answer them, then rebuild; your overrides are kept.`, go: { label: 'Interview', onClick: () => goTab('interview') } },
-    ...(g?.cpm ? [{ key: 'finish', label: 'Finish', value: fmtDate(g.cpm.projectFinish),
-      explain: 'The critical-path finish if every activity takes its planned duration.', go: { label: 'Schedule', onClick: () => goTab('schedule') } }] : []),
+    ...(g?.cpm ? [{ key: 'finish', label: finishName ?? 'Finish', value: fmtDate(lead?.date ?? g.cpm.projectFinish),
+      explain: finishName ? `The forecast for ${lead!.activity ? `${lead!.activity.code} ` : ''}${finishName}, ${lead!.last ? 'the last activity, which the required date applies to' : 'the milestone the finish is measured on'}, if every activity takes its planned duration.` : 'The critical-path finish if every activity takes its planned duration.', go: { label: 'Schedule', onClick: () => goTab('schedule') } }] : []),
+    ...(beside ? [{ key: 'other', label: beside.last ? 'Last activity' : beside.activity?.name ?? 'Milestone', value: fmtDate(beside.date), explain: beside.last ? `When all the work is done, closeout included${beside.activity ? `: ${beside.activity.code} ${beside.activity.name}` : ''}.` : 'The contract milestone. The work after it, closeout included, must still meet the required date.' }] : []),
     ...(g ? [{ key: 'start', label: 'Start', value: fmtDate(g.projectStart), explain: 'The first day of the plan, from your interview answers.' }] : []),
     ...(g ? [{ key: 'activities', label: 'Activities', value: `${g.activities.length} · ${g.activities.filter(a => g.cpm?.times?.[a.id]?.critical).length} critical`,
       explain: 'Everything in the schedule, and how many of them are on the critical path (no float).', go: { label: 'Schedule', onClick: () => goTab('schedule') } }] : []),
     ...(g ? [{ key: 'overrides', label: 'Your overrides', value: String(g.activities.filter(a => a.overrides?.length).length + g.links.filter(l => l.overrides?.length).length + (g.removed?.length || 0)),
       explain: 'Activities and links you changed by hand. They are kept when the schedule is regenerated.' }] : []),
-    ...(g?.mustFinishBy ? [{ key: 'required', label: 'Required finish', value: fmtDate(g.mustFinishBy), explain: 'The date the project must be complete by, from your interview answers.' }] : []),
-    ...(lateDays > 0 ? [{ key: 'late', label: 'Behind the required date', value: `${lateDays} days`, tone: 'bad' as const,
-      explain: 'Calendar days between the forecast finish and the required date.', go: { label: 'Ways to recover', onClick: goRecovery } }] : []),
+    ...(required ? [{ key: 'required', label: 'Required finish', value: fmtDate(required), explain: pos?.required?.entered ? 'The date entered on the Overview of the published schedule.' : 'The date the project must be complete by, from your interview answers.' }] : []),
+    ...(missed > 0 ? [{ key: 'late', label: 'Behind the required date', value: plural(missed, 'day'), tone: 'bad' as const,
+      explain: `Calendar days ${finishName ?? 'the forecast finish'} is after the required date.`, ...(view.recovery ? { go: { label: 'Ways to recover', onClick: goRecovery } } : {}) }] : []),
     ...(fc ? [{ key: 'p50p80', label: fc.method === 'monte_carlo' ? 'Monte Carlo P50/P80' : 'Rule-based P50/P80', value: `${fmtDate(fc.p50)} / ${fmtDate(fc.p80)}`,
       explain: <>P50 is a coin-flip date: half the likely outcomes finish by then. P80 is the date you can commit to with 80% confidence.{fc.method === 'monte_carlo' ? ' From simulating the whole network many times.' : ' A quick rule-based estimate until the simulation has run.'}</>, go: { label: 'Risk analysis', onClick: goEvaluation } }] : []),
     ...(ev ? [{ key: 'quality', label: 'Quality', value: `${ev.grade} · ${ev.score}`,
@@ -291,14 +314,14 @@ export default function PlanPage() {
   const primary: 'publish' | 'export' | null = !g ? null : canPublish && !plan.scheduleId ? 'publish' : 'export'
   // Answers given after the schedule was last built: the interview says so and offers the rebuild.
   const changedSinceBuild = g ? Object.values(plan.answers).filter(a => !!a?.answeredAt && a.answeredAt > g.generatedAt).length : 0
-  const headerLoud = !(lateDays > 0 && recoveryCount > 0) && !(tab === 'interview' && !!g)
+  const headerLoud = !(missed > 0 && recoveryCount > 0) && !(tab === 'interview' && !!g)
   const quiet = 'pressable inline-flex items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3.5 h-9 text-body font-medium text-ink hover:bg-warm-100 disabled:opacity-50'
   const loud = 'pressable inline-flex items-center gap-1.5 rounded-lg bg-accent-600 hover:bg-accent-700 text-white px-4 h-9 text-body font-semibold disabled:opacity-50'
 
   return (
     <div className="px-4 md:px-6 pb-8">
-      {/* Frozen summary: what this plan is, where it stands, and the tabs — stays visible while scrolling (on wider screens) */}
-      <div ref={stickyRef} style={{ ["--sticky-top" as string]: `${stickyTop}px` }} className="relative md:sticky md:top-[var(--sticky-top)] z-30 -mx-4 md:-mx-6 px-4 md:px-6 pt-4 pb-3 bg-white/95 backdrop-blur border-b border-warm-200 mb-5">
+      {/* Frozen summary: what this plan is, where it stands, and the tabs — stays visible while scrolling (on wider screens), under the app's 48px bar */}
+      <div ref={stickyRef} className="relative md:sticky md:top-12 z-30 -mx-4 md:-mx-6 px-4 md:px-6 pt-4 pb-3 bg-white/95 backdrop-blur border-b border-warm-200 mb-5">
         <Link href="/dashboard" className="md:hidden inline-flex items-center gap-1 text-body text-warm-500 hover:text-ink"><ArrowLeft size={12} aria-hidden /> Projects</Link>
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-x-4 gap-y-2 mt-0.5">
           <h1 className="page-title min-w-0 truncate" title={plan.name}>{plan.name}</h1>
@@ -323,7 +346,7 @@ export default function PlanPage() {
           </div>
           <div className="flex items-center gap-2 ml-auto">
             {/* The finish date is said once: here only when the sentence beside it does not already carry it. */}
-            {g?.cpm && !status.hasFinish && <div className="whitespace-nowrap"><div className="text-subhead font-semibold text-ink tabular-nums">{fmtDate(g.cpm.projectFinish)}</div><div className="text-caption text-warm-600">Forecast finish</div></div>}
+            {g?.cpm && !status.hasFinish && <div className="whitespace-nowrap"><div className="text-subhead font-semibold text-ink tabular-nums">{fmtDate(lead?.date ?? g.cpm.projectFinish)}</div><div className="text-caption text-warm-600">{finishName ?? 'Forecast finish'}</div></div>}
             <MoreNumbers rows={numbers} />
           </div>
         </div>
@@ -427,10 +450,12 @@ function Sources({ sources }: { sources: SourceRef[] }) {
 
 function ExportMenu({ id, primary = false }: { id: string; primary?: boolean }) {
   const [open, setOpen] = useState(false)
+  const { busy, error, save } = useDownload()
+  // The menu stays open while the file is made, and when it could not be made: the reason is shown in it.
   const item = (format: string, label: string, sub: string) => (
-    <a key={format} href={`/api/plans/${id}/export?format=${format}`} onClick={() => setOpen(false)} className="block px-3 py-2 hover:bg-warm-100">
-      <div className="text-ink">{label}</div><div className="text-caption text-warm-400">{sub}</div>
-    </a>
+    <button key={format} type="button" disabled={!!busy} onClick={async () => { if (await save(format, `/api/plans/${id}/export?format=${format}`)) setOpen(false) }} className="block w-full px-3 py-2 text-left hover:bg-warm-100">
+      <span className="flex items-center gap-2 text-ink">{label}{busy === format && <Loader2 size={13} className="animate-spin" aria-hidden />}</span><span className="block text-caption text-warm-400">{sub}</span>
+    </button>
   )
   const group = (title: string) => <div className="px-3 pt-2 pb-1 text-caption font-semibold text-warm-400">{title}</div>
   return (
@@ -443,6 +468,7 @@ function ExportMenu({ id, primary = false }: { id: string; primary?: boolean }) 
       {open && <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />}
       {open && (
         <div className="rise-in absolute left-0 md:left-auto md:right-0 mt-1 w-[min(calc(100vw-2rem),20rem)] bg-white border border-warm-200 rounded-2xl shadow-[0_12px_40px_-12px_rgba(29,33,37,0.25)] z-20 py-1.5 text-body overflow-hidden">
+          {error && <p role="alert" className="px-3 py-2 text-status-at-risk">{error}</p>}
           {group('Scheduling software')}
           {item('xer', 'Primavera P6 (.xer)', 'Native P6 file: WBS, calendars, logic, constraints')}
           {item('xml', 'MS Project (.xml)', 'Opens in MS Project; P6 can import it too')}
@@ -452,7 +478,9 @@ function ExportMenu({ id, primary = false }: { id: string; primary?: boolean }) 
           {item('csv', 'CSV activity table', 'Flat table with rationale and sources')}
           {group('Documents')}
           {item('pdf', 'PDF schedule report', 'Summary page + P6-style Gantt, 11×17')}
-          {item('md', 'Basis of Schedule narrative (.md)', 'Assumptions, sources, overrides, review')}
+          {item('bos-pdf', 'Basis of Schedule (PDF)', 'Assumptions, sources, critical path, review')}
+          {item('docx', 'Basis of Schedule (Word)', 'The same narrative, for editing')}
+          {item('md', 'Basis of Schedule (Markdown)', 'Plain text')}
         </div>
       )}
     </div>
@@ -970,6 +998,7 @@ interface Sra {
   percentiles: { p10: string; p50: string; p80: string; p90: string; mean: string }
   required?: { date: string; probability: number }
   histogram: { from: string; to: string; count: number }[]
+  curve?: RiskCurve
   criticality: { id: string; code: string; name: string; index: number }[]
   sensitivity: { id: string; code: string; name: string; correlation: number; criticality: number; basis: string }[]
   assumptions: string[]
@@ -981,7 +1010,7 @@ type SraState = 'idle' | 'running' | 'error' | 'locked'
 function RiskPanel({ r, state, onRun: run }: { r: Sra | null; state: SraState; onRun: () => void }) {
   const pct = (x: number) => `${Math.round(x * 100)}%`
   return (
-    <Disclosure title="Schedule risk analysis (Monte Carlo)" meta={r?.required ? `${pct(r.required.probability)} chance of ${fmtDate(r.required.date)}` : r ? `P80 ${fmtDate(r.percentiles.p80)}` : state === 'running' ? 'running…' : state === 'locked' ? 'Pro and Enterprise' : 'not run yet'}>
+    <Disclosure title="Schedule risk analysis (Monte Carlo)" meta={r?.required ? `${pct(r.required.probability)} chance of ${fmtDate(r.required.date)}` : r ? `P80 ${fmtDate(r.percentiles.p80)}` : state === 'running' ? 'running…' : state === 'locked' ? 'not in your license' : 'not run yet'}>
       {state !== 'locked' && <button onClick={run} disabled={state === 'running'} className="pressable mb-3 flex items-center gap-1.5 rounded-lg border border-warm-300 bg-white hover:bg-warm-100 text-ink px-3.5 py-1.5 text-body font-medium">
         {state === 'running' && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}{r ? 'Run again' : 'Run simulation'}
       </button>}
@@ -1005,7 +1034,7 @@ function RiskPanel({ r, state, onRun: run }: { r: Sra | null; state: SraState; o
             ))}
           </dl>
           {r.warnings?.map((w, i) => <p key={i} role="note" className="text-caption text-status-attention border-l-2 border-status-attention pl-2">{w}</p>)}
-          <FinishDistribution histogram={r.histogram} iterations={r.iterations} required={r.required?.date} median={r.percentiles.p50} />
+          <FinishDistribution histogram={r.histogram} iterations={r.iterations} required={r.required?.date} median={r.percentiles.p50} curve={r.curve} />
           <div>
           {r.sensitivity.length > 0 && (
             <Disclosure title="What drives the risk" meta={`${r.sensitivity.length} activities`}>

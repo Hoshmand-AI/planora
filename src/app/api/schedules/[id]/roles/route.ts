@@ -7,6 +7,7 @@ import { loadScheduleData } from '@/lib/planning/service'
 import { registerKey } from '@/lib/server/register'
 import { getScheduleRoles, setScheduleRoles } from '@/lib/server/schedule-roles'
 import { fmtDate } from '@/lib/format'
+import { readJson } from '@/lib/server/read-json'
 
 /**
  * The uploads a project keeps to compare against.
@@ -42,7 +43,7 @@ export const GET = api<{ id: string }>({ permission: 'read' }, async (_req, { pa
 
 export const PUT = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth }) => {
   const { schedule, series, key, roles } = await load(auth.orgId, params.id)
-  const body = await req.json().catch(() => null) as Record<string, unknown> | null
+  const body = await readJson(req).catch(() => null) as Record<string, unknown> | null
   if (!body || typeof body !== 'object') throw new ApiError(400, 'Send the choice as JSON.')
   const pick = (field: 'baselineScheduleId' | 'comparisonScheduleId', what: string): string | null | undefined => {
     if (!(field in body)) return undefined

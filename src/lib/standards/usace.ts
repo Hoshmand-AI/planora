@@ -15,7 +15,7 @@ import { fmtDate } from '@/lib/format'
 import { isValidDate } from '@/lib/planning/calendar'
 import { normalizeConstraintType } from '@/lib/analysis/dcma'
 import type { AnalyzableActivity } from '@/lib/planning/types'
-import { plural, shareText, uniq, type Network } from './network'
+import { constraintsOf, plural, shareText, uniq, type Network } from './network'
 import { notAssessable, threshold, type RuleDef } from './rule'
 import { codes, danglingEnds, hasProgress, linkText, linksIntoOpen, openEnds, outOfSequence } from './shared'
 import type { RuleMeta } from './types'
@@ -148,8 +148,8 @@ export const USACE_RULES: RuleDef[] = [
     evaluate: ({ net }) => {
       if (!net.open.length) return notAssessable(NO_OPEN)
       const off = net.open.flatMap(a => {
-        const t = normalizeConstraintType(a.constraint?.type)
-        return t && !MANDATORY.has(t) && a.id !== net.finishId ? [`${a.code} (${t}${isValidDate(a.constraint?.date) ? ` ${fmtDate(a.constraint!.date)}` : ''})`] : []
+        const text = constraintsOf(a).filter(k => !MANDATORY.has(k.type)).map(k => `${k.type}${isValidDate(k.date) ? ` ${fmtDate(k.date)}` : ''}`)
+        return text.length && a.id !== net.finishId ? [`${a.code} (${text.join(', ')})`] : []
       })
       return {
         result: off.length ? 'warning' : 'pass',
@@ -239,7 +239,7 @@ export const USACE_RULES: RuleDef[] = [
         metric: `${plural(off.length, 'relationship')} progressed out of sequence`,
         evidence: uniq(off),
         recommendation: off.length ? 'Correct the logic so it matches how the work was done, or get approval for each listed case.' : 'No action needed.',
-        reason: 'This is a warning, never a fail: RunF9 cannot see whether an approval was given. Finish-to-start and start-to-start relationships are tested, from actual dates.',
+        reason: 'This is a warning, never a fail: RunF9 cannot see whether an approval was given. Finish-to-start, start-to-start and finish-to-finish relationships are tested with their lags, from actual dates.',
       }
     },
   }),

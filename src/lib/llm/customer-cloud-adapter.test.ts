@@ -79,6 +79,17 @@ describe('Amazon Bedrock', () => {
     expect(body.messages).toEqual([{ role: 'user', content: [{ text: 'Summarize the schedule.' }] }])
   })
 
+  it('joins neighbouring turns of one role: Converse refuses two user messages in a row', async () => {
+    const env = { AWS_REGION: 'us-east-1', BEDROCK_MODEL_ID: 'anthropic.claude-sonnet-5-5-v1:0', BEDROCK_ENDPOINT: base, AWS_CONTAINER_CREDENTIALS_FULL_URI: `${base}/ecs-creds` }
+    seen.length = 0
+    const turns = [{ role: 'system' as const, content: 'S' }, { role: 'user' as const, content: 'DATA' }, { role: 'user' as const, content: 'QUESTION' }, { role: 'assistant' as const, content: 'A' }, { role: 'user' as const, content: 'B' }]
+    await createCustomerCloudAdapter(cfgOf('bedrock', env), env).complete({ model: 'm', messages: turns, maxTokens: 10 })
+    const body = JSON.parse(seen.find(s => s.url.startsWith('/model/'))!.body)
+    expect(body.messages).toEqual([{ role: 'user', content: [{ text: 'DATA\n\nQUESTION' }] }, { role: 'assistant', content: [{ text: 'A' }] }, { role: 'user', content: [{ text: 'B' }] }])
+    expect(turns).toHaveLength(5)
+    expect(turns[1].content).toBe('DATA')
+  })
+
   it('explains missing credentials', async () => {
     const env = { AWS_REGION: 'us-east-1', BEDROCK_MODEL_ID: 'm.x-v1:0', BEDROCK_ENDPOINT: base }
     await expect(createCustomerCloudAdapter(cfgOf('bedrock', env), env).complete({ model: 'm', messages: msgs, maxTokens: 10 })).rejects.toThrow(/task role/)

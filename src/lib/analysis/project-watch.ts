@@ -6,7 +6,9 @@
 // Every finding carries the sentence it rests on and where that sentence is. Pure.
 
 import { BUILDING_SCOPE, DATA_CENTER_SCOPE, localDay, type SiteObservation } from './daily-brief'
-import { CIVIL_PROJECT_TYPES } from '@/lib/planning/types'
+import { CIVIL_PROJECT_TYPES, type WorkCalendar } from '@/lib/planning/types'
+import { addCalendarDays, workDaysBetween } from '@/lib/planning/calendar'
+import { damagesFinding, isCapOnly } from './liquidated-damages'
 
 export interface WatchChunk { documentId: string; title: string; docType: string; citation: string; text: string }
 export interface WatchActivity { id: string; code: string; name: string; wbs?: string | null; started: boolean; done: boolean; actualStart?: string | null; actualFinish?: string | null }
@@ -19,9 +21,15 @@ export interface ContractItem extends Source {
   /** True when something on the project today triggers the clause */
   active: boolean
   days?: number | null
-  /** Liquidated damages per calendar day, and the exposure at the current forecast */
+  /** The clause counts `days` as working or business days */
+  dayKind?: 'working'
+  /** Liquidated damages per day (see `rate` for the kind of day), and the exposure at the current forecast */
   perDay?: number | null
   exposure?: number | null
+  /** The rate as the clause states it: "$5,000 per working day", "$70,000 per week"; null when tiered or unreadable */
+  rate?: string | null
+  /** How the exposure was counted, in a few words ("10 work days"); null without an exposure */
+  exposureBasis?: string | null
   /** The milestone the damages clause names, when it is not the one the forecast is measured against */
   appliesTo?: string | null
 }
@@ -34,17 +42,13 @@ export const DESIGN_DOC_TYPES: readonly string[] = ['drawing', 'specification', 
 export const FIELD_DOC_TYPES: readonly string[] = ['daily_report']
 const MAX = 8
 
-const NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, ten: 10, fourteen: 14, fifteen: 15, twenty: 20, 'twenty-one': 21, thirty: 30, sixty: 60 }
-const WITHIN = /\b(?:within|no later than|not later than)\s+(?:\(?(\d{1,3})\)?|([a-z-]+)(?:\s*\((\d{1,3})\))?)\s+(?:calendar\s+|working\s+|business\s+|work\s+)?days?\b/i
+const NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 }
+/** "ten", "forty-five"; NaN for a word that is not a number. */
+const wordNumber = (w: string): number => { const [a, b] = w.toLowerCase().split('-'); return b === undefined ? NUM[a] ?? NaN : NUM[a] >= 20 && NUM[b] < 10 ? NUM[a] + NUM[b] : NaN }
+const WITHIN = /\b(?:within|no later than|not later than)\s+(?:\(?(\d{1,3})\)?|([a-z-]+)(?:\s*\((\d{1,3})\))?)\s+(calendar\s+|working\s+|business\s+|work\s+)?days?\b/i
 const NOTICE = /\b(notice|notif(?:y|ication)|claim)\b/i
 const DELAY_WORD = /\b(delay|time extension|extension of time|impact|change|differing)\b/i
 const LD = /liquidated damages|\bLDs\b/i
-const MONEY = /\$\s?([\d,]+(?:\.\d+)?)\s*(k|thousand|million|m)?\b/i
-const PER_DAY = /\b(?:per|each|for each|for every|a)\s+(?:calendar\s+|working\s+|business\s+)?day\b/i
-/** The amount written right before "per day": a contract sentence often names the contract value first. */
-const AMOUNT_PER_DAY = /\$\s?([\d,]+(?:\.\d+)?)\s*(k|thousand|million|m)?\s*\)?\s*(?:\([^)]{0,60}\)\s*)?(?:per|each|for each|for every|a)\s+(?:calendar\s+|working\s+|business\s+)?day\b/i
-/** A ceiling on the damages ("not to exceed $500,000"): never the daily amount. */
-const CAP = /\b(?:not to exceed|up to|maximum(?: of)?|capped at|cap of|limit(?:ed to| of)|aggregate(?: of)?|in no event (?:more|greater) than)\s+(?:an?\s+)?(?:total\s+(?:of\s+)?|aggregate\s+(?:of\s+)?)?\$\s?[\d,]+(?:\.\d+)?\s*(?:k|thousand|million|m)?\b/gi
 const UPDATE = /\b(?:update|updated|updates|submit|submittal of)\b.{0,60}\bschedule\b|\bschedule\b.{0,60}\b(?:update|updated|updates)\b/i
 const PERIOD = /\b(monthly|each month|every month|weekly|each week|every week|bi-?weekly|every two weeks)\b/i
 const FLOAT = /\bfloat\b.{0,80}\b(belongs?|owned|ownership|exclusive|shared|jointly|project)\b/i
@@ -63,21 +67,12 @@ const words = (s: string) => norm(s).split(' ').filter(w => w.length > 2 && !STO
 // Lines first (reports are often one fact per line), then sentences.
 const sentences = (text: string) => text.split(/[\r\n•]+/).flatMap(line => line.replace(/\s+/g, ' ').split(/(?<=[.!?;])\s+(?=[A-Z0-9"“(])/)).map(s => s.trim()).filter(s => s.length >= 20 && s.length <= 500)
 const src = (c: WatchChunk, quote: string): Source => ({ quote: quote.slice(0, 320), title: c.title, citation: c.citation, documentId: c.documentId })
-const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`
 
-function daysWithin(s: string): number | null {
+function daysWithin(s: string): { n: number; working: boolean } | null {
   const m = WITHIN.exec(s)
   if (!m) return null
-  const n = m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : NUM[m[2]?.toLowerCase() ?? '']
-  return n && n <= 365 ? n : null
-}
-function amount(s: string, re: RegExp = MONEY): number | null {
-  const m = re.exec(s)
-  if (!m) return null
-  const n = Number(m[1].replace(/,/g, ''))
-  if (!Number.isFinite(n) || n <= 0) return null
-  const unit = (m[2] ?? '').toLowerCase()
-  return unit === 'k' || unit === 'thousand' ? n * 1_000 : unit === 'm' || unit === 'million' ? n * 1_000_000 : n
+  const n = m[1] ? Number(m[1]) : m[3] ? Number(m[3]) : wordNumber(m[2])
+  return n && n <= 365 ? { n, working: !!m[4] && !/^calendar/i.test(m[4]) } : null
 }
 
 export interface WatchContext {
@@ -90,6 +85,9 @@ export interface WatchContext {
   /** Days since the schedule's data date */
   staleDays: number | null
   projectType?: string | null
+  /** The required date, and the calendar work days are counted on (damages stated per working day) */
+  required?: string | null
+  calendar?: WorkCalendar | null
   /** The milestone the days behind are measured against ("T8040 Substantial Completion"), or null for the project finish */
   target?: string | null
 }
@@ -109,21 +107,20 @@ export function projectWatch(chunks: WatchChunk[], activities: WatchActivity[], 
   const have = new Set<string>()
   const push = (key: string, item: ContractItem) => { if (!have.has(key)) { have.add(key); contract.push(item) } }
   for (const c of contractChunks) for (const s of sentences(c.text)) {
-    const n = daysWithin(s)
-    if (n != null && NOTICE.test(s) && DELAY_WORD.test(s)) {
+    const period = daysWithin(s)
+    if (period && NOTICE.test(s) && DELAY_WORD.test(s)) {
       const hit = ctx.delaysReported[0]
       const active = ctx.delaysReported.length > 0 || ctx.openChangeItems > 0
-      push(`notice:${n}`, { ...src(c, s), kind: 'notice', days: n, active,
-        text: hit ? `Written notice is due within ${n} days of a delay or change. A delay is reported in ${hit.title}${hit.activity ? ` (about ${hit.activity})` : ''}: confirm the notice has gone out, then add it to the register to clear this reminder.`
-          : ctx.openChangeItems > 0 ? `Written notice is due within ${n} days of a delay or change. ${ctx.openChangeItems} change item${ctx.openChangeItems === 1 ? ' is' : 's are'} open in the register: confirm notice was given for each.`
-          : `Written notice is due within ${n} days of a delay or change. Nothing new on the project triggers it today.` })
+      const within = `within ${period.n} ${period.working ? 'working ' : ''}days`
+      push(`notice:${period.n}${period.working ? ':working' : ''}`, { ...src(c, s), kind: 'notice', days: period.n, ...(period.working ? { dayKind: 'working' as const } : {}), active,
+        text: hit ? `Written notice is due ${within} of a delay or change. A delay is reported in ${hit.title}${hit.activity ? ` (about ${hit.activity})` : ''}: confirm the notice has gone out, then add it to the register to clear this reminder.`
+          : ctx.openChangeItems > 0 ? `Written notice is due ${within} of a delay or change. ${ctx.openChangeItems} change item${ctx.openChangeItems === 1 ? ' is' : 's are'} open in the register: confirm notice was given for each.`
+          : `Written notice is due ${within} of a delay or change. Nothing new on the project triggers it today.` })
     }
-    if (LD.test(s)) {
+    // A sentence that only sets the ceiling is read with the rate it follows, not as a clause of its own.
+    if (LD.test(s) && !(isCapOnly(s) && sentences(c.text).some(x => x !== s && LD.test(x) && !isCapOnly(x) && /\$\s?\d/.test(x)))) {
       // The exposure multiplies the daily amount by the days behind the required finish. A clause can tie damages to
       // another milestone ("Ready for Service of Data Hall 1"), so the sentence says what it assumed and points at the quote.
-      // The daily amount is the figure tied to "per day"; failing that, the first figure after the words "liquidated damages".
-      const rate = s.replace(CAP, ' ')
-      const perDay = amount(rate, AMOUNT_PER_DAY) ?? (PER_DAY.test(rate) ? amount(rate.slice(LD.exec(rate)?.index ?? 0)) ?? amount(rate) : null)
       const behind = Math.max(0, ctx.daysBehind ?? 0)
       // "If Ready for Service of Data Hall 1 is not achieved by …": the clause names its own milestone. When that is not
       // the milestone the forecast is measured against, the days behind are not the days of damages, so no amount is given.
@@ -131,11 +128,9 @@ export function projectWatch(chunks: WatchChunk[], activities: WatchActivity[], 
       const words = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])
       const sameAsTarget = !named || (ctx.target ? [...words(named)].filter(w => words(ctx.target!).has(w)).length >= 2 : /substantial completion|final completion|the work|the project/i.test(named))
       const appliesTo = sameAsTarget ? null : named
-      const exposure = perDay && behind && !appliesTo ? perDay * behind : null
-      push(`ld:${perDay ?? 'x'}`, { ...src(c, s), kind: 'damages', perDay, exposure, appliesTo, active: behind > 0,
-        text: perDay && appliesTo ? `Liquidated damages are ${money(perDay)} per day if ${appliesTo} is late. The forecast here is measured against ${ctx.target ?? 'the project finish'}, so no amount is estimated: check that milestone's date.`
-          : perDay ? (behind ? `Liquidated damages are ${money(perDay)} per day. If they run from the required finish, ${behind} day${behind === 1 ? '' : 's'} behind is about ${money(exposure!)}. Check the quoted clause for the milestone it names.` : `Liquidated damages are ${money(perDay)} per day. The forecast meets the required date today, so there is no exposure.`)
-          : `The contract carries liquidated damages${behind ? `; the forecast is ${behind} day${behind === 1 ? '' : 's'} behind the required date` : ''}. The daily amount could not be read from this sentence.` })
+      const end = ctx.required && behind ? addCalendarDays(ctx.required.slice(0, 10), behind) : null
+      const f = damagesFinding(s, { behind, workDays: end && ctx.calendar ? workDaysBetween(ctx.required!.slice(0, 10), end, ctx.calendar) : null, calendarName: ctx.calendar?.name ?? null, appliesTo, target: ctx.target ?? null, nearby: c.text })
+      push(`ld:${f.key}`, { ...src(c, s), kind: 'damages', perDay: f.perDay, exposure: f.exposure, rate: f.rate, exposureBasis: f.exposureBasis, appliesTo, active: behind > 0, text: f.text })
     }
     if (UPDATE.test(s) && PERIOD.test(s) && !/look[- ]?ahead/i.test(s)) {
       const weekly = /week/i.test(PERIOD.exec(s)![1]) && !/bi-?weekly|two weeks/i.test(s)

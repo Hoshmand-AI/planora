@@ -4,6 +4,7 @@ import { randomUUID as uuid } from 'crypto'
 import { savePlan, type ExpertReview } from '@/lib/db'
 import { scheduleFingerprint, type FingerprintedReview, scheduleAuthors } from '@/lib/server/approval'
 import { loadPlanContext, planView } from '../context'
+import { readJson } from '@/lib/server/read-json'
 
 const VERDICTS: ExpertReview['verdict'][] = ['approve', 'approve_with_comments', 'reject']
 
@@ -12,7 +13,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.review' }, async (re
   const r = await loadPlanContext(req, params.id, auth)
   const { plan, ctx } = r
   if (!plan.generated) return NextResponse.json({ error: 'Generate the schedule first.' }, { status: 400 })
-  const body = await req.json().catch(() => ({}))
+  const body = await readJson(req).catch(() => ({}))
   if (!VERDICTS.includes(body.verdict)) return NextResponse.json({ error: 'verdict must be approve, approve_with_comments or reject' }, { status: 400 })
   if (body.verdict !== 'reject' && ctx.settings.requireIndependentReview && scheduleAuthors(plan).has(ctx.userId)) {
     return NextResponse.json({ error: 'Your organization requires an independent review: someone who created, generated or edited this plan cannot approve it. Ask a reviewer or admin who has not changed it.', code: 'self_review' }, { status: 403 })

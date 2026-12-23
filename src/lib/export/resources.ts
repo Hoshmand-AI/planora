@@ -52,7 +52,8 @@ export function xerResourceTables(s: GeneratedSchedule, taskId: Map<string, numb
   return [rsrc, ...(rates.rows.length ? [rates] : []), taskrsrc]
 }
 
-const esc = (v: unknown) => String(v ?? '').replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]!))
+// eslint-disable-next-line no-control-regex
+const esc = (v: unknown) => String(v ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '').replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]!))
 const pt = (h: number) => {
   const neg = h < 0
   const m = Math.round(Math.abs(h) * 60)

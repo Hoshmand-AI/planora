@@ -75,7 +75,7 @@ export function guidanceFor(c: DcmaCheck, ctx: Ctx): CheckGuidance {
       actions: [...filter],
     }
     case 5: return {
-      id: 5, meaning: `Hard date constraints (mandatory, start-no-later / finish-no-later) on more than ${pct}% of activities.`,
+      id: 5, meaning: `Hard date constraints (mandatory, start-on / finish-on, start-no-later / finish-no-later) on more than ${pct}% of activities.`,
       whyItMatters: 'Hard constraints override logic, so the schedule can show dates the work can\'t actually achieve.',
       steps: ['Keep constraints only for true contractual dates.', ctx.hasTargets ? 'Milestone targets from the interview are held as finish-no-later-than; remove targets you don\'t need contractually.' : 'Replace others with logic.'],
       actions: [...filter, ...(ctx.hasTargets ? [{ kind: 'interview' as const, label: 'Review milestone targets' }] : [])],
@@ -130,7 +130,7 @@ export function guidanceFor(c: DcmaCheck, ctx: Ctx): CheckGuidance {
       steps: ['Look for constraints and long lags on the critical path and replace them with logic.'], actions: [...filter],
     }
     case 13: return {
-      id: 13, meaning: `Critical Path Length Index below ${index}: the remaining time is not enough for the remaining critical work.`,
+      id: 13, meaning: /negative float/.test(c.metric) ? 'The finish milestone has negative float. That fails this check whatever the index: it is RunF9’s own condition, beside the published ratio.' : `Critical Path Length Index below ${index}: the remaining time is not enough for the remaining critical work.`,
       whyItMatters: 'A CPLI below 1.0 means the finish date is at risk without recovery.',
       steps: ctx.generated ? ['Recover time on the critical path or agree a new date — see the recovery options.'] : [recoverySteps[1], 'Or agree a new date with the owner.'],
       actions: recoveryActions,

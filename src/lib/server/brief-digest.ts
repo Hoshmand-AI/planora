@@ -9,12 +9,13 @@ import { orderSeries } from '@/lib/analysis/compare'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { audit } from './audit'
 import { parseRegisterKey } from './register'
-import { isRestrictedClassification, scheduleClassification } from './classification'
+import { isRestrictedClassification, projectClassification } from './classification'
 import { runWithRequest } from './context'
 import { emailConfigured, sendEmail } from './email'
 import { log, errorFields } from './log'
 import { resolveWorkspaceAccess } from './workspaces'
 import { mayUseRunF9 } from './signup-policy'
+import { needsReading, refreshProject } from './reread'
 import { loadDailyBrief } from './brief-service'
 import { briefFigures } from '@/lib/analysis/brief-figures'
 import { DISPLAY, SANS, T, esc } from './email-template'
@@ -191,10 +192,13 @@ export async function sendDueBriefs(now = new Date(), origin = (process.env.APP_
           // Run as the subscriber, so every read below applies their workspace access.
           const sent = await runWithRequest({ requestId: randomUUID(), method: 'JOB', path: '/jobs/daily-brief', ip: null, userAgent: null, userId: s.user_id, email: s.email, name: s.name, orgId, role: s.role, workspaceAccess: async () => access }, async () => {
             const at = parseRegisterKey(String(s.project_key))
-            const series = at.projectKey ? orderSeries(await getScheduleSeries(orgId, at.projectKey, at.workspaceId)) : []
+            const read = async () => at.projectKey ? orderSeries(await getScheduleSeries(orgId, at.projectKey, at.workspaceId)) : []
+            let series = await read()
+            // The newest upload is chosen by data date, and only the current version may have read it: bring the project up to date first.
+            if (series.some(needsReading)) { await refreshProject(orgId, series[0].id, Date.now() + 8000); series = await read() }
             const latest = series[series.length - 1]
             const scheduleId = latest?.id ?? s.schedule_id
-            if (isRestrictedClassification(await scheduleClassification(scheduleId, orgId))) return false
+            if (isRestrictedClassification(await projectClassification(scheduleId, orgId))) return false
             const brief = await loadDailyBrief(scheduleId, orgId, { asOf: day })
             if (!brief) return false
             const audience = (BRIEF_AUDIENCES as readonly string[]).includes(s.audience) ? (s.audience as BriefAudience) : 'pm'

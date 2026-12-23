@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { checkKey, describeLocation, objectKeyFor, storageClient, validateConnection } from './providers'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { checkKey, describeLocation, objectKeyFor, storageClient, StorageError, validateConnection } from './providers'
 
 const awsSecret = { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' }
 
@@ -45,5 +45,26 @@ describe('egress', () => {
     const env = { RUNF9_AIRGAPPED: 'true' }
     const c = storageClient('aws', { bucket: 'harbor-schedules', region: 'us-east-1' }, awsSecret, env)
     await expect(c.list()).rejects.toThrow(/outside your network/)
+  })
+})
+
+describe('reading a file', () => {
+  const body = (chunks: number, end: 'close' | 'stall') => {
+    let sent = 0
+    return new Response(new ReadableStream({ pull(c) { if (sent++ < chunks) c.enqueue(new Uint8Array(10)); else if (end === 'close') c.close(); else c.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')) } }))
+  }
+  const get = (res: Response, max = 100) => {
+    vi.stubGlobal('fetch', async () => res)
+    return storageClient('aws', { bucket: 'harbor-schedules', region: 'us-east-1' }, awsSecret, {}).get('may.xer', max)
+  }
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('that stalls after it started says so as a storage failure', async () => {
+    await expect(get(body(2, 'stall'))).rejects.toMatchObject({ name: 'Error', status: 502, message: 'Could not read the file from the storage service (timed out or connection lost).' })
+    await expect(get(body(2, 'stall'))).rejects.toBeInstanceOf(StorageError)
+  })
+  it('returns the whole file, and still refuses one over the limit', async () => {
+    expect(await get(body(3, 'close'))).toHaveLength(30)
+    await expect(get(body(3, 'close'), 25)).rejects.toMatchObject({ status: 413 })
   })
 })

@@ -49,3 +49,14 @@ export const orgInviteEmail = (o: { inviter: string; inviterEmail: string; org: 
   note: `The link works once, only for this email address, and expires in ${o.days} days.`,
   footnote: 'Not expecting this? You can ignore it; nothing happens unless you accept.',
 }, origin)
+
+/** Feedback for the support address. Null details = left on a controlled project: the email says only that there is something to read. */
+export const feedbackEmail = (o: { kind: string; details: { message: string; from: string; org: string; page: string | null; schedule: string | null } | null }, origin: string) => build(`RunF9 feedback: ${o.kind}`, {
+  preheader: o.details ? 'A member sent feedback from RunF9.' : 'Feedback was left on a controlled project.',
+  title: `Feedback: ${o.kind}`,
+  paragraphs: o.details
+    ? [...o.details.message.split(/\n{2,}/).map(p => p.trim()).filter(Boolean), `From ${o.details.from}, ${o.details.org}.`,
+      ...(o.details.page || o.details.schedule ? [`Sent from: ${[o.details.page, o.details.schedule].filter(Boolean).join(' · ')}`] : [])]
+    : ['Feedback was left on a project marked CUI or classified, or its text carries a marking. Its text and names are not in this email; read it in RunF9.'],
+  action: { label: 'Open the feedback list', url: `${origin.replace(/\/$/, '')}/dashboard/platform#feedback` },
+}, origin)

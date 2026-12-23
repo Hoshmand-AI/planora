@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Activity, Relationship } from '@/lib/db'
 import { defaultCalendar } from '@/lib/planning/calendar'
-import { CONCURRENCY_LABEL, parseFragnet, runTia, TIA_DISCLAIMER, tiaInputsHash, validateFragnet, type Fragnet, type TiaEventInput, type TiaNetwork, type TiaPrevious } from './tia'
+import { CONCURRENCY_LABEL, parseDelayEventFields, parseFragnet, runTia, TIA_DISCLAIMER, tiaInputsHash, validateFragnet, type Fragnet, type TiaEventInput, type TiaNetwork, type TiaPrevious } from './tia'
 
 // Fixture on a Mon–Fri calendar, data date Monday 01/05/2026:
 //   A (10d) → B (10d) → SC (finish milestone "Substantial Completion")      driving: A, B, SC 01/30/2026
@@ -52,6 +52,23 @@ describe('time impact analysis engine', () => {
     expect(result.drivingPath.after.map(s => s.code)).toEqual(['A', 'F1', 'B', 'SC'])
     expect(result.drivingPath.before.map(s => s.code)).toEqual(['A', 'B', 'SC'])
     expect(result.fragnet[0]).toMatchObject({ code: 'F1', start: '2026-01-19', finish: '2026-01-23', onDrivingPath: true })
+  })
+
+  it('SS + FF between the same two activities is accepted, and both ties hold the activity', () => {
+    const f = (extra: Fragnet['relationships']): Fragnet => ({ activities: [{ code: 'X1', name: 'Overlapping repair', duration: 6 }], relationships: [...extra, { from: 'X1', to: 'B', type: 'FS', lag: 0 }] })
+    const ss = { from: 'A', to: 'X1', type: 'SS' as const, lag: 2 }, ff = { from: 'A', to: 'X1', type: 'FF' as const, lag: 2 }
+    const dates = (r: Fragnet['relationships']) => { const { result } = runTia(network(), event(f(r), { eventStart: null })); expect(result.validation.errors).toEqual([]); return result.fragnet[0] }
+    // A runs 01/05 to 01/16. SS+2 alone starts X1 on 01/07; FF+2 alone finishes it on 01/20: together they give 01/13 to 01/20.
+    expect(dates([ss]).start).toBe('2026-01-07')
+    expect(dates([ff]).finish).toBe('2026-01-20')
+    expect(dates([ss, ff]).finish).toBe('2026-01-20')
+    expect(dates([ss, { ...ff, lag: -8 }]).start).toBe('2026-01-07')
+  })
+  it('the same relationship type twice between two activities is refused, whatever the lags', () => {
+    const f: Fragnet = { activities: [{ code: 'X1', name: 'Repair', duration: 6 }], relationships: [{ from: 'A', to: 'X1', type: 'FS', lag: 0 }, { from: 'A', to: 'X1', type: 'FS', lag: 3 }, { from: 'X1', to: 'B', type: 'FS', lag: 0 }] }
+    const { result } = runTia(network(), event(f))
+    expect(result.ok).toBe(false)
+    expect(result.validation.errors.join(' ')).toContain('A → X1 (FS) is listed twice')
   })
 
   it('a fragnet off the critical path is absorbed by float: no impact, float reduced', () => {
@@ -109,6 +126,10 @@ describe('time impact analysis engine', () => {
     expect(dup.errors.join(' ')).toMatch(/B already exists/)
     expect(dup.errors.join(' ')).toMatch(/F9: duration must be 0 or more/)
     expect(parseFragnet({ activities: [{ code: 'X', name: 'Y', duration: 'abc' }] })).toHaveProperty('error')
+    // 02/30 is not a day, although Date.parse rolls it into March.
+    expect(parseFragnet({ activities: [{ code: 'X', name: 'Y', duration: 5, startNoEarlierThan: '2027-02-30' }] })).toHaveProperty('error')
+    expect(parseFragnet({ activities: [{ code: 'X', name: 'Y', duration: 5, startNoEarlierThan: '2027-02-26' }] })).toHaveProperty('fragnet')
+    expect(parseDelayEventFields({ eventStart: '2027-02-30' }, true)).toHaveProperty('error')
   })
 
   it('requires ties in and out unless the open ends are intentional (then warnings)', () => {
@@ -132,6 +153,19 @@ describe('time impact analysis engine', () => {
     expect(sc.lateVsContract).toEqual({ before: 0, after: 7 })
     expect(result.findings.join(' ')).toMatch(/mandatory constraint holds it; the logic-driven date moves 7 cd/)
     expect(result.drivingPath.fragnetOnPath).toContain('F1')
+  })
+
+  it('a Must Finish By missed by the last activity is stated when the milestone has its own date', () => {
+    const base = network()
+    const activities = [...base.activities, act('PL', 'Closeout', 10), act('FC', 'Final Completion', 0)]
+    const net = (mustFinishBy: string, enteredRequired: string | null = '2026-01-30') => network({ activities, extra: { relationships: [...base.relationships, rel('SC', 'PL'), rel('PL', 'FC')], mustFinishBy, enteredRequired } })
+    const said = (n: TiaNetwork) => runTia(n, event(one('F1', 5, 'A', 'B'))).result.findings.filter(f => f.includes('Must Finish By'))
+    // Final Completion 02/13/2026 before the event, 02/20/2026 after it.
+    expect(said(net('2026-02-16'))).toEqual(['The last activity (FC Final Completion) is forecast 02/20/2026, 4 calendar days after the Must Finish By 02/16/2026; without the fragnet it meets that date.'])
+    expect(said(net('2026-02-10'))).toEqual(['The last activity (FC Final Completion) is forecast 02/20/2026, 10 calendar days after the Must Finish By 02/10/2026; without the fragnet it is 3 calendar days after it.'])
+    expect(said(net('2026-02-20'))).toEqual([])
+    // Without a date of its own on the milestone, the finding that was there already says it once.
+    expect(said(net('2026-02-10', null))).toHaveLength(1)
   })
 
   it('is deterministic and reproducible: same inputs give the same hash and results', () => {
@@ -183,5 +217,23 @@ describe('time impact analysis engine', () => {
     expect(a.overlapsEvent).toBe(true)
     // Without a previous update, no comparison is claimed.
     expect(runTia(network({ activities: acts }), event(one('F1', 5, 'A', 'B'))).result.concurrency.flags).toEqual([])
+  })
+})
+
+describe('two relationships between the same pair (SS + FF)', () => {
+  const pair = (types: [Relationship['type'], number][]): Fragnet => ({
+    activities: [{ code: 'X1', name: 'Added survey', duration: 4 }],
+    relationships: [...types.map(([type, lag]) => ({ from: 'A', to: 'X1', type, lag })), { from: 'X1', to: 'B', type: 'FS', lag: 0 }],
+  })
+  it('is accepted, and both ties set the dates', () => {
+    // A runs 01/05 to 01/16. SS + 2 alone starts X1 on 01/07; FF + 2 holds its finish to 01/20.
+    const { result } = runTia(network(), event(pair([['SS', 2], ['FF', 2]])))
+    expect(result.validation.errors).toEqual([])
+    expect(result.fragnet[0]).toMatchObject({ start: '2026-01-15', finish: '2026-01-20' })
+    expect(runTia(network(), event(pair([['SS', 2]]))).result.fragnet[0]).toMatchObject({ start: '2026-01-07', finish: '2026-01-12' })
+    expect(runTia(network(), event(pair([['SS', 12], ['FF', 0]]))).result.fragnet[0].start).toBe('2026-01-21')
+  })
+  it('two of the same type are refused, whatever their lags, naming the type', () => {
+    expect(validateFragnet(pair([['FS', 0], ['FS', 3]]), network()).errors).toContain('Relationship A → X1 (FS) is listed twice.')
   })
 })

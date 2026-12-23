@@ -5,9 +5,17 @@
 //     level colors, indented names, collapsible outline, critical/non-critical bars, month/week scale.
 
 import ExcelJS from 'exceljs'
-import type { ConstraintType, GeneratedSchedule } from '@/lib/planning/types'
-import { buildWbs, type WbsRow } from './wbs'
+import { workbookBytes } from './workbook'
+import type { GeneratedSchedule, ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import { buildWbs, type WbsNode, type WbsRow } from './wbs'
+import { outline } from './msp-xml'
 import { fmtDate } from '@/lib/format'
+import { exactDurations } from './exact'
+import { CONSTRAINT_NAMES, isMinutePrecise } from '@/lib/planning/cpm-input'
+import { compileMinuteCalendar, MINUTES_PER_DAY } from '@/lib/planning/minute-calendar'
+import { criticalText, lagIsElapsed, num2 } from '@/lib/figures'
+import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, WBS_COLUMNS, WBS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
+import { EXACT_COLUMNS, EXACT_SHEET, exactSheetRows } from '@/lib/parsers/exact-sheet'
 import { markFilledSheet, markingRows, type ExportMarking } from './markings'
 
 /**
@@ -30,14 +38,20 @@ import { addProvenance, sourceBasis, sourceSha, type Provenance } from './proven
 const DATE_FMT = 'mm/dd/yyyy'
 const toDate = (iso?: string | null) => (iso ? new Date(iso.slice(0, 10) + 'T00:00:00Z') : null)
 
-function predString(s: GeneratedSchedule, activityId: string, rowOf: Map<string, number>, style: 'msp' | 'code'): string {
-  const codeOf = new Map(s.activities.map(a => [a.id, a.code]))
-  return s.links.filter(l => l.to === activityId).map(l => {
-    const ref = style === 'msp' ? rowOf.get(l.from) : codeOf.get(l.from)
-    if (ref === undefined) return ''
-    const lag = l.lag ? `${l.lag > 0 ? '+' : ''}${l.lag} days` : ''
-    return style === 'msp' ? `${ref}${l.type === 'FS' && !lag ? '' : l.type}${lag}` : `${ref} ${l.type}${l.lag ? (l.lag > 0 ? '+' : '') + l.lag : ''}`
-  }).filter(Boolean).join(style === 'msp' ? ',' : ', ')
+/** Working every minute of every day, with no day off. */
+const aroundTheClock = (c: WorkCalendar) => !c.holidays.length && !c.exceptions?.length && new Set(c.workDays).size === 7 && compileMinuteCalendar(c).perWorkDay === MINUTES_PER_DAY
+
+/** MS Project predecessor strings ("3FS+2 days,7SS") of every activity; a lag that runs around the clock is "+2 edays". */
+function mspPredecessors(s: GeneratedSchedule, rowOf: Map<string, number>): Map<string, string> {
+  const into = new Map<string, string[]>()
+  for (const l of s.links) {
+    const ref = rowOf.get(l.from)
+    if (ref === undefined) continue
+    const n = num2(l.lag), lag = n ? `${n > 0 ? '+' : ''}${n} ${lagIsElapsed(l, s.options) ? 'edays' : 'days'}` : ''
+    const text = `${ref}${l.type === 'FS' && !lag ? '' : l.type}${lag}`, list = into.get(l.to)
+    if (list) list.push(text); else into.set(l.to, [text])
+  }
+  return new Map([...into].map(([id, list]) => [id, list.join(',')]))
 }
 
 function header(ws: ExcelJS.Worksheet, row: number, fill = 'FF0F2140') {
@@ -49,12 +63,12 @@ function header(ws: ExcelJS.Worksheet, row: number, fill = 'FF0F2140') {
 
 /* ─── 1. Import-ready workbook ───────────────────────── */
 
-export async function exportImportXlsx(s: GeneratedSchedule, projectName: string, opts: { marking?: ExportMarking | null; prov?: Provenance | null } = {}): Promise<Buffer> {
+export async function exportImportXlsx(s: GeneratedSchedule, projectName: string, opts: { marking?: ExportMarking | null; prov?: Provenance | null; progressMode?: ProgressMode | null } = {}): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
   const mk = opts.marking ?? null
   const prov = opts.prov ?? null
   wb.creator = 'RunF9'
-  const { root, rows } = buildWbs(s, projectName)
+  const { root, nodes, rows } = buildWbs(s, projectName)
   const t = s.cpm?.times || {}
 
   // MS Project: one row per task, outline levels create the WBS summary tasks; predecessors by row ID.
@@ -62,20 +76,33 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   const mspCols = [
     { header: 'ID', key: 'id', width: 6 }, { header: 'Name', key: 'name', width: 60 }, { header: 'Outline Level', key: 'lvl', width: 8 },
     { header: 'Duration', key: 'dur', width: 12 }, { header: 'Predecessors', key: 'pred', width: 28 }, { header: 'WBS', key: 'wbs', width: 16 },
-    { header: 'Text1', key: 'code', width: 10 }, { header: 'Notes', key: 'notes', width: 60 },
+    { header: 'Text1', key: 'code', width: 10 }, { header: 'Notes', key: 'notes', width: 60 }, { header: 'Task Calendar', key: 'cal', width: 30 },
   ]
   // With a CUI marking the banner rows come first and the header row follows them.
   const mspOff = markSheet(msp, mk)
   msp.columns = mspOff ? mspCols.map(({ key, width }) => ({ key, width })) : mspCols
   if (mspOff) msp.getRow(mspOff + 1).values = mspCols.map(c => c.header)
+  const calById = new Map(s.calendars.map(c => [c.id, c]))
+  const calOf = (a: GeneratedSchedule['activities'][number]) => calById.get(a.calendarId || s.defaultCalendarId)
+  // Work that never stops is written in MS Project's elapsed days (24 hours each), whatever the calendar counts as a
+  // day. So are the calendar days of a RunF9 plan (an agency review: every day, no hours given, planned in whole days).
+  // On any other calendar "days" are the work days of the Task Calendar column.
+  const calendarDays = (c: WorkCalendar) => !isMinutePrecise(s.options) && new Set(c.workDays).size === 7 && !c.holidays.length && !c.workTimes?.length && !c.dayTimes?.length && !c.exceptions?.length
+  const duration = (a: GeneratedSchedule['activities'][number]) => {
+    const c = calOf(a)
+    return c && aroundTheClock(c) ? `${num2(exactDurations(a, c).original / MINUTES_PER_DAY)} edays` : `${num2(a.duration)} ${c && calendarDays(c) ? 'edays' : 'days'}`
+  }
   const rowOf = new Map<string, number>()
   rows.forEach((r, i) => { if (r.activity) rowOf.set(r.activity.id, i + 1) })
+  const preds = mspPredecessors(s, rowOf)
+  // The codes of the MS Project XML: without the project, and each one once.
+  const mspWbs = outline(s, projectName).map(l => l.wbs)
   rows.forEach((r, i) => {
     const a = r.activity
     msp.addRow({
-      id: i + 1, name: r.name, lvl: r.level, wbs: r.kind === 'wbs' ? r.code : r.wbsCode,
-      dur: a ? (a.type === 'milestone' ? '0 days' : `${a.duration} ${a.calendarId === 'cal-7d' ? 'edays' : 'days'}`) : '',
-      pred: a ? predString(s, a.id, rowOf, 'msp') : '', code: a ? a.code : '', notes: a ? a.rationale.summary : '',
+      id: i + 1, name: r.name, lvl: r.level, wbs: mspWbs[i],
+      dur: a ? (a.type === 'milestone' ? '0 days' : duration(a)) : '',
+      pred: a ? preds.get(a.id) ?? '' : '', code: a ? a.code : '', notes: a ? a.rationale.summary : '', cal: a ? calOf(a)?.name ?? '' : '',
     })
   })
   header(msp, mspOff + 1)
@@ -84,23 +111,30 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   // P6 spreadsheet import layout: row 1 = field names, row 2 = column titles, data from row 3.
   const p6 = wb.addWorksheet('TASK')
   const p6Off = markSheet(p6, mk)
-  const taskFields = ['task_code', 'status_code', 'wbs_id', 'task_name', 'task_type', 'clndr_id', 'target_drtn_hr_cnt', 'start_date', 'end_date', 'total_float_hr_cnt', 'cstr_type', 'cstr_date']
-  const taskTitles = ['Activity ID', 'Activity Status', 'WBS Code', 'Activity Name', 'Activity Type', 'Calendar', 'Original Duration (d)', 'Start', 'Finish', 'Total Float (d)', 'Primary Constraint', 'Primary Constraint Date']
+  const taskFields = ['task_code', 'status_code', 'wbs_id', 'task_name', 'task_type', 'clndr_id', 'target_drtn_hr_cnt', 'start_date', 'end_date', 'total_float_hr_cnt', 'cstr_type', 'cstr_date', 'act_start_date', 'act_end_date', 'remain_drtn_hr_cnt', 'complete_pct']
+  const taskTitles = ['Activity ID', 'Activity Status', 'WBS Code', 'Activity Name', 'Activity Type', 'Calendar', 'Original Duration (d)', 'Start', 'Finish', 'Total Float (d)', 'Primary Constraint', 'Primary Constraint Date', 'Actual Start', 'Actual Finish', 'Remaining Duration (d)', 'Activity % Complete']
   p6.getRow(p6Off + 1).values = taskFields; p6.getRow(p6Off + 2).values = taskTitles
-  const cstr: Record<ConstraintType, string> = { SNET: 'Start On or After', SNLT: 'Start On or Before', FNET: 'Finish On or After', FNLT: 'Finish On or Before', SO: 'Start On', FO: 'Finish On', MSO: 'Mandatory Start', MFO: 'Mandatory Finish' }
+  const hasPred = new Set(s.links.map(l => l.to))
+  // Percent complete as a number; written as text ("1%") when every value is 1 or less, which a reader would take as a fraction.
+  const smallPct = s.activities.every(a => (a.percentComplete ?? 0) <= 1)
   for (const r of rows) {
     const a = r.activity
     if (!a) continue
     const tm = t[a.id]
+    const done = !!a.actualFinish || a.status === 'complete'
+    const pct = done ? 100 : Math.round((a.percentComplete ?? 0) * 100) / 100
+    // The same rule as the .xer export: a milestone with no predecessor is a start milestone unless the file said otherwise.
+    const milestone = (a.milestoneKind ?? (hasPred.has(a.id) ? 'finish' : 'start')) === 'start' ? 'Start Milestone' : 'Finish Milestone'
     const status = a.actualFinish || a.status === 'complete' ? 'Completed' : a.actualStart ? 'In Progress' : 'Not Started'
-    p6.addRow([a.code, status, `${r.wbsCode}`, a.name, a.type === 'milestone' ? 'Finish Milestone' : 'Task Dependent',
-      s.calendars.find(c => c.id === (a.calendarId || s.defaultCalendarId))?.name || '', a.duration,
-      toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm?.totalFloat ?? '', a.constraint ? cstr[a.constraint.type] : '', toDate(a.constraint?.date)])
+    p6.addRow([a.code, status, `${r.wbsCode}`, a.name, a.type === 'milestone' ? milestone : 'Task Dependent',
+      calOf(a)?.name || '', num2(a.duration),
+      toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm ? num2(tm.totalFloat) : '', a.constraint ? CONSTRAINT_NAMES[a.constraint.type] : '', toDate(a.constraint?.date),
+      toDate(a.actualStart), toDate(a.actualFinish), done ? 0 : a.remaining != null ? num2(a.remaining) : (a.actualStart && pct > 0 && pct < 100 ? Math.max(1, Math.round((a.duration * (100 - pct)) / 100)) : num2(a.duration)), smallPct ? `${pct}%` : pct])
   }
   p6.getRow(p6Off + 1).font = { color: { argb: 'FF8A8178' }, size: 9 }
   header(p6, p6Off + 2)
-  p6.columns.forEach((c, i) => { c.width = [12, 12, 16, 60, 16, 30, 10, 12, 12, 10, 18, 14][i] })
-  ;[8, 9, 12].forEach(i => { p6.getColumn(i).numFmt = DATE_FMT })
+  p6.columns.forEach((c, i) => { c.width = [12, 12, 16, 60, 16, 30, 10, 12, 12, 10, 18, 14, 12, 12, 10, 10][i] })
+  ;[8, 9, 12, 13, 14].forEach(i => { p6.getColumn(i).numFmt = DATE_FMT })
   p6.views = [{ state: 'frozen', ySplit: p6Off + 2 }]
 
   const pred = wb.addWorksheet('TASKPRED')
@@ -108,47 +142,77 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   pred.getRow(predOff + 1).values = ['task_id', 'pred_task_id', 'pred_type', 'lag_hr_cnt']
   pred.getRow(predOff + 2).values = ['Activity ID', 'Predecessor', 'Relationship Type', 'Lag (d)']
   const codeOf = new Map(s.activities.map(a => [a.id, a.code]))
-  for (const l of s.links) pred.addRow([codeOf.get(l.to), codeOf.get(l.from), l.type, l.lag])
+  for (const l of s.links) pred.addRow([codeOf.get(l.to), codeOf.get(l.from), l.type, l.lag && lagIsElapsed(l, s.options) ? `${num2(l.lag)} edays` : num2(l.lag)])
   pred.getRow(predOff + 1).font = { color: { argb: 'FF8A8178' }, size: 9 }
   header(pred, predOff + 2)
   pred.columns.forEach(c => { c.width = 18 })
 
-  const wbs = wb.addWorksheet('PROJWBS')
+  const wbs = wb.addWorksheet(WBS_SHEET)
   const wbsOff = markSheet(wbs, mk)
   wbs.getRow(wbsOff + 1).values = ['wbs_short_name', 'wbs_name', 'parent_wbs']
-  wbs.getRow(wbsOff + 2).values = ['WBS Code', 'WBS Name', 'Parent WBS']
-  wbs.addRow([root, projectName, ''])
-  for (const r of rows) if (r.kind === 'wbs') wbs.addRow([r.code, r.name, r.code.split('.').slice(0, -1).join('.')])
+  wbs.getRow(wbsOff + 2).values = [...WBS_COLUMNS]
+  wbs.addRow([root, s.sourceWbs?.name || projectName, ''])
+  const wbsRow = (parent: string) => (n: WbsNode): void => { wbs.addRow([n.code, n.name, parent]); n.children.forEach(wbsRow(n.code)) }
+  nodes.forEach(wbsRow(root))
   wbs.getRow(wbsOff + 1).font = { color: { argb: 'FF8A8178' }, size: 9 }
   header(wbs, wbsOff + 2)
   wbs.columns.forEach((c, i) => { c.width = [18, 40, 18][i] })
 
+  // What a P6 or MS Project import sheet has no column for. RunF9 reads these two sheets back; the other programs do not.
+  const cals = wb.addWorksheet(CALENDAR_SHEET)
+  const calsOff = markSheet(cals, mk)
+  cals.getRow(calsOff + 1).values = [...CALENDAR_COLUMNS]
+  for (const r of calendarSheetRows(s.calendars)) cals.addRow(r)
+  header(cals, calsOff + 1)
+  cals.columns.forEach((c, i) => { c.width = [34, 30, 12, 60, 40][i] })
+  const sets = wb.addWorksheet(SETTINGS_SHEET)
+  const setsOff = markSheet(sets, mk)
+  sets.getRow(setsOff + 1).values = ['Setting', 'Value']
+  for (const r of settingsSheetRows({ projectStart: s.projectStart, dataDate: s.dataDate ?? null, progressMode: opts.progressMode ?? s.cpm?.progressMode ?? null, mustFinishBy: s.mustFinishBy ?? null, defaultCalendar: calById.get(s.defaultCalendarId)?.name ?? null })) sets.addRow(r)
+  header(sets, setsOff + 1)
+  sets.columns.forEach((c, i) => { c.width = [28, 40][i] })
+
+  const started = s.activities.some(a => a.actualStart || a.actualFinish || (a.status && a.status !== 'not_started'))
+  const exact = isMinutePrecise(s.options)
   const readme = wb.addWorksheet('How to import')
   const readmeOff = markSheet(readme, mk)
   const lines = [
     [`${projectName} — import workbook generated by RunF9 ${fmtDate(new Date().toISOString())}`],
     [''],
+    ['Read this first'],
+    [started ? 'This schedule has progress. Use the .xer export for P6 or the .xml export for MS Project: a spreadsheet import does not carry calendars or the data date into either program.' : 'A spreadsheet import does not carry calendars into P6 or MS Project. The .xer export (P6) and the .xml export (MS Project) do.'],
+    [`Set up the calendars on the ${CALENDAR_SHEET} sheet by hand before importing (work days, hours per day, holidays), or the dates will differ.${s.dataDate ? ` Then set the data date to ${fmtDate(s.dataDate)}.` : ''}`],
+    [`The ${CALENDAR_SHEET}${exact ? `, ${SETTINGS_SHEET} and ${EXACT_SHEET}` : ` and ${SETTINGS_SHEET}`} sheets are read when this workbook is uploaded to RunF9 again. For P6 and MS Project they are for reference only.`],
+    [''],
     ['Microsoft Project'],
     ['1. File › Open › choose this workbook › "New map" › Import as a new project.'],
-    ['2. Pick the "MS Project Import" sheet and map: Name→Name, Duration→Duration, Predecessors→Predecessors, Outline Level→Outline Level, WBS→WBS, Text1→Text1, Notes→Notes.'],
+    ['2. Pick the "MS Project Import" sheet and map: Name→Name, Duration→Duration, Predecessors→Predecessors, Outline Level→Outline Level, WBS→WBS, Text1→Text1, Notes→Notes, and Task Calendar→Task Calendar once those calendars exist in the project.'],
     ['3. Start/finish dates are left out on purpose so MS Project schedules from the logic instead of adding constraints. Set the project start to ' + fmtDate(s.projectStart) + '.'],
     [''],
     ['Primavera P6'],
     ['Best fidelity: use the .xer export (File › Import › Primavera PM XER) — it carries calendars, WBS, constraints and logic.'],
     ['Spreadsheet route: File › Import › Spreadsheet (XLSX). Sheets TASK, TASKPRED and PROJWBS follow P6\'s layout (field names in row 1, titles in row 2). Map the fields on first import and save the template.'],
     [''],
-    ['Durations are in work days on each activity\'s calendar; "edays" / 7-day calendar items are calendar days (agency reviews, fabrication).'],
+    ['Durations are in work days on each activity\'s calendar, named in the Task Calendar column; "edays" are elapsed days of 24 hours, for work that never stops and for calendar days (agency reviews, fabrication).'],
     ...(mk ? [[''], [`${mk.banner} markings: every sheet starts with ${readmeOff} marking rows. Delete them from a copy only if your import tool requires the field names in row 1, and keep the marked original.`]] : []),
   ]
   lines.forEach(l => readme.addRow(l))
   readme.getColumn(1).width = 140
   readme.getRow(readmeOff + 1).font = { bold: true, size: 13 }
-  ;[3, 8].forEach(r => { readme.getRow(readmeOff + r).font = { bold: true } })
-  wb.views = [{ x: 0, y: 0, width: 20000, height: 12000, firstSheet: 0, activeTab: 4, visibility: 'visible' }]
+  ;lines.forEach((l, i) => { if (['Read this first', 'Microsoft Project', 'Primavera P6'].includes(l[0])) readme.getRow(readmeOff + i + 1).font = { bold: true } })
+  if (exact) {
+    const hours = wb.addWorksheet(EXACT_SHEET)
+    const hoursOff = markSheet(hours, mk)
+    hours.getRow(hoursOff + 1).values = [...EXACT_COLUMNS]
+    for (const r of exactSheetRows(s)) hours.addRow(r)
+    header(hours, hoursOff + 1)
+    hours.columns.forEach((c, i) => { c.width = [12, 24, 24, 90][i] })
+  }
+  wb.views = [{ x: 0, y: 0, width: 20000, height: 12000, firstSheet: 0, activeTab: 6, visibility: 'visible' }]
   // Provenance last, so the import sheets keep their positions.
   if (prov) markFilledSheet(addProvenance(wb, prov, `${projectName} — import workbook`), mk)
 
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }
 
 /* ─── 2. P6-look layout ──────────────────────────────── */
@@ -164,6 +228,8 @@ const BAR_WBS = 'FF1F1F1F'
 /** Rows x week columns up to which the P6 layout styles every time-scale cell (grid lines, WBS band fill). */
 export const P6_LAYOUT_STYLED_CELLS = 1_000_000
 
+const EXCEL_LEVELS = 7
+
 function mondayOf(iso: string): number {
   const d = new Date(iso.slice(0, 10) + 'T00:00:00Z')
   const wd = (d.getUTCDay() + 6) % 7
@@ -174,7 +240,8 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
   const wb = new ExcelJS.Workbook()
   wb.creator = 'RunF9'
   const ws = wb.addWorksheet('Schedule', {
-    properties: { outlineLevelRow: 3 },
+    // The band is above its rows, and Excel has 7 outline levels at most.
+    properties: { outlineLevelRow: EXCEL_LEVELS, outlineProperties: { summaryBelow: false, summaryRight: false } },
     pageSetup: { orientation: 'landscape', paperSize: 5 as unknown as ExcelJS.PaperSize, fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   })
   // A CUI marking takes the first rows; everything else moves down by `off`.
@@ -259,14 +326,14 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
       for (let c = 1; c < styledTo; c++) ws.getCell(r, c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } }
       xr.font = { bold: true }
       ws.getCell(r, 2).alignment = { indent: (n.level - 1) * 2 }
-      xr.outlineLevel = n.level - 1
+      xr.outlineLevel = Math.min(EXCEL_LEVELS, n.level - 1)
       paintBar(r, n.start, n.finish, BAR_WBS)
     } else {
       const a = row.activity!
       const tm = row.times
-      xr.values = [a.code, a.name, a.type === 'milestone' ? 0 : a.duration, toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm?.totalFloat ?? '', tm?.critical ? 'Yes' : 'No']
+      xr.values = [a.code, a.name, a.type === 'milestone' ? 0 : num2(a.duration), toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm ? num2(tm.totalFloat) : '', tm?.critical ? 'Yes' : 'No']
       ws.getCell(r, 2).alignment = { indent: (row.level - 1) * 2 }
-      xr.outlineLevel = row.level - 1
+      xr.outlineLevel = Math.min(EXCEL_LEVELS, row.level - 1)
       if (tm?.critical) { ws.getCell(r, 6).font = { color: { argb: BAR_CRIT }, bold: true }; ws.getCell(r, 7).font = { color: { argb: BAR_CRIT } } }
       if (a.placeholder) xr.font = { italic: true, color: { argb: 'FF6B6359' } }
       paintBar(r, tm?.earlyStart, tm?.earlyFinish, a.actualFinish || a.status === 'complete' ? BAR_DONE : tm?.critical ? BAR_CRIT : BAR_NONCRIT, a.type === 'milestone')
@@ -280,7 +347,8 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
   }
   rows.forEach(put)
 
-  ws.getColumn(1).width = 14
+  // Wide enough for the longest WBS code of the bands.
+  ws.getColumn(1).width = Math.min(44, Math.max(14, ...rows.map(x => x.code.length + 4)))
   ws.getColumn(2).width = 58
   ws.getColumn(3).width = 10
   ws.getColumn(4).width = 12
@@ -297,7 +365,7 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
   r += 1
   ws.getCell(r, 2).value = 'Legend'
   ws.getCell(r, 2).font = { bold: true }
-  const legend: [string, string][] = [['Critical activity (total float ≤ 0)', BAR_CRIT], ['Remaining activity, not critical', BAR_NONCRIT], ['Completed activity', BAR_DONE], ['WBS summary', BAR_WBS]]
+  const legend: [string, string][] = [[s.options?.criticalRule ? `Critical activity (${criticalText(s.options)})` : 'Critical activity (total float ≤ 0)', BAR_CRIT], ['Remaining activity, not critical', BAR_NONCRIT], ['Completed activity', BAR_DONE], ['WBS summary', BAR_WBS]]
   legend.forEach(([label, color], i) => {
     ws.getCell(r + 1 + i, 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: color } }
     ws.getCell(r + 1 + i, 2).value = label
@@ -311,5 +379,5 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
     markFilledSheet(addProvenance(wb, prov, `${projectName} — P6 layout`), opts.marking)
   }
 
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }

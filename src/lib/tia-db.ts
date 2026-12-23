@@ -1,4 +1,4 @@
-// Storage for Time Impact Analysis (migration 16): delay events with their fragnet, and immutable
+// Storage for Time Impact Analysis (migration 14): delay events with their fragnet, and immutable
 // TIA runs. Every query is scoped by org_id; runs are insert-only (a trigger rejects UPDATE).
 
 import { query, initSchema } from '@/lib/db'

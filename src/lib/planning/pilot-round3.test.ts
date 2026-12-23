@@ -20,13 +20,15 @@ import { classifiedCloudRefusal, CLASSIFIED_CLOUD_REFUSAL, planMarkedClassified 
 
 const xer = fs.readFileSync(path.join(__dirname, '../parsers/__fixtures__/sample.xer'), 'latin1')
 // Logic drives the finish milestone A1070 (its Finish On constraint removed): A1040 -> A1050 -> A1070.
-const logicDriven = xer.replace('\tCS_MEO\t', '\t\t')
+// The link from the other project's activity 9999 is taken out too: P6 holds A1050 at the date that work gives,
+// so no change to A1040 could bring it forward (the import used to lose that hold).
+const logicDriven = xer.replace('\tCS_MEO\t', '\t\t').replace(/%R\t9\t1006\t9999[^\r\n]*\r?\n/, '')
 
 function load(text = logicDriven, id = 's1') {
   const p = parseXER(text, id)
   const net: NetworkInput = {
     activities: p.activities, relationships: p.relationships, calendars: p.calendars, defaultCalendarId: p.defaultCalendarId,
-    projectStart: p.projectStart, dataDate: p.dataDate, mustFinishBy: p.mustFinishBy ?? null, progressMode: 'retained',
+    projectStart: p.projectStart, dataDate: p.dataDate, mustFinishBy: p.mustFinishBy ?? null, progressMode: 'retained', options: p.options ?? null,
   }
   return { p, net }
 }
@@ -67,6 +69,7 @@ vi.mock('@/lib/db', async importOriginal => ({
   getActivities: async () => db.acts,
   getRelationships: async () => db.rels,
   getScheduleEdits: async () => db.edits,
+  getScheduleWbsTree: async () => ({ project: null, nodes: [] }),
   getScheduleSeries: async () => [],
   updateScheduleAnalysis: async (...args: unknown[]) => { db.updates.push(args) },
 }))
@@ -202,6 +205,8 @@ describe('B. Monte Carlo reports P50 / P80 and probability for the contract mile
   it('C. risk inputs accept committed dates and refuse bad ones', () => {
     expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: '2026-04-20', note: 'Supplier letter 09/12' }] }, p.activities)).toMatchObject({ commitments: [{ activityId: code(p.activities, 'A1050').id, date: '2026-04-20' }] })
     expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: '04/20/2026' }] }, p.activities)).toHaveProperty('error')
+    expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: '2027-02-30' }] }, p.activities)).toHaveProperty('error')
+    expect(parseRiskInputs({ commitments: [{ activityId: 'A1050', date: ' 2026-04-20 ' }] }, p.activities)).toMatchObject({ commitments: [{ date: '2026-04-20' }] })
     expect(parseRiskInputs({ commitments: [{ activityId: 'A1070', date: '2026-04-20' }] }, p.activities)).toMatchObject({ error: expect.stringMatching(/not a task/) })
   })
 })

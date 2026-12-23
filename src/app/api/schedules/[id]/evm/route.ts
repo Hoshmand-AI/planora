@@ -1,14 +1,17 @@
 import { NextResponse } from 'next/server'
+import { streamed, streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { basisFrom, basisLabel, basisWarning } from '@/lib/planning/service'
-import { loadEvmSeries, loadScheduleEvm } from '@/lib/planning/evm-service'
+import { CostCache, loadEvmSeries, loadScheduleEvm } from '@/lib/planning/evm-service'
 import { exportEvmXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
 import { exportMarking } from '@/lib/export/markings'
-import { scheduleClassification } from '@/lib/server/classification'
+import { projectClassification } from '@/lib/server/classification'
+import { attachment } from '@/lib/content-disposition'
+import { projectIdOf } from '@/lib/project-id'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -28,7 +31,9 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   }
   const basis = basisFrom(req.nextUrl.searchParams)
-  const loaded = await loadScheduleEvm(auth.orgId, params.id, { basis })
+  // One cache for this upload and the trend, so each update's cost file is read once.
+  const costs = new CostCache(auth.orgId)
+  const loaded = await loadScheduleEvm(auth.orgId, params.id, { basis }, costs)
   if (!loaded) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const { data, evm } = loaded
   const { schedule } = data
@@ -36,12 +41,13 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
 
   if (format === 'xlsx') {
     if (evm.status === 'not_available') return NextResponse.json({ error: `Earned value is not available: ${evm.missing.map(m => m.message).join(' ')}`, code: 'evm_not_available', missing: evm.missing }, { status: 409 })
-    const trend = schedule.projectKey ? (await loadEvmSeries(auth.orgId, schedule, { basis })).series.points : null
+    const trend = schedule.projectKey ? (await loadEvmSeries(auth.orgId, schedule, { basis }, costs)).series.points : null
     const prov = await loadProvenance(auth.orgId, [{ schedule, analysis: data.analysis, editsApplied: basis === 'scenario' ? data.editsApplied : 0 }], auth.settings.quality)
-    const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+    // The baseline measured against and the trend come from other uploads of the project.
+    const classification = await projectClassification(schedule.id, auth.orgId)
     const buf = await exportEvmXlsx(evm, prov, `${schedule.name} (${schedule.version})`, trend && trend.length > 1 ? trend : null, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
-    const slug = `${schedule.name}-${schedule.version}-earned-value`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'earned-value'
-    return new NextResponse(buf as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    const slug = `${projectIdOf(schedule)}-${schedule.version}-earned-value`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'earned-value'
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
-  return NextResponse.json({ basis, basisLabel: basisLabel(basis, data.editsApplied), basisNote: basisWarning(basis, data.editsApplied), evm })
+  return streamedJson({ basis, basisLabel: basisLabel(basis, data.editsApplied), basisNote: basisWarning(basis, data.editsApplied), evm })
 })

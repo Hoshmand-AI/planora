@@ -5,6 +5,7 @@
 
 import { fmtDate } from '@/lib/format'
 import type { DailyBrief } from './daily-brief'
+import { missedBy } from './finish-position'
 
 export interface BriefFigure {
   id: 'forecast' | 'required' | 'complete' | 'alerts'
@@ -24,13 +25,15 @@ export function briefFigures(brief: Pick<DailyBrief, 'headline'> & { progress?: 
   // The difference is the brief's own count (calendar days). A required date that has passed with the work
   // unfinished is counted to the brief's day, so it reads "overdue", not "late" against a forecast that has passed too.
   const gap = h.daysBehind == null || !h.required ? null
+    : h.finished ? (h.daysBehind === 0 ? 'Finished on this date' : `Finished ${days(Math.abs(h.daysBehind))} ${h.daysBehind > 0 ? 'late' : 'early'}`)
     : h.daysBehind === 0 ? 'Forecast is on this date'
       : h.daysBehind < 0 ? `Forecast is ${days(-h.daysBehind)} early`
         : h.forecast && h.forecast <= h.required ? `${days(h.daysBehind)} overdue` : `Forecast is ${days(h.daysBehind)} late`
   const p = brief.progress
   const act = alerts.filter(a => a.level === 'act').length
   return [
-    { id: 'forecast', label: 'Forecast finish', value: h.forecast ? fmtDate(h.forecast) : 'Not calculated', note: null, missing: !h.forecast },
+    // When the milestone and the last activity finish on different days, each date says whose it is.
+    { id: 'forecast', label: h.measured && h.forecast ? `${h.finished ? 'Finished' : 'Forecast'}: ${h.measured.name} (${h.measured.code})` : h.finished ? 'Finished' : 'Forecast finish', value: h.forecast ? fmtDate(h.forecast) : 'Not calculated', note: [h.beside ? `${h.beside.last ? 'Last activity' : h.beside.activity?.name} ${fmtDate(h.beside.date)}` : null, h.projectMissed ? missedBy(h.projectMissed) : null].filter(Boolean).join(', ') || null, missing: !h.forecast },
     { id: 'required', label: 'Required finish', value: h.required ? fmtDate(h.required) : 'Not set', note: gap, missing: !h.required },
     { id: 'complete', label: 'Complete, by duration', value: p?.percentComplete == null ? 'Not available' : `${p.percentComplete}%`, note: p && p.total > 0 ? `${p.finished} of ${p.total} activities finished` : null, missing: p?.percentComplete == null },
     { id: 'alerts', label: 'Alerts to act on today', value: alerts.length ? `${act} of ${alerts.length}` : 'None', note: null, missing: false },

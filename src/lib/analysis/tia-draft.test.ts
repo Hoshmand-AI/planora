@@ -76,6 +76,13 @@ describe('TIA fragnet draft from a change document', () => {
     expect(d.fragnet.activities[0].code).toBe('CO-01')
   })
 
+  it('keeps an SS + FF pair between the same two activities, and drops an exact repeat', () => {
+    const tie = (from: string, to: string, type: 'FS' | 'SS' | 'FF', lagDays = 0) => ({ from, to, type, lagDays, reason: '' })
+    const d = finalizeModelDraft(proposal({ ties: [tie('A1010', 'N1', 'SS', 2), tie('A1010', 'N1', 'FF', 2), tie('A1010', 'N1', 'FF', 2), tie('N1', 'N2', 'FS'), tie('N2', 'A1020', 'FS')] }), co, net, 'Change Order 004')
+    expect(d.fragnet.relationships.filter(r => r.from === 'A1010').map(r => r.type)).toEqual(['SS', 'FF'])
+    expect(d.validation.errors).toEqual([])
+  })
+
   it('never lets a tie invent an activity code or link two existing activities', () => {
     const d = finalizeModelDraft(proposal({ ties: [
       { from: 'A9999', to: 'N1', type: 'FS', lagDays: 0, reason: '' },
@@ -87,6 +94,13 @@ describe('TIA fragnet draft from a change document', () => {
     expect(d.fragnet.relationships).toHaveLength(3)
     expect(d.warnings.some(w => w.includes('A9999'))).toBe(true)
     expect(d.warnings.some(w => w.includes('links two existing activities'))).toBe(true)
+  })
+
+  it('keeps an SS + FF pair between the same two activities, and drops an exact repeat', () => {
+    const tie = (from: string, to: string, type: string, lagDays = 0) => ({ from, to, type, lagDays, reason: '' })
+    const d = finalizeModelDraft(proposal({ ties: [tie('A1010', 'N1', 'SS', 2), tie('A1010', 'N1', 'FF', 2), tie('A1010', 'N1', 'SS', 2), tie('N1', 'N2', 'FS'), tie('N2', 'A1020', 'FS')] } as never), co, net, 'Change Order 004')
+    expect(d.fragnet.relationships.map(r => r.type)).toEqual(['SS', 'FF', 'FS', 'FS'])
+    expect(d.validation.errors).toEqual([])
   })
 
   it('reports validation errors (e.g. no tie out) instead of hiding them', () => {
@@ -106,6 +120,7 @@ describe('TIA fragnet draft from a change document', () => {
     expect(() => parseModelDraft({ title: 'x', activities: [{ ref: 'N1', name: 'a', durationDays: 1, quote: '', citation: '' }] })).toThrow(/quote/)
     expect(() => parseModelDraft({ title: 'x', activities: [], ties: [{ from: 'a', to: 'b', type: 'XX' }] })).toThrow(/type/)
     expect(parseModelDraft({ title: 'x', activities: [], eventStart: 'soon' }).eventStart).toBeNull()
+    expect(parseModelDraft({ title: 'x', activities: [], eventStart: '2027-02-30' }).eventStart).toBeNull()
   })
 
   it('without a model: sizes one activity from a stated number of days and ties it to the activity the document names', () => {
@@ -117,6 +132,13 @@ describe('TIA fragnet draft from a change document', () => {
     expect(d.sources[0].citation).toBe(cite1)
     expect(d.related[0].code).toBe('A1020')
     expect(d.reason).toMatch(/offline/)
+  })
+
+  it('without a model: reads "thirty (30) calendar days" and says they are not work days', () => {
+    const d = rulesDraft([chunk('The Contract Time is extended by thirty (30) calendar days for the added redesign.', 1)], net, 'Change Order 005', 'offline')
+    expect(d.fragnet.activities[0]).toMatchObject({ duration: 30 })
+    expect(d.warnings).toContain('The document states 30 calendar days; enter the work days.')
+    expect(rulesDraft([chunk('Added scope: 1) Day shift crews work on the footings.', 1)], net, 'CO 6', 'offline').fragnet.activities).toEqual([])
   })
 
   it('without a model and no stated days: an empty draft that says what to do', () => {

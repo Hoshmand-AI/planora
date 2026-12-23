@@ -5,7 +5,13 @@
 import type { Plan, Schedule } from '@/lib/db'
 import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
+import { planFinish } from './published'
+import { hasRecovery } from './recovery'
+import { finishPosition, finishWho, measuredName, projectMissedLine, type FinishPosition } from '@/lib/analysis/finish-position'
+import { STALE_DATA_DATE_DAYS } from '@/lib/analysis/data-age'
+import { ANALYSIS_ENGINE } from '@/lib/analysis/schedule-analysis'
 import { fmtDates } from '@/lib/format'
+import { PLAN_SAMPLE_NAME, isSampleKey } from './sample-key'
 
 export type AlertSeverity = 'error' | 'warning' | 'info'
 export interface PortfolioAlert { code: string; severity: AlertSeverity; text: string }
@@ -16,7 +22,13 @@ export interface PortfolioRow {
   name: string
   /** Where to open it in the app */
   href: string
+  /** Forecast finish held against `required`: the contract milestone's, or the last activity's for a Must Finish By (finish-position.ts) */
   finish: string | null
+  /** The activity `finish` belongs to, when the milestone and the last activity finish on different days */
+  finishOf?: string | null
+  /** The other of those two dates, and whose it is */
+  otherFinish?: string | null
+  otherOf?: string | null
   required: string | null
   /** Calendar days after the required date (positive = late) */
   gapDays: number | null
@@ -49,13 +61,23 @@ export interface PortfolioRow {
   addedAt: string | null
   /** The schedule a master schedule would read for this project; null for a plan with no published schedule */
   scheduleId: string | null
+  /** Stored by an earlier version and being brought up to date: its dates and status are left out until then */
+  updating?: boolean
+  /** The same, but marked classified on the cloud service: it is never brought up to date here */
+  notProcessed?: boolean
+  /** One of RunF9's sample projects: tagged, and left out of firm history */
+  sample?: boolean
 }
 
 /** An ID RunF9 assigns to a project that brought none: stable, short, and not a secret (it is not the record's id). */
 export const assignedProjectId = (id: string) => `RF-${id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase()}`
 /** The project ID from the contractor's file, when the upload's series key is one and not just the project's name. */
 function fileProjectId(s: Schedule): string | null {
-  const k = (s.projectKey || '').trim()
+  const code = s.projectCode?.trim().toLowerCase(), own = (s.projectKey || '').trim()
+  if (code && code === own) return s.projectCode!
+  // A project kept apart from another with the same ID has "#" and part of a file hash after it (upload-keys.ts): that part is RunF9's.
+  const k = own.replace(/(#[0-9a-f]{12}(-\d+)?)+$/, '')
+  if (code && code === k) return s.projectCode!
   if (!k || k === s.name.trim().toLowerCase() || k.length > 40) return null
   return k.toUpperCase()
 }
@@ -70,8 +92,11 @@ const days = (a: string, b: string) => Math.round((Date.parse(b.slice(0, 10)) - 
 const us = (x: string) => `${x.slice(5, 7)}/${x.slice(8, 10)}/${x.slice(0, 4)}`
 /** Plans not touched in this many days are flagged as stale. */
 export const STALE_PLAN_DAYS = 30
-/** An uploaded schedule whose data date is older than this needs a status update. */
-export const STALE_DATA_DATE_DAYS = 45
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+/** Whose date each of a row's two finishes is, when there are two. */
+const finishNames = (pos: FinishPosition | null): Pick<PortfolioRow, 'finishOf' | 'otherFinish' | 'otherOf'> => pos?.lead && pos.beside
+  ? { finishOf: measuredName(pos.lead.activity ?? pos.lastActivity), otherFinish: pos.beside.date, otherOf: finishWho(pos.beside) } : { finishOf: null, otherFinish: null, otherOf: null }
 
 function statusOf(alerts: PortfolioAlert[], started: boolean): PortfolioRow['status'] {
   if (!started) return 'not_started'
@@ -80,17 +105,23 @@ function statusOf(alerts: PortfolioAlert[], started: boolean): PortfolioRow['sta
   return 'on_track'
 }
 
-export function planRow(p: Plan, today: string, names: Record<string, string> = {}): PortfolioRow {
+/** `published`: the schedule this plan was last published as, whose Overview may set the milestone or the required date. */
+export function planRow(p: Plan, today: string, names: Record<string, string> = {}, published?: Schedule): PortfolioRow {
   const alerts: PortfolioAlert[] = []
   const g = p.generated
   const elic = elicit({ answers: p.answers }, { extraQuestions: p.extraQuestions, today })
-  const finish = g?.cpm?.projectFinish ?? null
-  const required = g?.mustFinishBy ?? null
-  const gapDays = finish && required ? days(required, finish) : null
+  // The same milestone, dates and days as the Overview of the published schedule (published.ts).
+  const pos = planFinish(g, published)
+  const finish = pos?.lead?.date ?? null
+  const required = pos?.required?.date ?? g?.mustFinishBy ?? null
+  const gapDays = pos?.daysLate ?? null
   if (!g) {
     alerts.push({ code: 'not_generated', severity: 'info', text: `Interview ${elic.readiness}% complete; no schedule generated yet.` })
   } else {
-    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `Forecast finish ${us(finish!)} is ${gapDays} days after the required ${us(required!)}. Recovery options are on the plan.` })
+    // A date entered on the Overview can be missed while the plan's own is not: the plan then has no recovery options to point to.
+    const ways = hasRecovery(g) ? ' Recovery options are on the plan.' : ''
+    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.beside && pos.lead ? `${cap(finishWho(pos.lead))} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}.${ways}` })
+    if (pos?.projectMissed) alerts.push({ code: 'late', severity: 'error', text: `${projectMissedLine(pos.projectMissed)}.` })
     const late = scheduleDateChecks(g).filter(c => c.severity === 'error')
     if (late.length) alerts.push({ code: 'milestone_late', severity: 'error', text: `${late.length} milestone target${late.length > 1 ? 's are' : ' is'} forecast late.` })
     const near = Object.values(g.cpm?.times || {}).filter(t => t.totalFloat > 0 && t.totalFloat <= 5).length
@@ -109,10 +140,12 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
   if (idle > STALE_PLAN_DAYS) alerts.push({ code: 'stale', severity: 'warning', text: `Not updated for ${idle} days.` })
   return {
     kind: 'plan', id: p.id, name: p.name, href: `/dashboard/plan/${p.id}`, finish, required, gapDays, readiness: elic.readiness,
+    ...finishNames(pos),
     updatedAt: isNaN(updated.getTime()) ? p.updatedAt : updated.toISOString(), status: statusOf(alerts, !!g), alerts,
     title: p.name, source: 'built', version: null, start: g?.projectStart ?? null, percentComplete: g ? 0 : null,
     activities: g ? g.activities.length : null, critical: g?.cpm ? Object.values(g.cpm.times).filter(t => t.critical).length : null,
     projectId: assignedProjectId(p.id), addedBy: names[p.userId] ?? null, addedAt: isNaN(Date.parse(p.createdAt)) ? null : new Date(p.createdAt).toISOString(), scheduleId: p.scheduleId,
+    ...(p.name === PLAN_SAMPLE_NAME ? { sample: true } : {}),
   }
 }
 
@@ -121,12 +154,18 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
  * (src/lib/analysis/schedule-analysis.ts) — the same numbers the dashboard overview shows — never
  * from a separate computation here. Uploads without a stored analysis show no status until opened.
  */
-export function scheduleRow(s: Schedule, today: string, updates = 1, first: Schedule = s, names: Record<string, string> = {}): PortfolioRow {
+export function scheduleRow(s: Schedule, today: string, updates = 1, first: Schedule = s, names: Record<string, string> = {}, notProcessed = false): PortfolioRow {
   const alerts: PortfolioAlert[] = []
-  const an = s.analysis ?? null
+  const old = !!s.analysis && (s.analysis.engine ?? 1) < ANALYSIS_ENGINE
+  const updating = old && !notProcessed
+  const an = old ? null : s.analysis ?? null
   const v = an ? an.varianceDays : null
   if (an) {
     for (const reason of an.statusReasons ?? []) alerts.push(reasonAlert(reason, an.varianceDays))
+  } else if (old && notProcessed) {
+    alerts.push({ code: 'not_processed', severity: 'info', text: 'This upload is marked classified, and the cloud service does not process classified schedules. The dates an earlier version of RunF9 stored are not shown.' })
+  } else if (updating) {
+    alerts.push({ code: 'updating', severity: 'info', text: 'RunF9 is reading this upload again with the current version. Its dates and status appear when that is done.' })
   } else {
     alerts.push({ code: 'not_analyzed', severity: 'info', text: 'RunF9 has not analyzed this upload yet; open it to calculate status and variance.' })
   }
@@ -135,17 +174,21 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     if (age > STALE_DATA_DATE_DAYS && s.percentComplete < 100 && an?.status !== 'complete') alerts.push({ code: 'stale_status', severity: 'warning', text: `Data date ${us(s.dataDate)} is ${age} days old; a status update is overdue.` })
   }
   if (s.warnings.length) alerts.push({ code: 'import_warnings', severity: 'info', text: `${s.warnings.length} import warning${s.warnings.length > 1 ? 's' : ''}.` })
-  const finish = an?.forecastFinish ?? s.projectFinish
+  // The forecast that the required date is held against, named; the variance is the contract milestone's (finish-position.ts).
+  const pos = an ? finishPosition(an) : null
+  const finish = pos ? pos.lead?.date ?? s.projectFinish : old ? null : s.projectFinish
   // Exactly the analysis status (the overview badge); 'not_started' = not analyzed yet.
   const status: PortfolioRow['status'] = an ? an.status : 'not_started'
   return {
-    kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: an?.mustFinishBy ?? null,
+    kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: pos?.required?.date ?? null,
+    ...finishNames(pos),
     gapDays: v, readiness: null, updatedAt: isNaN(Date.parse(s.uploadedAt)) ? s.uploadedAt : new Date(s.uploadedAt).toISOString(), status, alerts,
     updates, dataDate: s.dataDate, varianceBasis: an ? fmtDates([an.baseline?.header ? `${an.baseline.header}.` : '', an.varianceBasis].filter(Boolean).join(' ')) || null : null,
     title: s.name, source: 'uploaded', version: s.version || null, start: s.projectStart, percentComplete: Number.isFinite(s.percentComplete) ? s.percentComplete : null,
-    activities: s.activityCount, critical: s.criticalCount,
+    activities: s.activityCount, critical: old ? null : s.criticalCount, ...(updating ? { updating } : old ? { notProcessed } : {}),
     projectId: fileProjectId(s) ?? assignedProjectId(first.id), addedBy: names[first.userId] ?? null,
     addedAt: isNaN(Date.parse(first.uploadedAt)) ? null : new Date(first.uploadedAt).toISOString(), scheduleId: s.id,
+    ...(isSampleKey(s.projectKey) ? { sample: true } : {}),
   }
 }
 
@@ -153,7 +196,9 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
 function reasonAlert(reason: string, varianceDays: number | null): PortfolioAlert {
   const text = fmtDates(reason)
   if (/negative float/i.test(reason)) return { code: 'negative_float', severity: 'error', text }
-  if (/constraint/i.test(reason)) return { code: 'constraint_overrules_logic', severity: 'error', text }
+  if (/overrules? logic|held by the Mandatory/i.test(reason)) return { code: 'constraint_overrules_logic', severity: 'error', text }
+  // A typed date on the driving path is something to look at; nothing is overruled.
+  if (/^The driving path .*constraint/i.test(reason)) return { code: 'analysis', severity: 'warning', text }
   if (/behind baseline/i.test(reason)) return { code: 'behind', severity: varianceDays != null && varianceDays > 14 ? 'error' : 'warning', text }
   if (/required finish/i.test(reason)) return { code: 'late', severity: 'error', text }
   if (/already passed/i.test(reason)) return { code: 'finish_passed', severity: 'error', text }
@@ -165,7 +210,7 @@ const newer = (a: Schedule, b: Schedule) =>
   (b.dataDate || '').localeCompare(a.dataDate || '') || (Date.parse(b.uploadedAt) || 0) - (Date.parse(a.uploadedAt) || 0)
 
 /**
- * Uploads of one project (same project_key) form an update series; the portfolio shows only the
+ * Uploads of one project (same project_key in the same workspace) form an update series; the portfolio shows only the
  * latest update of each, with the count. Uploads without a project key stay separate.
  */
 export function latestUpdates(schedules: Schedule[]): { schedule: Schedule; updates: number; first: Schedule }[] {
@@ -175,9 +220,10 @@ export function latestUpdates(schedules: Schedule[]): { schedule: Schedule; upda
   for (const s of schedules) {
     if (s.sourceType === 'generated') continue
     if (!s.projectKey) { out.push({ schedule: s, updates: 1, first: s }); continue }
-    const list = series.get(s.projectKey) ?? []
+    const key = `${s.workspaceId ?? ''}|${s.projectKey}`
+    const list = series.get(key) ?? []
     list.push(s)
-    series.set(s.projectKey, list)
+    series.set(key, list)
   }
   for (const list of series.values()) out.push({ schedule: [...list].sort(newer)[0], updates: list.length, first: [...list].sort((x, y) => added(x) - added(y))[0] })
   return out
@@ -185,11 +231,12 @@ export function latestUpdates(schedules: Schedule[]): { schedule: Schedule; upda
 
 const RANK: Record<PortfolioRow['status'], number> = { at_risk: 0, attention: 1, on_track: 2, no_baseline: 3, not_started: 4, complete: 5 }
 
-export function buildPortfolio(plans: Plan[], schedules: Schedule[], today = new Date().toISOString().slice(0, 10), names: Record<string, string> = {}): Portfolio {
+export function buildPortfolio(plans: Plan[], schedules: Schedule[], today = new Date().toISOString().slice(0, 10), names: Record<string, string> = {}, notProcessed: ReadonlySet<string> = new Set()): Portfolio {
   // A published plan's generated schedule is represented by the plan row.
+  const byId = new Map(schedules.map(s => [s.id, s]))
   const rows = [
-    ...plans.map(p => planRow(p, today, names)),
-    ...latestUpdates(schedules).map(({ schedule, updates, first }) => scheduleRow(schedule, today, updates, first, names)),
+    ...plans.map(p => planRow(p, today, names, p.scheduleId ? byId.get(p.scheduleId) : undefined)),
+    ...latestUpdates(schedules).map(({ schedule, updates, first }) => scheduleRow(schedule, today, updates, first, names, notProcessed.has(schedule.id))),
   ].sort((a, b) => RANK[a.status] - RANK[b.status] || b.alerts.length - a.alerts.length || b.updatedAt.localeCompare(a.updatedAt))
   return {
     rows,

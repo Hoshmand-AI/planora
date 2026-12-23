@@ -1072,6 +1072,102 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS program_items_program_idx ON program_items(org_id, program_id, created_at);
     `,
   },
+  {
+    id: 31, name: 'precise_schedule_data',
+    sql: `
+    -- What a schedule file says beyond whole days, so RunF9 can calculate it to the minute: durations and
+    -- lags in working minutes, times of day on dates, a second constraint, suspend / resume and external
+    -- dates, and how the file wants to be calculated (schedule_options: time unit, lag calendar, critical
+    -- definition, exact data date). Every column is nullable: a schedule stored before this has none of it
+    -- and keeps its whole-day calculation. The WBS tree has its own table so schedule lists do not load it.
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS duration_minutes INTEGER;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS remaining_minutes INTEGER;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS actual_start_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS actual_finish_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint2_type TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint2_date TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint2_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS suspend_date TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS resume_date TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS external_early_start TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS external_late_finish TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS wbs_id TEXT;
+    ALTER TABLE relationships ADD COLUMN IF NOT EXISTS lag_minutes INTEGER;
+    ALTER TABLE relationships ADD COLUMN IF NOT EXISTS lag_calendar TEXT;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS schedule_options JSONB;
+    CREATE TABLE IF NOT EXISTS schedule_wbs (
+      schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+      org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      nodes JSONB NOT NULL DEFAULT '[]'::jsonb
+    );
+    `,
+  },
+  {
+    id: 32, name: 'upload_choices',
+    sql: `
+    -- What a person stated about an upload, as opposed to what RunF9 worked out.
+    -- version_typed: the version label was typed (a typed Baseline ranks above a P6 baseline embedded in the file; one
+    -- RunF9 chose does not); NULL for uploads made before this was recorded.
+    -- data_date_entered: the data date was entered in RunF9 because the file has none, so it may be changed.
+    -- The index finds an upload by its file's fingerprint (after a lost connection, and for a file sent twice).
+    -- Additive: older code ignores the columns.
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS version_typed BOOLEAN;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS data_date_entered BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE INDEX IF NOT EXISTS schedule_files_org_sha_idx ON schedule_files(org_id, sha256);
+    `,
+  },
+  {
+    id: 33, name: 'schedule_required_finish',
+    sql: `
+    -- The date the contract milestone must meet, entered in RunF9 (YYYY-MM-DD) when the file carries none or the
+    -- wrong one. It wins over the file's own date everywhere and is carried to later updates of the project.
+    -- Additive: older code ignores the column.
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS required_finish TEXT;
+    `,
+  },
+  {
+    id: 34, name: 'feedback_and_help_state',
+    sql: `
+    -- What members tell the RunF9 team from "Help and feedback". Belongs to the member's organization (exported
+    -- and deleted with it) and is read by platform operators. restricted: left on a project marked CUI or
+    -- classified, or its text carries a marking; its text and project name are then never emailed.
+    CREATE TABLE IF NOT EXISTS feedback (
+      id TEXT PRIMARY KEY,
+      org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id TEXT,
+      user_name TEXT,
+      user_email TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('problem', 'idea', 'question')),
+      message TEXT NOT NULL,
+      page TEXT,
+      schedule_id TEXT,
+      schedule_name TEXT,
+      restricted BOOLEAN NOT NULL DEFAULT FALSE,
+      emailed BOOLEAN NOT NULL DEFAULT FALSE,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+      closed_by TEXT,
+      closed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS feedback_org_idx ON feedback(org_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS feedback_status_idx ON feedback(status, created_at DESC);
+    -- Small things a member has seen or put away (the newest update read, the first-steps card). No project data.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS help_state JSONB NOT NULL DEFAULT '{}'::jsonb;
+    `,
+  },
+  {
+    id: 35, name: 'typed_labels_from_audit_log',
+    sql: `
+    -- Uploads from before migration 32 do not say who wrote their version label (version_typed is NULL), but relabelling
+    -- was always audited: where the last label a person typed is still the label, it was typed. A Baseline chosen that
+    -- way keeps ranking above a P6 baseline embedded in a later file. The other labels stay unknown, and the Overview asks.
+    UPDATE schedules s SET version_typed = TRUE
+    FROM (SELECT DISTINCT ON (org_id, target_id) org_id, target_id, detail->>'after' AS label FROM audit_events
+          WHERE action = 'schedule.relabel' AND target_id IS NOT NULL ORDER BY org_id, target_id, seq DESC) typed
+    WHERE s.id = typed.target_id AND s.org_id = typed.org_id AND s.version = typed.label AND s.version_typed IS NULL;
+    `,
+  },
 ]
 
 export function checksum(m: Migration): string {

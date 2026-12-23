@@ -31,7 +31,13 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   if (!loaded) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const result = runStandards(loaded.input, frameworks, configFor(auth.settings))
   const runs = await listStandardsRuns(auth.orgId, 'schedule', loaded.input.subject.id)
-  return NextResponse.json({ result, basis: loaded.basis, runs, defaults: auth.settings.standards.defaultFrameworks, available: RUNNABLE_FRAMEWORKS })
+  // Name, float and finish of the activities the evidence names, for the table on the page.
+  const named = new Set(result.frameworks.flatMap(f => f.groups.flatMap(g => g.rules.flatMap(r => r.evidence))))
+  const activities = Object.fromEntries(loaded.input.schedule.activities.filter(a => named.has(a.code)).map(a => {
+    const done = !!a.actualFinish || a.status === 'complete'
+    return [a.code, { name: a.name, float: done ? null : a.totalFloat ?? null, finish: (a.actualFinish || a.earlyFinish)?.slice(0, 10) ?? null }]
+  }))
+  return NextResponse.json({ result, activities, basis: loaded.basis, runs, defaults: auth.settings.standards.defaultFrameworks, available: RUNNABLE_FRAMEWORKS })
 })
 
 export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth }) => {

@@ -82,7 +82,7 @@ export function validateCitations(answer: string, retrieved: Citable[]): Citatio
     const canonical = citationFor(hit)
     if (!valid.some(v => v.chunkId === hit.chunkId)) valid.push({ citation: canonical, chunkId: hit.chunkId, documentId: hit.documentId })
     return canonical
-  }).replace(/[ \t]+([.,;:])/g, '$1').replace(/[ \t]{2,}/g, ' ')
+  }).replace(/[ \t]+([.,;:])/g, '$1').replace(/(\S)[ \t]{2,}/g, '$1 ')
   const note = invalid.length
     ? `\n\n_${invalid.length} citation${invalid.length === 1 ? ' was' : 's were'} removed because ${invalid.length === 1 ? 'it does' : 'they do'} not match any passage retrieved from the project documents. Treat the related statement${invalid.length === 1 ? '' : 's'} as unverified._`
     : ''

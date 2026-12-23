@@ -61,6 +61,11 @@ export function isValidDate(date: string | null | undefined): date is string {
   return typeof date === 'string' && !Number.isNaN(toDayNumber(date))
 }
 
+/** What someone typed is a real calendar day, YYYY-MM-DD and nothing after it (Date.parse rolls 02/30 into March). */
+export function isDay(v: unknown): v is string {
+  return typeof v === 'string' && v.length === 10 && isValidDate(v)
+}
+
 /** 0 = Sunday … 6 = Saturday */
 export function weekdayOfNumber(n: number): Weekday {
   return ((((n + 4) % 7) + 7) % 7) as Weekday // 1970-01-01 was a Thursday
@@ -74,10 +79,6 @@ export const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thurs
 
 export function addCalendarDays(date: string, n: number): string {
   return fromDayNumber(toDayNumber(date) + n)
-}
-
-export function compareDates(a: string, b: string): number {
-  return toDayNumber(a) - toDayNumber(b)
 }
 
 /* ─── Compiled calendars (fast path used by CPM) ─────── */

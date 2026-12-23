@@ -1,6 +1,8 @@
 import { Pool } from 'pg'
+import { DC_SAMPLE_KEY, isSampleKey, uploadsUsed } from '@/lib/planning/sample-key'
 import { MIGRATIONS, LATEST_MIGRATION, checksum } from './migrations'
-import type { Answer, GeneratedSchedule, Question, WorkCalendar } from '@/lib/planning/types'
+import type { Answer, GeneratedSchedule, LagCalendar, Question, ScheduleOptions, WbsNode, SourceWbs, WorkCalendar } from '@/lib/planning/types'
+import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { BaselineMeta } from '@/lib/analysis/baseline'
 import { asExceptionReport, type ExceptionReport } from '@/lib/parsers/exceptions'
@@ -72,6 +74,9 @@ export async function query(text: string, params?: unknown[]) {
     throw err
   }
 }
+
+/** Runs one statement: the pool, or the client of an open transaction (withTransaction). */
+export type Exec = (text: string, params?: unknown[]) => Promise<import('pg').QueryResult>
 
 let schemaReady: Promise<void> | null = null
 
@@ -152,7 +157,7 @@ export async function schemaStatus(): Promise<{ latest: number; applied: number[
 }
 
 /** Runs fn inside a transaction on a dedicated client. */
-export async function withTransaction<T>(fn: (q: (text: string, params?: unknown[]) => Promise<import('pg').QueryResult>) => Promise<T>): Promise<T> {
+export async function withTransaction<T>(fn: (q: Exec) => Promise<T>): Promise<T> {
   await initSchema()
   const client = await pool.connect()
   try {
@@ -229,9 +234,9 @@ export async function getUserById(id: string): Promise<User | undefined> {
   return res.rows[0] ? rowToUser(res.rows[0]) : undefined
 }
 
-/** Creates the user and, unless joining an existing org (invitation), a new private organization for their firm. */
 /**
- * Creates an account (and, without orgId, a new organization it owns). `betaAccess` records how the
+ * Creates the user and, unless joining an existing organization (orgId, from an invitation), a new private
+ * organization for their firm, which they own. `betaAccess` records how the
  * account got private-beta access (see signup-policy.ts); without it the account can't sign in
  * while the instance is invite-only.
  */
@@ -264,19 +269,6 @@ export async function listMembers(orgId: string): Promise<User[]> {
   return res.rows.map(rowToUser)
 }
 
-export async function updateUser(id: string, updates: Partial<User>): Promise<User | undefined> {
-  await initSchema()
-  const sets: string[] = []
-  const vals: unknown[] = []
-  let i = 1
-  if (updates.name) { sets.push(`name=$${i++}`); vals.push(updates.name) }
-  if (updates.plan) { sets.push(`plan=$${i++}`); vals.push(updates.plan) }
-  if (!sets.length) return getUserById(id)
-  vals.push(id)
-  await query(`UPDATE users SET ${sets.join(',')} WHERE id=$${i}`, vals)
-  return getUserById(id)
-}
-
 /* ─── Schedules ─────────────────────────────────────── */
 
 export type SourceType = 'p6_xer' | 'p6_xml' | 'ms_xml' | 'pdf' | 'excel' | 'csv' | 'word' | 'powerpoint' | 'generated'
@@ -297,6 +289,8 @@ export interface Schedule {
   inHistory?: boolean
   /** Contract/finish milestone the scheduler designated (activity id or activity code); null = automatic */
   finishMilestoneId?: string | null
+  /** Required date of the contract milestone entered in RunF9 (YYYY-MM-DD); null = the file's own */
+  requiredFinish?: string | null
   /** Security classification set on this upload (same values as plans); null = not set */
   classification?: 'unclassified' | 'cui' | 'classified' | null
   /** The firm's own project or a third-party schedule it reviews; null = not stated */
@@ -311,8 +305,16 @@ export interface Schedule {
   baselineScheduleId?: string | null
   /** Embedded P6 baseline and the assessment of the file's own target dates (src/lib/analysis/baseline.ts) */
   baselineMeta?: BaselineMeta | null
+  /** The P6 Project ID beside the title; null when the title is all the file gave, or the ID itself (projectIdOf) */
+  projectCode?: string | null
+  /** The version label was typed by a person (false: RunF9 chose it; null: uploaded before this was recorded) */
+  versionTyped?: boolean | null
+  /** The data date was entered in RunF9 because the file has none */
+  dataDateEntered?: boolean
   /** What the importer saw but did not map, converted or defaulted (src/lib/parsers/exceptions.ts); null for older uploads */
   importExceptions?: ExceptionReport | null
+  /** How the schedule is calculated (time unit, lag calendar, critical definition, exact data date); null = whole days, as before */
+  options?: ScheduleOptions | null
 }
 
 function rowToSchedule(row: Record<string, unknown>): Schedule {
@@ -328,15 +330,35 @@ function rowToSchedule(row: Record<string, unknown>): Schedule {
     analysis: upgradeLegacyData((row.analysis as ScheduleAnalysis) ?? null), projectKey: (row.project_key as string) ?? null,
     inHistory: row.in_history == null ? true : Boolean(row.in_history),
     finishMilestoneId: (row.finish_milestone_id as string) ?? null,
+    requiredFinish: (row.required_finish as string) ?? null,
     classification: row.classification === 'cui' || row.classification === 'classified' || row.classification === 'unclassified' ? row.classification : null,
     uploadOrigin: row.upload_origin === 'own' || row.upload_origin === 'third_party' ? row.upload_origin : null,
     historyOverride: row.history_override === true,
     runf9Export: row.planora_export === true,
     workspaceId: (row.workspace_id as string) ?? null,
     baselineScheduleId: (row.baseline_schedule_id as string) ?? null,
-    baselineMeta: (row.baseline_meta as BaselineMeta) ?? null,
+    baselineMeta: (row.baseline_meta as BaselineMeta) ?? null, projectCode: (row.baseline_meta as BaselineMeta)?.projectCode ?? null,
+    versionTyped: typeof row.version_typed === 'boolean' ? row.version_typed : null,
+    dataDateEntered: row.data_date_entered === true,
     importExceptions: asExceptionReport(row.import_exceptions),
+    options: scheduleOptionsFrom(row.schedule_options),
   }
+}
+
+/**
+ * A short text that changes whenever anything loadScheduleData reads changes: the schedule, its edits, its activities'
+ * categories, the other uploads of its project and the plan it was built from. Undefined when the caller may not see it.
+ */
+export async function scheduleReadState(id: string, orgId: string): Promise<string | undefined> {
+  await initSchema()
+  const ws = await workspaceScope('s.workspace_id', 3)
+  const res = await query(`SELECT concat_ws('/', s.xmin,
+      (SELECT concat_ws(':', COUNT(*), MAX(e.created_at), MAX(e.reverted_at)) FROM schedule_edits e WHERE e.schedule_id=s.id AND e.org_id=s.org_id),
+      (SELECT concat_ws(':', COUNT(*), MAX(a.xmin::text::bigint)) FROM activities a WHERE a.schedule_id=s.id),
+      (SELECT string_agg(concat_ws(':', o.id, o.xmin), ',' ORDER BY o.id) FROM schedules o WHERE o.org_id=s.org_id AND o.project_key=s.project_key),
+      (SELECT p.xmin::text FROM plans p WHERE p.id=s.plan_id AND p.org_id=s.org_id)) AS state
+    FROM schedules s WHERE s.id=$1 AND s.org_id=$2${ws.and}`, [id, orgId, ...ws.params])
+  return res.rows[0]?.state as string | undefined
 }
 
 /** The organization's schedules the caller may see (organization and workspace scoped). */
@@ -347,11 +369,17 @@ export async function getSchedules(orgId: string): Promise<Schedule[]> {
   return res.rows.map(rowToSchedule)
 }
 
-/** Uploaded (not generated) schedules in the whole organization, for plan limits only — not workspace scoped. */
-export async function countUploadedSchedules(orgId: string): Promise<number> {
+/**
+ * Uploaded (not generated) schedules in the whole organization, for plan limits only — not workspace scoped.
+ * RunF9's own sample does not use up an organization's uploads. With `adding`, the count once an upload with that
+ * project key is stored.
+ */
+export async function countUploadedSchedules(orgId: string, adding?: { projectKey: string | null }): Promise<number> {
   await initSchema()
-  const res = await query(`SELECT COUNT(*)::int AS n FROM schedules WHERE org_id=$1 AND source_type <> 'generated'`, [orgId])
-  return Number(res.rows[0]?.n ?? 0)
+  const res = await query(`SELECT COUNT(*) FILTER (WHERE project_key IS DISTINCT FROM $2)::int AS own, COUNT(*) FILTER (WHERE project_key = $2)::int AS sample
+    FROM schedules WHERE org_id=$1 AND source_type <> 'generated'`, [orgId, DC_SAMPLE_KEY])
+  const own = Number(res.rows[0]?.own ?? 0), sample = Number(res.rows[0]?.sample ?? 0), one = adding ? 1 : 0
+  return uploadsUsed(adding && isSampleKey(adding.projectKey) ? { own, sample: sample + 1 } : { own: own + one, sample })
 }
 
 /** Always scoped to the caller's organization and workspaces — a schedule id alone never grants access. */
@@ -362,55 +390,68 @@ export async function getScheduleById(id: string, orgId: string): Promise<Schedu
   return res.rows[0] ? rowToSchedule(res.rows[0]) : undefined
 }
 
-export async function createSchedule(s: Schedule): Promise<Schedule> {
-  await initSchema()
-  await query(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+/** The helpers that take `q` run inside the caller's transaction when given one (its schema is ready by then). */
+export async function createSchedule(s: Schedule, q?: Exec): Promise<Schedule> {
+  if (!q) await initSchema()
+  await (q ?? query)(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id,version_typed,data_date_entered,schedule_options,classification)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
     [s.id, s.userId, s.orgId, s.name, s.version, s.sourceType, s.fileName, s.uploadedAt, s.activityCount, s.relationshipCount, s.projectStart, s.projectFinish, s.dataDate, s.varianceDays, s.criticalCount, s.percentComplete,
       JSON.stringify(s.calendars), s.defaultCalendarId, JSON.stringify(s.warnings), s.planId, s.projectType, s.region, s.grossSqft,
-      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null])
+      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null, s.versionTyped ?? null, s.dataDateEntered ?? false, s.options ? JSON.stringify(s.options) : null, s.classification ?? null])
   return s
 }
 
-/** Store RunF9's analysis (and the numbers lists show) after a recalculation. */
-export async function updateScheduleAnalysis(id: string, orgId: string, a: { analysis: ScheduleAnalysis; projectFinish: string | null; varianceDays: number | null; criticalCount: number }): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET analysis=$3, project_finish=$4, variance_days=$5, critical_count=$6 WHERE id=$1 AND org_id=$2',
-    [id, orgId, JSON.stringify(a.analysis), a.projectFinish, a.varianceDays, a.criticalCount])
+/**
+ * Store RunF9's analysis (and the numbers lists show) after a recalculation. `read`: the schedule it was calculated from;
+ * when its file was read again or its data date or progress mode changed meanwhile, nothing is stored.
+ */
+export async function updateScheduleAnalysis(id: string, orgId: string, a: { analysis: ScheduleAnalysis; projectFinish: string | null; varianceDays: number | null; criticalCount: number }, read?: Pick<Schedule, 'analysis' | 'dataDate'>, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)(`UPDATE schedules SET analysis=$3, project_finish=$4, variance_days=$5, critical_count=$6 WHERE id=$1 AND org_id=$2
+    ${read ? `AND data_date IS NOT DISTINCT FROM $7 AND concat_ws('/', COALESCE(analysis->>'engine', ''), COALESCE(analysis->'reread'->>'at', ''), COALESCE(analysis->>'progressMode', '')) = $8` : ''}`,
+  [id, orgId, JSON.stringify(a.analysis), a.projectFinish, a.varianceDays, a.criticalCount,
+    ...(read ? [read.dataDate, [read.analysis?.engine ?? '', read.analysis?.reread?.at ?? '', read.analysis?.progressMode ?? ''].join('/')] : [])])
 }
 
 /** Designate (or clear, with null) the earlier upload this schedule's variance, BEI and reports measure against. */
-export async function setScheduleBaseline(id: string, orgId: string, baselineScheduleId: string | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET baseline_schedule_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, baselineScheduleId])
+export async function setScheduleBaseline(id: string, orgId: string, baselineScheduleId: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET baseline_schedule_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, baselineScheduleId])
 }
 
 /** Baseline facts captured at import (embedded P6 baseline, file target assessment). */
-export async function setScheduleBaselineMeta(id: string, orgId: string, meta: BaselineMeta | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET baseline_meta=$3 WHERE id=$1 AND org_id=$2', [id, orgId, meta ? JSON.stringify(meta) : null])
+export async function setScheduleBaselineMeta(id: string, orgId: string, meta: BaselineMeta | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  // Read again, a file still belongs to the project it was filed under: the Project ID stays unless a new one is given.
+  await (q ?? query)(`UPDATE schedules SET baseline_meta=CASE WHEN baseline_meta->>'projectCode' IS NULL THEN $3::jsonb ELSE jsonb_build_object('projectCode', baseline_meta->'projectCode') || COALESCE($3::jsonb, '{}'::jsonb) END WHERE id=$1 AND org_id=$2`, [id, orgId, meta ? JSON.stringify(meta) : null])
 }
 
 /** The import exception report captured when the file was parsed. */
-export async function setScheduleImportExceptions(id: string, orgId: string, report: ExceptionReport | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET import_exceptions=$3 WHERE id=$1 AND org_id=$2', [id, orgId, report ? JSON.stringify(report) : null])
+export async function setScheduleImportExceptions(id: string, orgId: string, report: ExceptionReport | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET import_exceptions=$3 WHERE id=$1 AND org_id=$2', [id, orgId, report ? JSON.stringify(report) : null])
 }
 
 /** Designate (or clear, with null) the schedule's contract/finish milestone. */
-export async function setScheduleFinishMilestone(id: string, orgId: string, finishMilestoneId: string | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET finish_milestone_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, finishMilestoneId])
+export async function setScheduleFinishMilestone(id: string, orgId: string, finishMilestoneId: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET finish_milestone_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, finishMilestoneId])
 }
 
-export async function setScheduleInHistory(id: string, orgId: string, inHistory: boolean): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET in_history=$3 WHERE id=$1 AND org_id=$2', [id, orgId, inHistory])
+/** Set (or clear, with null) the required date of the contract milestone entered in RunF9. */
+export async function setScheduleRequiredFinish(id: string, orgId: string, requiredFinish: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET required_finish=$3 WHERE id=$1 AND org_id=$2', [id, orgId, requiredFinish])
+}
+
+export async function setScheduleInHistory(id: string, orgId: string, inHistory: boolean, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET in_history=$3 WHERE id=$1 AND org_id=$2', [id, orgId, inHistory])
 }
 
 /** Upload metadata set after the row is created (origin, classification, RunF9 re-import, history override). */
-export async function updateScheduleMeta(id: string, orgId: string, m: { classification?: Schedule['classification']; uploadOrigin?: Schedule['uploadOrigin']; runf9Export?: boolean; historyOverride?: boolean }): Promise<void> {
-  await initSchema()
+export async function updateScheduleMeta(id: string, orgId: string, m: { classification?: Schedule['classification']; uploadOrigin?: Schedule['uploadOrigin']; runf9Export?: boolean; historyOverride?: boolean }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   const sets: string[] = []
   const vals: unknown[] = [id, orgId]
   const add = (col: string, v: unknown) => { vals.push(v); sets.push(`${col}=$${vals.length}`) }
@@ -419,13 +460,26 @@ export async function updateScheduleMeta(id: string, orgId: string, m: { classif
   if (m.runf9Export !== undefined) add('planora_export', m.runf9Export)
   if (m.historyOverride !== undefined) add('history_override', m.historyOverride)
   if (!sets.length) return
-  await query(`UPDATE schedules SET ${sets.join(', ')} WHERE id=$1 AND org_id=$2`, vals)
+  await (q ?? query)(`UPDATE schedules SET ${sets.join(', ')} WHERE id=$1 AND org_id=$2`, vals)
+}
+
+/** Set (or clear, with null) the data date of an upload whose file has none. Its stored dates are out of date until it is calculated again (engine 0, see reread.ts). */
+export async function setScheduleDataDate(id: string, orgId: string, dataDate: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)(`UPDATE schedules SET data_date=$3, data_date_entered=TRUE,
+    analysis=CASE WHEN (analysis->>'engine')::int > 1 THEN jsonb_set(analysis, '{engine}', '0') ELSE analysis END WHERE id=$1 AND org_id=$2`, [id, orgId, dataDate])
 }
 
 /** Relabel an upload (its version label, e.g. "Update 3" or "Baseline"). */
-export async function setScheduleVersion(id: string, orgId: string, version: string): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET version=$3 WHERE id=$1 AND org_id=$2', [id, orgId, version])
+export async function setScheduleVersion(id: string, orgId: string, version: string, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET version=$3, version_typed=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, version])
+}
+
+/** Say that nobody chose this upload's label (RunF9 gave it): a P6 baseline embedded in a file then comes before it. */
+export async function setScheduleVersionAutomatic(id: string, orgId: string, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET version_typed=FALSE WHERE id=$1 AND org_id=$2', [id, orgId])
 }
 
 /**
@@ -438,8 +492,8 @@ export async function isRunF9ExportSha(orgId: string, sha256: string): Promise<b
   return res.rows.length > 0
 }
 
-/** Every upload in the same update series, oldest data date first. */
 /**
+ * Every upload in the same update series, oldest data date first.
  * `workspaceId` (a workspace id, or null for organization-wide) keeps the series inside one workspace:
  * two walled matters can hold a project with the same P6 name, and one's updates are not the other's.
  * Pass the schedule's own workspace whenever the series is "this project's updates".
@@ -453,20 +507,43 @@ export async function getScheduleSeries(orgId: string, projectKey: string, works
   return res.rows.map(rowToSchedule)
 }
 
-export async function saveScheduleFile(f: { scheduleId: string; orgId: string; fileName: string; sha256: string; content: Buffer; kept?: { connectionId: string; objectKey: string } | null; from?: { connectionId: string; key: string } | null }): Promise<void> {
+/** The Project ID part of project_key, without the endings of a project kept separate (baseProjectKey in upload-keys.ts). */
+export const BASE_KEY_SQL = `left(regexp_replace(project_key, '(#[0-9a-f]{12}(-[0-9]+)?)+$', ''), 100)`
+/** The visible uploads of every project filed under one Project ID, those kept separate included; same order as a series. */
+export async function getScheduleFamily(orgId: string, baseKey: string): Promise<Schedule[]> {
   await initSchema()
+  const ws = await workspaceScope('workspace_id', 3)
+  const res = await query(`SELECT * FROM schedules WHERE org_id=$1 AND ${BASE_KEY_SQL} = $2 AND source_type <> 'generated'${ws.and}
+    ORDER BY data_date NULLS FIRST, uploaded_at`, [orgId, baseKey, ...ws.params])
+  return res.rows.map(rowToSchedule)
+}
+
+export async function saveScheduleFile(f: { scheduleId: string; orgId: string; fileName: string; sha256: string; content: Buffer; kept?: { connectionId: string; objectKey: string } | null; from?: { connectionId: string; key: string } | null }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   // Kept in the firm's own storage: RunF9 records only where it is (content left empty).
-  await query(`INSERT INTO schedule_files (schedule_id, org_id, file_name, sha256, size_bytes, content, storage_connection_id, object_key, source_connection_id, source_key)
+  await (q ?? query)(`INSERT INTO schedule_files (schedule_id, org_id, file_name, sha256, size_bytes, content, storage_connection_id, object_key, source_connection_id, source_key)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (schedule_id) DO NOTHING`,
   [f.scheduleId, f.orgId, f.fileName, f.sha256, f.content.length, f.kept ? Buffer.alloc(0) : f.content, f.kept?.connectionId ?? null, f.kept?.objectKey ?? null, f.from?.connectionId ?? null, f.from?.key ?? null])
 }
 
 /** Uploads among `scheduleIds` whose stored original file has this SHA-256 (identical bytes). */
-export async function findScheduleFilesBySha(orgId: string, sha256: string, scheduleIds: string[]): Promise<string[]> {
+export async function findScheduleFilesBySha(orgId: string, sha256: string, scheduleIds: string[], q?: Exec): Promise<string[]> {
   if (!scheduleIds.length) return []
-  await initSchema()
-  const res = await query('SELECT schedule_id FROM schedule_files WHERE org_id=$1 AND sha256=$2 AND schedule_id = ANY($3::text[])', [orgId, sha256, scheduleIds])
+  if (!q) await initSchema()
+  const res = await (q ?? query)('SELECT schedule_id FROM schedule_files WHERE org_id=$1 AND sha256=$2 AND schedule_id = ANY($3::text[])', [orgId, sha256, scheduleIds])
   return res.rows.map(r => String(r.schedule_id))
+}
+
+/**
+ * The visible uploads whose original file has this SHA-256, newest first. `unnamed` keeps only uploads that belong to
+ * no update series (their file names no project).
+ */
+export async function findSchedulesBySha(orgId: string, sha256: string, opts: { unnamed?: boolean } = {}): Promise<Schedule[]> {
+  await initSchema()
+  const ws = await workspaceScope('s.workspace_id', 3)
+  const res = await query(`SELECT s.* FROM schedules s JOIN schedule_files f ON f.schedule_id = s.id AND f.org_id = s.org_id
+    WHERE s.org_id=$1 AND f.sha256=$2${opts.unnamed ? ' AND s.project_key IS NULL' : ''}${ws.and} ORDER BY s.uploaded_at DESC LIMIT 20`, [orgId, sha256, ...ws.params])
+  return res.rows.map(rowToSchedule)
 }
 
 export async function getScheduleFile(scheduleId: string, orgId: string): Promise<{ fileName: string; sha256: string; content: Buffer; createdAt: string } | undefined> {
@@ -493,22 +570,22 @@ export async function getScheduleFileMeta(scheduleId: string, orgId: string): Pr
   return r ? { fileName: String(r.file_name), sha256: String(r.sha256) } : undefined
 }
 
-export async function updateScheduleProfile(id: string, orgId: string, p: { projectType?: string | null; region?: string | null; grossSqft?: number | null }): Promise<void> {
-  await initSchema()
+export async function updateScheduleProfile(id: string, orgId: string, p: { projectType?: string | null; region?: string | null; grossSqft?: number | null }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   // A key that is present is written, null included (that clears the tag); a key that is absent is left alone.
-  await query('UPDATE schedules SET project_type=CASE WHEN $6 THEN $3 ELSE project_type END, region=CASE WHEN $7 THEN $4 ELSE region END, gross_sqft=CASE WHEN $8 THEN $5 ELSE gross_sqft END WHERE id=$1 AND org_id=$2',
+  await (q ?? query)('UPDATE schedules SET project_type=CASE WHEN $6 THEN $3 ELSE project_type END, region=CASE WHEN $7 THEN $4 ELSE region END, gross_sqft=CASE WHEN $8 THEN $5 ELSE gross_sqft END WHERE id=$1 AND org_id=$2',
     [id, orgId, p.projectType ?? null, p.region ?? null, p.grossSqft ?? null, p.projectType !== undefined, p.region !== undefined, p.grossSqft !== undefined])
 }
 
-export async function deleteSchedule(id: string, orgId: string): Promise<boolean> {
+export async function deleteSchedule(id: string, orgId: string, q: Exec = query): Promise<boolean> {
   await initSchema()
   const ws = await workspaceScope('workspace_id', 3)
-  const res = await query(`DELETE FROM schedules WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
+  const res = await q(`DELETE FROM schedules WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
   if (!(res.rowCount ?? 0)) return false
-  await purgeOrphanSiteData(orgId)
+  await purgeOrphanSiteData(orgId, q)
   // A deleted upload is no longer the project's baseline or comparison schedule.
-  await query('UPDATE project_schedule_roles SET baseline_schedule_id=NULL WHERE org_id=$1 AND baseline_schedule_id=$2', [orgId, id])
-  await query('UPDATE project_schedule_roles SET comparison_schedule_id=NULL WHERE org_id=$1 AND comparison_schedule_id=$2', [orgId, id])
+  await q('UPDATE project_schedule_roles SET baseline_schedule_id=NULL WHERE org_id=$1 AND baseline_schedule_id=$2', [orgId, id])
+  await q('UPDATE project_schedule_roles SET comparison_schedule_id=NULL WHERE org_id=$1 AND comparison_schedule_id=$2', [orgId, id])
   return true
 }
 
@@ -516,15 +593,15 @@ export async function deleteSchedule(id: string, orgId: string): Promise<boolean
  * Site captures are filed under the project (see registerKey), not under one upload. When the project's last
  * upload is gone nothing could list or delete them any more, so they go with it: their photos and voice notes too.
  */
-export async function purgeOrphanSiteData(orgId: string): Promise<number> {
+export async function purgeOrphanSiteData(orgId: string, q: Exec = query): Promise<number> {
   const gone = `NOT EXISTS (
     SELECT 1 FROM schedules s WHERE s.org_id=$1 AND c.project_key =
       CASE WHEN s.project_key IS NULL OR s.project_key = '' THEN 'schedule:' || s.id
            WHEN s.workspace_id IS NOT NULL THEN 'ws:' || s.workspace_id || '|' || s.project_key
            ELSE s.project_key END)`
-  const res = await query(`DELETE FROM site_captures c WHERE c.org_id=$1 AND ${gone}`, [orgId])
+  const res = await q(`DELETE FROM site_captures c WHERE c.org_id=$1 AND ${gone}`, [orgId])
   // The drawings of the project's levels are filed the same way and go the same way.
-  await query(`DELETE FROM site_plans c WHERE c.org_id=$1 AND ${gone}`, [orgId])
+  await q(`DELETE FROM site_plans c WHERE c.org_id=$1 AND ${gone}`, [orgId])
   return res.rowCount ?? 0
 }
 
@@ -546,7 +623,23 @@ export interface Activity {
   category?: string | null
   /** Source-system id (P6 task_id, MSP UID) used to resolve relationships */
   sourceId?: string | null
+  /** Exact values the file gives in hours or minutes (working minutes on the activity's calendar); null = use the days */
+  durationMinutes?: number | null; remainingMinutes?: number | null
+  /** The dates above with their time of day (yyyy-mm-ddTHH:MM); they count only while they fall on the same day */
+  actualStartAt?: string | null; actualFinishAt?: string | null; constraintAt?: string | null
+  /** P6 secondary constraint */
+  constraint2Type?: string | null; constraint2Date?: string | null; constraint2At?: string | null
+  /** Suspended work: when it stopped and when the remaining duration resumes (may carry a time) */
+  suspendDate?: string | null; resumeDate?: string | null
+  /** Dates given by other projects: P6 external early start / external late finish (may carry a time) */
+  externalEarlyStart?: string | null; externalLateFinish?: string | null
+  /** Node of the file's WBS (getScheduleWbs) */
+  wbsId?: string | null
 }
+
+const numOrNull = (v: unknown) => (v == null ? null : Number(v))
+/** Minutes are stored whole. */
+const wholeOrNull = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? null : Math.round(v))
 
 function rowToActivity(row: Record<string, unknown>): Activity {
   return {
@@ -559,6 +652,11 @@ function rowToActivity(row: Record<string, unknown>): Activity {
     milestoneKind: row.milestone_kind === 'start' || row.milestone_kind === 'finish' ? row.milestone_kind : null,
     calendarId: (row.calendar_id as string) ?? null, constraintType: (row.constraint_type as string) ?? null, constraintDate: (row.constraint_date as string) ?? null,
     category: (row.category as string) ?? null, sourceId: (row.source_id as string) ?? null,
+    durationMinutes: numOrNull(row.duration_minutes), remainingMinutes: numOrNull(row.remaining_minutes),
+    actualStartAt: (row.actual_start_at as string) ?? null, actualFinishAt: (row.actual_finish_at as string) ?? null, constraintAt: (row.constraint_at as string) ?? null,
+    constraint2Type: (row.constraint2_type as string) ?? null, constraint2Date: (row.constraint2_date as string) ?? null, constraint2At: (row.constraint2_at as string) ?? null,
+    suspendDate: (row.suspend_date as string) ?? null, resumeDate: (row.resume_date as string) ?? null,
+    externalEarlyStart: (row.external_early_start as string) ?? null, externalLateFinish: (row.external_late_finish as string) ?? null, wbsId: (row.wbs_id as string) ?? null,
   }
 }
 
@@ -568,14 +666,15 @@ export async function getActivities(scheduleId: string): Promise<Activity[]> {
   return res.rows.map(rowToActivity)
 }
 
-async function bulkInsert(table: string, columns: string[], rows: unknown[][]) {
-  // Postgres caps bind params at 65535; stay well under.
-  const chunk = Math.max(1, Math.floor(5000 / columns.length))
+/** Values sent per statement. Postgres accepts 65,535; stay well under. */
+const BULK_PARAMS = 20_000
+async function bulkInsert(table: string, columns: string[], rows: unknown[][], q: Exec = query, onConflict = 'DO NOTHING') {
+  const chunk = Math.max(1, Math.floor(BULK_PARAMS / columns.length))
   for (let i = 0; i < rows.length; i += chunk) {
     const slice = rows.slice(i, i + chunk)
     const params: unknown[] = []
     const values = slice.map(r => `(${r.map(v => { params.push(v); return `$${params.length}` }).join(',')})`)
-    await query(`INSERT INTO ${table} (${columns.join(',')}) VALUES ${values.join(',')} ON CONFLICT (id) DO NOTHING`, params)
+    await q(`INSERT INTO ${table} (${columns.join(',')}) VALUES ${values.join(',')} ON CONFLICT (id) ${onConflict}`, params)
   }
 }
 
@@ -592,27 +691,69 @@ export async function setActivityCategory(orgId: string, scheduleId: string, act
   return { name: String(r.name ?? ''), previous: (r.category as string) ?? null }
 }
 
-export async function createActivities(activities: Activity[]): Promise<void> {
-  await initSchema()
-  await bulkInsert('activities',
-    ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind'],
-    activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null]))
+const ACTIVITY_COLUMNS = ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind',
+  'duration_minutes', 'remaining_minutes', 'actual_start_at', 'actual_finish_at', 'constraint_at', 'constraint2_type', 'constraint2_date', 'constraint2_at', 'suspend_date', 'resume_date', 'external_early_start', 'external_late_finish', 'wbs_id']
+export async function createActivities(activities: Activity[], q?: Exec, onConflict?: string): Promise<void> {
+  if (!q) await initSchema()
+  await bulkInsert('activities', ACTIVITY_COLUMNS,
+    activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null,
+      wholeOrNull(a.durationMinutes), wholeOrNull(a.remainingMinutes), a.actualStartAt ?? null, a.actualFinishAt ?? null, a.constraintAt ?? null, a.constraint2Type ?? null, a.constraint2Date ?? null, a.constraint2At ?? null, a.suspendDate ?? null, a.resumeDate ?? null, a.externalEarlyStart ?? null, a.externalLateFinish ?? null, a.wbsId ?? null]), q, onConflict)
+}
+
+/** The activities of an upload that was read again: rows with a known id are updated, new ones added, the others removed. */
+export async function replaceActivities(scheduleId: string, orgId: string, activities: Activity[], q: Exec): Promise<void> {
+  await q('DELETE FROM activities a USING schedules s WHERE s.id=a.schedule_id AND s.org_id=$3 AND a.schedule_id=$1 AND NOT (a.id = ANY($2::text[]))', [scheduleId, activities.map(a => a.id), orgId])
+  await createActivities(activities, q, `DO UPDATE SET ${ACTIVITY_COLUMNS.slice(2).map(c => `${c}=EXCLUDED.${c}`).join(', ')} WHERE activities.schedule_id=EXCLUDED.schedule_id`)
+}
+
+/** Stores the calculated dates and float of activities (what the master schedule and a series' baseline read) after their inputs changed. */
+export async function writeActivityDates(scheduleId: string, orgId: string, activities: Activity[], q: Exec): Promise<void> {
+  const col = <T,>(f: (a: Activity) => T) => activities.map(f)
+  await q(`UPDATE activities a SET early_start=n.es, early_finish=n.ef, late_start=n.ls, late_finish=n.lf, total_float=n.tf, free_float=n.ff, is_critical=n.c
+    FROM schedules s, unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::numeric[], $8::numeric[], $9::boolean[]) AS n(id, es, ef, ls, lf, tf, ff, c)
+    WHERE s.id=a.schedule_id AND s.org_id=$10 AND a.schedule_id=$1 AND a.id=n.id`,
+  [scheduleId, col(a => a.id), col(a => a.earlyStart), col(a => a.earlyFinish), col(a => a.lateStart), col(a => a.lateFinish), col(a => a.totalFloat), col(a => a.freeFloat), col(a => a.isCritical), orgId])
 }
 
 export interface Relationship {
   id: string; scheduleId: string; predecessorId: string; successorId: string; type: 'FS' | 'SS' | 'FF' | 'SF'; lag: number
+  /** The exact lag in minutes of the calendar lags are counted on; null = use the days */
+  lagMinutes?: number | null
+  /** This relationship's own lag calendar, over the schedule's option */
+  lagCalendar?: LagCalendar | null
 }
 
 export async function getRelationships(scheduleId: string): Promise<Relationship[]> {
   await initSchema()
   const res = await query('SELECT * FROM relationships WHERE schedule_id=$1', [scheduleId])
-  return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, predecessorId: row.predecessor_id, successorId: row.successor_id, type: row.type, lag: Number(row.lag) }))
+  return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, predecessorId: row.predecessor_id, successorId: row.successor_id, type: row.type, lag: Number(row.lag), lagMinutes: numOrNull(row.lag_minutes), lagCalendar: (row.lag_calendar as LagCalendar) ?? null }))
 }
 
-export async function createRelationships(rels: Relationship[]): Promise<void> {
+export async function createRelationships(rels: Relationship[], q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await bulkInsert('relationships', ['id', 'schedule_id', 'predecessor_id', 'successor_id', 'type', 'lag', 'lag_minutes', 'lag_calendar'],
+    rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag, wholeOrNull(r.lagMinutes), r.lagCalendar ?? null]), q)
+}
+
+/** The project itself is kept as one more entry of the stored list, under an id no file uses. */
+const PROJECT_NODE = 'runf9:project'
+/** The file's work breakdown structure, kept beside the schedule (lists do not load it). */
+export async function saveScheduleWbs(scheduleId: string, orgId: string, nodes: WbsNode[], q?: Exec, project?: SourceWbs['project']): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)(`INSERT INTO schedule_wbs (schedule_id, org_id, nodes) VALUES ($1,$2,$3)
+    ON CONFLICT (schedule_id) DO UPDATE SET nodes=EXCLUDED.nodes WHERE schedule_wbs.org_id=EXCLUDED.org_id`, [scheduleId, orgId, JSON.stringify([...(project ? [{ id: PROJECT_NODE, parentId: null, ...project, seq: -1 }] : []), ...nodes])])
+}
+export async function getScheduleWbs(scheduleId: string, orgId: string): Promise<WbsNode[]> {
   await initSchema()
-  await bulkInsert('relationships', ['id', 'schedule_id', 'predecessor_id', 'successor_id', 'type', 'lag'],
-    rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag]))
+  const res = await query('SELECT nodes FROM schedule_wbs WHERE schedule_id=$1 AND org_id=$2', [scheduleId, orgId])
+  return ((res.rows[0]?.nodes as WbsNode[]) ?? []).filter(n => n.id !== PROJECT_NODE)
+}
+/** The same nodes with the project they sit under (null for files that name none and older uploads). */
+export async function getScheduleWbsTree(scheduleId: string, orgId: string): Promise<SourceWbs> {
+  await initSchema()
+  const res = await query('SELECT nodes FROM schedule_wbs WHERE schedule_id=$1 AND org_id=$2', [scheduleId, orgId])
+  const all = (res.rows[0]?.nodes as WbsNode[]) ?? [], project = all.find(n => n.id === PROJECT_NODE)
+  return { project: project ? { code: project.code, name: project.name } : null, nodes: all.filter(n => n.id !== PROJECT_NODE) }
 }
 
 /* ─── Edits to uploaded schedules (override layer) and risk inputs ── */
@@ -688,13 +829,6 @@ export interface HistoryRow {
   actualFinish: string | null
 }
 
-/**
- * Activities from the firm's OWN past schedules, used to ground durations.
- * The org_id filter is the privacy boundary: competitors' data is never read.
- * Only uploads selectHistorySchedules accepts count (as-built, one per project, no RunF9 re-imports,
- * no third-party schedules), and none when the organization turned firm history off for its uploads.
- * Workspace walls apply too: a member never gets durations from a matter they are walled off from.
- */
 /** The uploads firm history may learn from (see getOrgHistory), for the org and the caller's workspace walls. */
 async function orgHistorySelection(orgId: string, excludeScheduleId?: string): Promise<HistorySelection> {
   await initSchema()
@@ -708,7 +842,8 @@ async function orgHistorySelection(orgId: string, excludeScheduleId?: string): P
     FROM schedules s LEFT JOIN activities a ON a.schedule_id = s.id
     WHERE s.org_id = $1 AND ($2::text IS NULL OR s.id <> $2) AND s.source_type <> 'generated'${ws.and}
     GROUP BY s.id`, [orgId, excludeScheduleId ?? null, ...ws.params])
-  const selection = selectHistorySchedules(cand.rows.map(r => ({
+  // The sample project is invented: it never teaches firm history, whatever its settings say.
+  const selection = selectHistorySchedules(cand.rows.filter(r => !isSampleKey(r.project_key)).map(r => ({
     id: r.id, name: r.name, version: r.version, projectKey: r.project_key ?? null, dataDate: r.data_date ?? null, uploadedAt: String(r.uploaded_at),
     inHistory: r.in_history !== false, historyOverride: r.history_override === true, runf9Export: r.planora_export === true,
     uploadOrigin: r.upload_origin === 'own' || r.upload_origin === 'third_party' ? r.upload_origin : null,
@@ -717,6 +852,13 @@ async function orgHistorySelection(orgId: string, excludeScheduleId?: string): P
   return selection
 }
 
+/**
+ * Activities from the firm's OWN past schedules, used to ground durations.
+ * The org_id filter is the privacy boundary: competitors' data is never read.
+ * Only uploads selectHistorySchedules accepts count (as-built, one per project, no RunF9 re-imports,
+ * no third-party schedules), and none when the organization turned firm history off for its uploads.
+ * Workspace walls apply too: a member never gets durations from a matter they are walled off from.
+ */
 export async function getOrgHistory(orgId: string, excludeScheduleId?: string): Promise<{ rows: HistoryRow[]; calendars: Record<string, WorkCalendar[]>; selection: HistorySelection }> {
   const selection = await orgHistorySelection(orgId, excludeScheduleId)
   if (!selection.included.length) return { rows: [], calendars: {}, selection }
@@ -725,7 +867,7 @@ export async function getOrgHistory(orgId: string, excludeScheduleId?: string): 
            a.baseline_start, a.baseline_finish, a.actual_start, a.actual_finish
     FROM activities a JOIN schedules s ON s.id = a.schedule_id
     WHERE s.org_id = $1 AND s.id = ANY($2::text[])
-      AND a.category IS NOT NULL AND a.category <> 'other' AND a.activity_type = 'task'`, [orgId, selection.included])
+      AND a.category IS NOT NULL AND a.category <> 'other' AND a.activity_type = 'task' ORDER BY a.schedule_id, a.id`, [orgId, selection.included])
   const cal = await query(`SELECT id, calendars FROM schedules WHERE org_id=$1 AND id = ANY($2::text[])`, [orgId, selection.included])
   return {
     rows: res.rows.map(r => ({
@@ -892,10 +1034,10 @@ export async function savePlan(p: Plan): Promise<Plan> {
   return trackPlan(rowToPlan(res.rows[0]))
 }
 
-export async function deletePlan(id: string, orgId: string): Promise<boolean> {
+export async function deletePlan(id: string, orgId: string, q: Exec = query): Promise<boolean> {
   await initSchema()
   const ws = await workspaceScope('workspace_id', 3)
-  const res = await query(`DELETE FROM plans WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
+  const res = await q(`DELETE FROM plans WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
   return (res.rowCount ?? 0) > 0
 }
 
@@ -958,7 +1100,6 @@ export async function getChatMessagesForUser(userId: string): Promise<ChatMessag
   return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, userId: row.user_id, role: row.role, content: row.content, createdAt: row.created_at }))
 }
 
-/** Everything the organization has stored in RunF9, as one JSON document (data portability). */
 /** The organization row for an export file, without the stored sign-in secret (even encrypted, it does not belong in a file). */
 function exportableOrg<T>(org: T): T {
   const o = org as unknown as { sso?: Record<string, unknown> | null } | null | undefined
@@ -968,6 +1109,10 @@ function exportableOrg<T>(org: T): T {
   return { ...(o as object), sso } as unknown as T
 }
 
+/**
+ * Everything the organization has stored in RunF9, as one JSON document (data portability). Left out on purpose: secrets
+ * and their hashes, and the bytes of files (each is listed with its SHA-256 and downloaded from its own page).
+ */
 export async function exportOrganization(orgId: string) {
   await initSchema()
   const org = await getOrganization(orgId)
@@ -976,13 +1121,14 @@ export async function exportOrganization(orgId: string) {
   const schedules = await getSchedules(orgId)
   const scheduleData = []
   for (const s of schedules) {
-    const [activities, relationships, responses, chats, edits, riskInputs, review] = await Promise.all([
-      getActivities(s.id), getRelationships(s.id), getDataQuestionResponses(s.id),
+    const [activities, relationships, wbsNodes, responses, chats, edits, riskInputs, review, originalFile] = await Promise.all([
+      getActivities(s.id), getRelationships(s.id), getScheduleWbs(s.id, orgId), getDataQuestionResponses(s.id),
       query('SELECT * FROM chat_messages WHERE schedule_id=$1 ORDER BY created_at', [s.id]).then(r => r.rows.map(m => ({ id: m.id, userId: m.user_id, role: m.role, content: m.content, createdAt: m.created_at }))),
       getScheduleEdits(s.id, orgId), getScheduleRiskInputs(s.id, orgId), getReviewState(s.id, orgId),
+      query('SELECT file_name, sha256, size_bytes, created_at FROM schedule_files WHERE schedule_id=$1 AND org_id=$2', [s.id, orgId]).then(r => r.rows[0] ?? null),
     ])
     const timeImpact = await import('./tia-db').then(m => m.exportTimeImpact(s.id, orgId))
-    scheduleData.push({ ...s, activities, relationships, dataQuestionResponses: responses, askAiMessages: chats, editsInRunF9: edits, riskInputs, reviewDispositions: review.items, submissionReview: review.submission, timeImpact })
+    scheduleData.push({ ...s, activities, relationships, wbsNodes, originalFile, dataQuestionResponses: responses, askAiMessages: chats, editsInRunF9: edits, riskInputs, reviewDispositions: review.items, submissionReview: review.submission, timeImpact })
   }
   const audit = (await query('SELECT * FROM audit_events WHERE org_id=$1 ORDER BY seq', [orgId])).rows
   const standardsRuns = (await query('SELECT * FROM standards_runs WHERE org_id=$1 ORDER BY created_at', [orgId])).rows
@@ -1001,7 +1147,25 @@ export async function exportOrganization(orgId: string) {
   // Program master schedules: the programs, their projects (milestone mapping and owner forecasts) and what other parties owe.
   const { exportPrograms } = await import('@/lib/server/programs')
   const programs = await exportPrograms(orgId)
-  return { format: 'runf9-org-export', formatVersion: 1, exportedAt: new Date().toISOString(), organization: exportableOrg(org), members, plans, schedules: scheduleData, standardsRuns, projectDocuments, projectRegister, siteCaptures, sitePlans, programs, retrievalLog, auditEvents: audit }
+  // Feedback members sent to the RunF9 team.
+  const { exportFeedback } = await import('@/lib/server/feedback')
+  const feedback = await exportFeedback(orgId)
+  // How the organization is set up: who may see what, chosen baselines, and what is connected (never a secret or its hash).
+  const rows = async (sql: string) => (await query(sql, [orgId])).rows
+  const setup = {
+    workspaces: await rows('SELECT id, name, walled, created_by, created_at FROM workspaces WHERE org_id=$1 ORDER BY created_at'),
+    workspaceMembers: await rows('SELECT workspace_id, user_id, added_by, added_at FROM workspace_members WHERE org_id=$1 ORDER BY added_at'),
+    projectBaselines: await rows('SELECT project_key, baseline_schedule_id, comparison_schedule_id, updated_by, updated_at FROM project_schedule_roles WHERE org_id=$1 ORDER BY project_key'),
+    briefSubscriptions: await rows('SELECT user_id, project_key, schedule_id, audience, created_at, last_sent_on FROM brief_subscriptions WHERE org_id=$1 ORDER BY created_at'),
+    invitations: await rows('SELECT id, email, role, invited_by, created_at, expires_at, accepted_at, revoked_at FROM invitations WHERE org_id=$1 ORDER BY created_at'),
+    apiKeys: await rows('SELECT id, name, prefix, role, created_by, created_at, expires_at, last_used_at, revoked_at FROM api_keys WHERE org_id=$1 ORDER BY created_at'),
+    scimTokens: await rows('SELECT id, name, prefix, created_by, created_at, last_used_at, revoked_at FROM scim_tokens WHERE org_id=$1 ORDER BY created_at'),
+    webhooks: await rows('SELECT id, url, events, created_by, created_at, disabled_at, last_delivery_at, last_status FROM webhooks WHERE org_id=$1 ORDER BY created_at'),
+    projectInboxes: await rows('SELECT id, project_key, schedule_id, name, prefix, created_by, created_at, last_used_at, received_count, revoked_at FROM project_inboxes WHERE org_id=$1 ORDER BY created_at'),
+    projectMailboxes: await rows('SELECT id, project_key, schedule_id, provider, address, folder_name, created_by, created_at, last_sync_at, last_status, received_count, revoked_at FROM project_mailboxes WHERE org_id=$1 ORDER BY created_at'),
+    storageConnections: await rows('SELECT id, provider, name, config, can_read, can_write, created_by, created_at, deleted_at FROM storage_connections WHERE org_id=$1 ORDER BY created_at'),
+  }
+  return { format: 'runf9-org-export', formatVersion: 1, exportedAt: new Date().toISOString(), organization: exportableOrg(org), members, plans, schedules: scheduleData, standardsRuns, projectDocuments, projectRegister, siteCaptures, sitePlans, programs, feedback, retrievalLog, ...setup, auditEvents: audit }
 }
 
 /**
@@ -1031,6 +1195,7 @@ export async function deleteOrganization(orgId: string, actor: { id: string; ema
     await q('DELETE FROM program_projects WHERE org_id=$1', [orgId])
     await q('DELETE FROM programs WHERE org_id=$1', [orgId])
     await q('DELETE FROM brief_subscriptions WHERE org_id=$1', [orgId])
+    await q('DELETE FROM feedback WHERE org_id=$1', [orgId])
     await q('DELETE FROM retrieval_log WHERE org_id=$1', [orgId])
     await q('DELETE FROM schedules WHERE org_id=$1', [orgId])
     await q('DELETE FROM plans WHERE org_id=$1', [orgId])
@@ -1081,6 +1246,7 @@ export async function deleteAccountData(userId: string, orgId: string): Promise<
     await q("UPDATE programs SET created_by=$2, created_by_name='Former member' WHERE created_by=$1 AND org_id=$3", [userId, heir, orgId])
     await q("UPDATE program_items SET created_by=$2, created_by_name='Former member' WHERE created_by=$1 AND org_id=$3", [userId, heir, orgId])
     await q('DELETE FROM brief_subscriptions WHERE user_id=$1 AND org_id=$2', [userId, orgId])
+    await q("UPDATE feedback SET user_id=NULL, user_name='Former member', user_email=NULL WHERE user_id=$1 AND org_id=$2", [userId, orgId])
     await q('UPDATE project_documents SET reviewed_by=$2 WHERE reviewed_by=$1 AND org_id=$3', [userId, heir, orgId])
     await q('UPDATE document_requirement_reviews SET user_id=$2 WHERE user_id=$1 AND org_id=$3', [userId, heir, orgId])
     await q('UPDATE retrieval_log SET user_id=NULL WHERE user_id=$1 AND org_id=$2', [userId, orgId])

@@ -1,5 +1,7 @@
 # RunF9 UI/UX work: handoff
 
+_History: commit `d5670fa` shipped with PR 145; the current handoff is [HANDOFF.md](HANDOFF.md)._
+
 Written 2026-11-15 so the work can continue in another Claude Code session or account.
 Read `CLAUDE.md` at the repo root first: it holds the shipping rules, the check commands and the security rules.
 
@@ -45,7 +47,7 @@ The owner also decided: **do not fold the compliance-style notices** (the "calcu
 - **Controls.** One button size, hover and disabled style; sub-tabs underlined like the main tabs; filters are chips with a check when on; 67 one-off button styles normalised to the shared set (`Button` and `buttonClass` in `src/components/ui.tsx`).
 - **Today.** The attention list is a ruled table with the kind of item in its own column. Each row names the late activity or milestone and its date. Late work is "Act" only when it is critical or has used up its float, otherwise "Watch" (`src/lib/server/brief-service.ts`).
 - **Liquidated damages.** No estimated amount when the contract clause names a different milestone from the one the forecast is measured against (`src/lib/analysis/project-watch.ts`, with tests).
-- **Schedule.** Date, float and percent-done columns beside the chart, behind a "Dates and float" toggle remembered per browser. One line per activity on wide screens. Two custom Tailwind variants, `cols:` and `wide:`, are defined in `tailwind.config.js` for this.
+- **Schedule.** Date, float and percent-done columns beside the chart, chosen under "View" and remembered per browser. One line per activity on wide screens. Column widths are worked out in `src/lib/gantt/columns.ts` from the measured width, so the bars always keep at least 400px; the drawing is in `src/components/gantt`.
 - **Overview.** The analysis tools have their own tab (`#tools`); the header is one row shorter; duplicated facts removed; the variance tile is labelled "Variance vs baseline".
 - **Documents.** Adding a document opens a dialog over the library.
 - **Resources.** The chart states its unit; method notes are folded behind a "How this works" link (`Hint` in `src/components/ui.tsx`).
@@ -55,7 +57,7 @@ The owner also decided: **do not fold the compliance-style notices** (the "calcu
 
 ### Two regressions found and fixed along the way (and the guards added)
 
-- **Schedule data-date line drawn at the wrong date** after the name column was widened. The overlay's left offset must equal the sticky name column's width (`md:w-[260px]`, `wide:w-[360px]`, `cols:w-[628px]` in `src/app/dashboard/timeline/page.tsx`). `scripts/e2e-devices.mjs` now asserts the line sits under its label.
+- **Schedule data-date line drawn at the wrong date** after the name column was widened. The table's width is now one number (`layoutColumns` in `src/lib/gantt/columns.ts`) that both the table and the overlay use. `scripts/e2e-devices.mjs` now asserts the line sits under its label.
 - **Current tab off-screen on a phone after a direct load.** `scripts/e2e-devices.mjs` now reloads Documents and asserts the current tab is visible.
 
 ## What the reviews still mark down
@@ -67,7 +69,7 @@ Ranked roughly by how often they appear:
 3. **Phone.** Header plus two tab rows take about 30% of the first screen; the Schedule has no chart on a phone.
 4. **Half-empty screens.** Reports, Delays and Ask at desktop width.
 5. **Schedule.** No dependency lines; the first milestone draws as a triangle where others are diamonds.
-6. **Numerals.** Digits use a separate Inter face (`src/app/fonts/digits.ts`) and read as a different typeface from the DM Sans text. Changing this is a look change the owner has not decided on.
+6. **Numerals.** Done since: digits use the app's one typeface (`src/app/fonts/app-font.ts`), like the text.
 7. **Figures that are right but read as wrong** and need clearer labels:
    - Procurement's peak is above its limit yet shows zero over-allocated, because the peak has passed.
    - Quality counts three missed tasks (against the baseline) where Today counts two overdue (against today).

@@ -70,6 +70,7 @@ interface MarkableSheet {
   headerFooter: unknown
   views: unknown[]
   autoFilter?: unknown
+  pageSetup?: unknown
 }
 
 /**
@@ -84,6 +85,10 @@ export function markFilledSheet(ws: MarkableSheet, m: ExportMarking | null | und
   ws.insertRows(1, rows)
   rows.forEach((_, j) => { ws.getRow(j + 1).font = j === 0 ? { bold: true, size: 12, color: { argb: 'FF7A1F12' } } : { size: 9, color: { argb: 'FF4A4540' } } })
   ws.headerFooter = { oddHeader: `&C&B${m.banner}`, oddFooter: `&C&B${m.banner}&R&P / &N` }
+  // Rows repeated on every printed page move down with the header, the marking rows included.
+  const ps = ws.pageSetup as { printTitlesRow?: string } | null | undefined
+  const titles = /^(\d+):(\d+)$/.exec(ps?.printTitlesRow ?? '')
+  if (ps && titles) ps.printTitlesRow = `1:${Number(titles[2]) + n}`
   ws.views = (ws.views || []).map(v => {
     const view = v as { state?: string; ySplit?: number }
     return view && view.state === 'frozen' && view.ySplit ? { ...view, ySplit: view.ySplit + n } : v

@@ -35,4 +35,3 @@ export function resolveRoomCode(code: RoomCode, scheduleId: string, plans: Pick<
   }
   return code.scheduleId && code.scheduleId === scheduleId ? { level: code.level, room: code.room } : null
 }
-export const roomCodeIsOurs = (code: RoomCode, scheduleId: string, plans: Pick<SitePlan, 'level' | 'rooms'>[]): boolean => !!resolveRoomCode(code, scheduleId, plans)

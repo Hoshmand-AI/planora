@@ -19,6 +19,20 @@
 // Without milestoneKind, a milestone with no (valid) predecessors is a start milestone and any
 // other milestone a finish milestone.
 //
+// Minute mode (input.timeUnit 'minute')
+// -------------------------------------
+// The same algorithm with a finer unit: one instant is one minute, and each calendar works its own
+// periods (minute-calendar.ts). Durations, remaining and lags are working minutes; actual dates,
+// constraints and the data date may carry a time (a date alone = start of the day for starts and the data
+// date, end of the day's work for finishes). A finish that something else holds past the last working
+// minute (an FF predecessor on a 7-day calendar finishing on Sunday) sits at the start of the next working
+// time with no work done in it, as in P6. Results keep ISO days for display and add the exact times.
+// Dates shown: a start is the day of its instant, a finish the day its last working minute ended.
+//
+// Lag calendar: `bound` moves a predecessor's date by the lag on the calendar input.lagCalendar chooses
+// (predecessor by default, successor, project default or 24-hour); `latest` is its exact inverse. Every
+// pass, free float, relationship float and driving test uses those two, so they cannot disagree.
+//
 // Float convention
 // ----------------
 // totalFloat = min(start float, finish float), each measured in work days on the activity's own
@@ -29,7 +43,11 @@
 // successors it is measured to the project finish. Free float is clamped at >= 0.
 //
 // Backward pass anchor: mustFinishBy (if given; float may then be negative) else the project
-// finish (latest early finish). Activities with no incomplete successors get LF = anchor.
+// finish (latest early finish). It caps EVERY open activity's late finish, not only those without open
+// successors: an activity with just an SS or SF successor has a dangling finish that still has to meet the
+// project finish. (So when a required finish is earlier than a later mandatory date, the predecessors of
+// the pinned activity are measured to the required finish.) SS and SF relationships out of an in-progress
+// predecessor are ignored: its start has already happened and nothing it does now can move it.
 // Relationships from a completed successor are ignored in the backward pass, as are FS/SS
 // relationships into an in-progress successor (its start has already happened).
 //
@@ -53,23 +71,39 @@
 // Longest path: from the activity with the latest early finish, walk back through driving
 // relationships regardless of float (P6 "longest path"). The walk stops at an activity whose date
 // is set by a mandatory constraint rather than by logic (reported as longestPathConstraint);
-// logicLongestPath / logicFinish give the path and finish logic alone would produce. The critical
-// path is the TF <= 0 chain and can be empty when a required finish leaves positive float everywhere.
+// logicLongestPath / logicFinish give the path and finish logic alone would produce. longestPath is one
+// chain, for the narrative; longestPathSet is every activity on any driving chain (tied branches), which is
+// what P6 flags. The critical path is the TF <= 0 chain (or what input.criticalRule says) and can be empty
+// when a required finish leaves positive float everywhere.
+//
+// Also applied: a secondary constraint (constraint2, never mandatory), a resume date on in-progress work,
+// and dates driven by other projects (externalEarlyStart like a predecessor, externalLateFinish like a successor).
 
-import type { CpmActivity, CpmInput, CpmLink, CpmLinkFloat, CpmResult, CpmTimes, WorkCalendar } from '@/lib/planning/types'
+import type { ConstraintType, CpmActivity, CpmConstraint, CpmInput, CpmLink, CpmLinkFloat, CpmResult, CpmTimes, WorkCalendar } from '@/lib/planning/types'
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber, type CompiledCalendar } from '@/lib/planning/calendar'
+import { CALENDAR_24H, compileMinuteCalendar, dayEdge, instantText, MINUTES_PER_DAY, timedInstant, type MinuteCalendar } from '@/lib/planning/minute-calendar'
+
+/** A constraint with a usable date: the instants it means for a start and for a finish. */
+interface Held { type: ConstraintType; s: number; e: number; k: CpmConstraint }
 
 interface Node {
   a: CpmActivity
   c: CompiledCalendar
   isMs: boolean
   startLike: boolean
+  /** Durations are in instants: work days, or working minutes in minute mode */
   dur: number
+  rem: number
+  /** The primary constraint, then the secondary one (none beside a mandatory primary) */
+  ks: Held[]
   state: 'complete' | 'progress' | 'open'
   es: number
   ef: number
   ls: number
   lf: number
+  /** The latest instants a relationship may hold this activity's (remaining) start / finish to: what its predecessors must meet */
+  lateIn: number
+  lateOut: number
   /** display-as-start for finish milestones pinned at the data date */
   pinnedLow: boolean
   /** A finish milestone held at the START of a day by what drives it (a start milestone, or an SS/SF link, with no lag): it shows that day, not the work day before */
@@ -102,12 +136,20 @@ interface Edge {
   from: number
   to: number
   type: CpmLink['type']
+  /** in instants of the lag calendar */
   lag: number
+  /** the lag as given, in days */
+  days: number
+  /** the calendar the lag is counted on */
+  c: CompiledCalendar
 }
 
 const INF = Number.POSITIVE_INFINITY
 /** Constraints on an activity's start: P6 ignores them once the activity has an actual start. */
 const START_CONSTRAINTS = new Set<string>(['SNET', 'SNLT', 'SO', 'MSO'])
+/** Constraints that hold an early date (no earlier than), and those that cap a late one. */
+const EARLY_CONSTRAINTS = new Set<string>(['SNET', 'SO', 'FNET', 'FO'])
+const LATE_CONSTRAINTS = new Set<string>(['SNLT', 'SO', 'FNLT', 'FO'])
 
 /** Move an instant by `lag` work days on calendar c (see header). */
 function shift(t: number, lag: number, c: CompiledCalendar): number {
@@ -116,10 +158,31 @@ function shift(t: number, lag: number, c: CompiledCalendar): number {
   return c.add(c.prev(t - 1), lag + 1)
 }
 
+/** The end of the work before instant t: t itself when work ends there, else the end of the last work before it. */
+const endOfWork = (t: number, c: CompiledCalendar) => (c.isWork(t - 1) ? t : c.prev(t - 1) + 1)
+
+/**
+ * The instant a relationship holds its successor to: the start for FS / SS, the finish for FF / SF. A
+ * lead, and any SF, lands on the start of a work period; for a finish that is the same moment as the end of
+ * the work before it (the Friday, not the Monday), or a lead across a weekend would be lost.
+ */
+function bound(ed: Edge, start: number, finish: number, succ: CompiledCalendar): number {
+  const b = shift(ed.type === 'FS' || ed.type === 'FF' ? finish : start, ed.lag, ed.c)
+  if (ed.type === 'SF') return endOfWork(b, succ)
+  return ed.type === 'FF' && ed.lag < 0 ? endOfWork(b, ed.c) : b
+}
+
+/** The exact inverse of `bound`: the latest predecessor date (finish for FS / FF, start for SS / SF) that holds the successor no later than `to`. */
+function latest(ed: Edge, to: number, succ: CompiledCalendar): number {
+  const t = ed.type === 'SF' ? succ.next(to) : to
+  if (ed.lag >= 0) return shift(t, -ed.lag, ed.c)
+  return ed.c.next(shift(ed.type === 'FF' ? t : ed.c.prev(t), -ed.lag, ed.c))
+}
+
 /** Signed work days between two instants on c: work days in [a, b) (negated if b < a). */
 function wdInstants(a: number, b: number, c: CompiledCalendar): number {
   if (b >= a) return c.countInclusive(a, b - 1)
-  return -c.countInclusive(b, a - 1)
+  return 0 - c.countInclusive(b, a - 1)
 }
 
 function dateNum(d: string | null | undefined): number {
@@ -130,6 +193,38 @@ function dateNum(d: string | null | undefined): number {
 export function runCpm(input: CpmInput): CpmResult {
   const warnings: string[] = []
   const cycles: string[][] = []
+
+  /* ── time unit ── */
+  const minute = input.timeUnit === 'minute'
+  const size = minute ? MINUTES_PER_DAY : 1
+  const compile = (cal: WorkCalendar): CompiledCalendar => (minute ? compileMinuteCalendar(cal) : compileCalendar(cal))
+  const exactOf = (date: string, at?: string | null) => (minute ? timedInstant(at && at.slice(0, 10) === date.slice(0, 10) ? at : date) : null)
+  /** A date as the instant something starts (NaN when it cannot be read). */
+  const startOf = (date: string, at?: string | null, c?: CompiledCalendar): number => {
+    const n = dateNum(date)
+    if (!minute || Number.isNaN(n)) return n
+    const t = exactOf(date, at)
+    if (t !== null) return t
+    // No time given: the start of that day's work, or of the day itself when nothing is worked.
+    return c ? dayEdge(n, c, 'start') : n * size
+  }
+  /** A date as the instant something finishes. */
+  const endOf = (date: string, at?: string | null, c?: CompiledCalendar): number => {
+    const n = dateNum(date)
+    if (!minute || Number.isNaN(n)) return n + 1
+    const t = exactOf(date, at)
+    if (t !== null) return t
+    return c ? dayEdge(n, c, 'finish') : (n + 1) * size
+  }
+  /** The ISO day an instant's unit falls on. */
+  const iso = (t: number) => fromDayNumber(Math.floor(t / size))
+  const perDay = (c: CompiledCalendar) => (minute ? (c as MinuteCalendar).perShownDay : 1)
+  /** Instants as days on a calendar, to 2 decimals; an amount that is not zero never reads as zero. */
+  const inDays = (x: number, c: CompiledCalendar) => {
+    if (!minute || !x) return x
+    const d = Math.round((x / perDay(c)) * 100) / 100
+    return d || Math.sign(x) * 0.01
+  }
 
   /* ── calendars ── */
   const calById = new Map<string, WorkCalendar>()
@@ -150,7 +245,7 @@ export function runCpm(input: CpmInput): CpmResult {
         warnings.push(`Calendar '${id}' not found; activities using it fall back to '${fallbackCal.name || fallbackCal.id}'.`)
       }
     }
-    const c = compileCalendar(cal)
+    const c = compile(cal)
     if (c.warnings.length && !warnedCal.has('w:' + cal.id)) {
       warnedCal.add('w:' + cal.id)
       warnings.push(...c.warnings)
@@ -161,12 +256,13 @@ export function runCpm(input: CpmInput): CpmResult {
   /* ── dates ── */
   const projectStartDay = dateNum(input.projectStart)
   if (Number.isNaN(projectStartDay)) throw new Error(`runCpm: invalid projectStart '${input.projectStart}'`)
-  let dataDay = input.dataDate ? dateNum(input.dataDate) : projectStartDay
+  const projectStartAt = startOf(input.projectStart)
+  let dataDay = input.dataDate ? startOf(input.dataDate) : projectStartAt
   if (Number.isNaN(dataDay)) {
     warnings.push(`Invalid data date '${input.dataDate}'; using project start.`)
-    dataDay = projectStartDay
+    dataDay = projectStartAt
   }
-  const lower = Math.max(projectStartDay, dataDay)
+  const lower = Math.max(projectStartAt, dataDay)
   const retained = input.progressMode !== 'override'
 
   /* ── activities ── */
@@ -178,19 +274,25 @@ export function runCpm(input: CpmInput): CpmResult {
       continue
     }
     idx.set(a.id, nodes.length)
+    const c = calFor(a.calendarId)
+    const units = (minutes: number | null | undefined, days: number | undefined) =>
+      (minute ? Math.round(minutes ?? (Number(days) || 0) * perDay(c)) : Number(days))
+    const given = units(a.durationMinutes, a.duration)
+    const rem0 = units(a.remainingMinutes, a.remaining)
+    const hasRem = a.remaining != null || (minute && a.remainingMinutes != null)
     // A task with no duration, no remaining and no progress occupies no time, like a milestone (P6 schedules it so):
     // counted as a one-day task it pushed its successors, and the finish, a day late.
-    const isMs = a.type === 'milestone' || (!(Number(a.duration) > 0) && !(Number(a.remaining) > 0) && !a.actualStart && !a.actualFinish)
+    const isMs = a.type === 'milestone' || (!(given > 0) && !(rem0 > 0) && !a.actualStart && !a.actualFinish)
     const af = dateNum(a.actualFinish), as = dateNum(a.actualStart)
     if (a.actualFinish && Number.isNaN(af)) warnings.push(`Activity ${a.code}: invalid actual finish '${a.actualFinish}' ignored.`)
     if (a.actualStart && Number.isNaN(as)) warnings.push(`Activity ${a.code}: invalid actual start '${a.actualStart}' ignored.`)
     const state: Node['state'] = !Number.isNaN(af) || (isMs && !Number.isNaN(as)) ? 'complete' : !Number.isNaN(as) ? 'progress' : 'open'
     // A not-started activity is scheduled on its remaining duration when one is given (P6 schedules
     // remaining, which can differ from the original before work starts); 0 / absent = original.
-    const rem0 = Number(a.remaining)
-    const openRem = state === 'open' && a.remaining != null && Number.isFinite(rem0) && rem0 > 0
-    const dur = isMs ? 0 : Math.max(0, Math.ceil(openRem ? rem0 : Number(a.duration) || 0))
-    nodes.push({ a, c: calFor(a.calendarId), isMs, startLike: true, dur, state, es: 0, ef: 0, ls: 0, lf: 0, pinnedLow: false, startDriven: false, logicEs: 0, logicEf: 0, resume: 0, logicResume: 0, drvEs: 0, drvEf: 0, mand: false, pinEs: 0, pinEf: 0, predEs: NaN, predEf: NaN, tf: 0, ff: 0 })
+    const openRem = state === 'open' && hasRem && Number.isFinite(rem0) && rem0 > 0
+    const dur = isMs ? 0 : Math.max(0, Math.ceil(openRem ? rem0 : given || 0))
+    const rem = hasRem && !Number.isNaN(rem0) ? Math.max(0, Math.ceil(rem0)) : dur
+    nodes.push({ a, c, isMs, startLike: true, dur, rem, ks: [], state, es: 0, ef: 0, ls: 0, lf: 0, lateIn: 0, lateOut: 0, pinnedLow: false, startDriven: false, logicEs: 0, logicEf: 0, resume: 0, logicResume: 0, drvEs: 0, drvEf: 0, mand: false, pinEs: 0, pinEf: 0, predEs: NaN, predEf: NaN, tf: 0, ff: 0 })
   }
   const n = nodes.length
 
@@ -198,6 +300,14 @@ export function runCpm(input: CpmInput): CpmResult {
   const edges: Edge[] = []
   let unknown = 0
   const unknownSamples: string[] = []
+  const lagCalendarOf = (l: CpmLink, f: number, t: number): CompiledCalendar => {
+    switch (l.lagCalendar ?? input.lagCalendar) {
+      case 'successor': return nodes[t].c
+      case 'project': return compile(fallbackCal)
+      case '24h': return compile(CALENDAR_24H)
+      default: return nodes[f].c
+    }
+  }
   for (const l of input.links ?? []) {
     const f = idx.get(l.from), t = idx.get(l.to)
     if (f === undefined || t === undefined) {
@@ -206,7 +316,10 @@ export function runCpm(input: CpmInput): CpmResult {
       continue
     }
     const type = l.type === 'SS' || l.type === 'FF' || l.type === 'SF' ? l.type : 'FS'
-    edges.push({ from: f, to: t, type, lag: Math.round(Number(l.lag) || 0) })
+    const c = lagCalendarOf(l, f, t)
+    const days = Number(l.lag) || 0
+    const lag = Math.round(minute ? l.lagMinutes ?? days * perDay(c) : days)
+    edges.push({ from: f, to: t, type, lag, days, c })
   }
   if (unknown) warnings.push(`${unknown} link(s) reference unknown activities and were ignored (e.g. ${unknownSamples.join(', ')}).`)
 
@@ -253,16 +366,34 @@ export function runCpm(input: CpmInput): CpmResult {
   const msSnapBack = (t: number, c: CompiledCalendar) => (c.isWork(t) || c.isWork(t - 1) ? t : c.prev(t - 1) + 1)
   const taskFinish = (s: number, d: number, c: CompiledCalendar) => (d > 0 ? c.add(s, d - 1) : s)
   const taskStart = (f: number, d: number, c: CompiledCalendar) => (d > 0 ? c.add(f, -(d - 1)) : f)
-  const msInstant = (node: Node, day: number) => (node.startLike ? day : day + 1)
+  const msInstant = (node: Node, k: { s: number; e: number }) => (node.startLike ? k.s : k.e)
+  /** Finish of a task that starts at s and is held to finish no earlier than fLB. */
+  const finishFrom = (node: Node, s: number, fLB: number) => {
+    const f = taskFinish(s, node.dur, node.c) + 1
+    return minute && fLB > f ? node.c.next(fLB) : f
+  }
+  /** The last unit of work of a task held to finish at or after fLB. */
+  const lastUnit = (fLB: number, c: CompiledCalendar) => (minute ? c.prev(fLB - 1) : c.next(fLB - 1))
+  /** The finish a bound gives work whose end it alone holds. */
+  const heldFinish = (fLB: number, c: CompiledCalendar) => (minute ? (c.isWork(fLB - 1) ? fLB : c.next(fLB)) : c.next(fLB - 1) + 1)
   // A start milestone sits at the start of a work day; a finish milestone on a work-day boundary.
   const msSnap = (node: Node, t: number) => (node.startLike ? node.c.next(t) : msSnapFwd(t, node.c))
   // A finish milestone's late date sits at the END of its last work day (not the start of the next
   // one across a weekend), so LF - EF shown on screen equals its total float.
-  // (Unless that would put it before its early instant, e.g. a finish milestone driven to the start of a day.)
+  // One that sits at the start of a day (driven there by a start-to-start link or the data date, or by work that finishes on
+  // a day this calendar does not work) stays on that side of the night when the end of the day would put it before its early
+  // instant. Negative float alone is no reason: its late date is still an end of day.
   const msSnapLate = (node: Node, t: number) => {
-    if (node.startLike) return node.c.next(t)
+    // A start milestone's late date is the last start of a work day that still meets t. Where t is already
+    // before its early date, the overrun is counted in work days (a Friday finish and a Monday start are the same moment).
+    if (node.startLike) {
+      // Whole days: a successor that starts where this calendar's work day ended (on the Friday of a Monday to Thursday week)
+      // leaves that whole day as float, as the minute calculation finds; the late date is shown on that day.
+      if (!minute && t > node.es && t < anchor && node.c.isWork(t - 1) && !node.c.isWork(t)) return t
+      return t >= node.es ? node.c.prev(t) : node.c.next(t)
+    }
     const end = node.c.prev(t - 1) + 1
-    return end >= node.ef || end >= t ? end : msSnapBack(t, node.c)
+    return end >= node.ef || end >= t || !(node.startDriven || node.pinnedLow || t >= node.ef) ? end : msSnapBack(t, node.c)
   }
   const msDisplay = (node: Node, t: number, early = false): number => {
     // The late date follows the early one when there is no float between them, so the two never show a day apart.
@@ -270,16 +401,20 @@ export function runCpm(input: CpmInput): CpmResult {
     if (preferStart) return node.c.isWork(t) || !node.c.isWork(t - 1) ? t : t - 1
     return node.c.isWork(t - 1) || !node.c.isWork(t) ? t - 1 : t
   }
-  const remainingOf = (node: Node) => {
-    const r = node.a.remaining
-    return r === undefined || r === null || Number.isNaN(Number(r)) ? node.dur : Math.max(0, Math.ceil(Number(r)))
-  }
-  const constraintDay = (node: Node) => {
-    const k = node.a.constraint
-    if (!k || !k.date) return NaN
-    const d = dateNum(k.date)
-    if (Number.isNaN(d)) warnings.push(`Activity ${node.a.code}: invalid constraint date '${k.date}' ignored.`)
-    return d
+  const isMandatory = (t: string) => t === 'MSO' || t === 'MFO'
+  /** The constraints of an activity as instants: the primary, and the secondary beside a primary that is not mandatory. */
+  const constraintsOf = (node: Node): Held[] => {
+    const out: Held[] = []
+    const add = (k: CpmConstraint | undefined, secondary: boolean) => {
+      if (!k || !k.date) return
+      if (secondary && (isMandatory(k.type) || (out[0] && isMandatory(out[0].type)))) return
+      const s = startOf(k.date, k.at, node.c)
+      if (Number.isNaN(s)) { warnings.push(`Activity ${node.a.code}: invalid constraint date '${k.date}' ignored.`); return }
+      out.push({ type: k.type, s, e: endOf(k.date, k.at, node.c), k })
+    }
+    add(node.a.constraint, false)
+    add(node.a.constraint2, true)
+    return out
   }
 
   /* ── forward pass ── */
@@ -291,14 +426,13 @@ export function runCpm(input: CpmInput): CpmResult {
     const c = node.c
     const a = node.a
     if (node.state === 'complete') {
-      const af = dateNum(a.actualFinish ?? a.actualStart)
+      const done = (a.actualFinish ?? a.actualStart)!, doneAt = a.actualFinish ? a.actualFinishAt : a.actualStartAt
       if (node.isMs) {
-        node.es = node.ef = msInstant(node, af)
+        node.es = node.ef = node.startLike ? startOf(done, doneAt, c) : endOf(done, doneAt, c)
       } else {
-        let as = dateNum(a.actualStart)
-        if (Number.isNaN(as)) as = taskStart(c.prev(af), node.dur, c)
-        node.es = as
-        node.ef = af + 1
+        node.ef = endOf(done, doneAt, c)
+        const as = a.actualStart ? startOf(a.actualStart, a.actualStartAt, c) : NaN
+        node.es = Number.isNaN(as) ? taskStart(c.prev(node.ef - 1), node.dur, c) : as
       }
       node.logicEs = node.es
       node.logicEf = node.ef
@@ -316,51 +450,44 @@ export function runCpm(input: CpmInput): CpmResult {
       const ed = edges[e]
       const p = nodes[ed.from]
       if (ed.lag === 0 && (p.isMs ? p.startLike || p.pinnedLow || p.startDriven : ed.type === 'SS' || ed.type === 'SF')) startTyped = Math.max(startTyped, ed.type === 'SS' || ed.type === 'SF' ? p.es : p.ef)
-      switch (ed.type) {
-        case 'FS':
-          startP = Math.max(startP, shift(p.ef, ed.lag, p.c))
-          startLBL = Math.max(startLBL, shift(p.logicEf, ed.lag, p.c))
-          break
-        case 'SS':
-          startP = Math.max(startP, shift(p.es, ed.lag, p.c))
-          startLBL = Math.max(startLBL, shift(p.logicEs, ed.lag, p.c))
-          break
-        case 'FF':
-          finishP = Math.max(finishP, shift(p.ef, ed.lag, p.c))
-          finishLBL = Math.max(finishLBL, shift(p.logicEf, ed.lag, p.c))
-          break
-        case 'SF':
-          // Start-to-finish: the successor finishes by the end of the last work day before the predecessor starts
-          // (the Friday, when the predecessor starts on a Monday), not on the predecessor's first day.
-          { const b = shift(p.es, ed.lag, p.c); finishP = Math.max(finishP, c.isWork(b - 1) ? b : c.prev(b - 1) + 1) }
-          { const b = shift(p.logicEs, ed.lag, p.c); finishLBL = Math.max(finishLBL, c.isWork(b - 1) ? b : c.prev(b - 1) + 1) }
-          break
+      const b = bound(ed, p.es, p.ef, c), bL = bound(ed, p.logicEs, p.logicEf, c)
+      if (ed.type === 'FS' || ed.type === 'SS') {
+        startP = Math.max(startP, b)
+        startLBL = Math.max(startLBL, bL)
+      } else {
+        finishP = Math.max(finishP, b)
+        finishLBL = Math.max(finishLBL, bL)
       }
     }
+    // Work in another project that drives this activity counts as one more predecessor.
+    const ext = a.externalEarlyStart ? startOf(a.externalEarlyStart, null, c) : NaN
+    if (!Number.isNaN(ext)) { startP = Math.max(startP, ext); startLBL = Math.max(startLBL, ext) }
     startLB = Math.max(startLB, startP)
     finishLB = finishP
     const hasPredBound = startP > -INF || finishP > -INF
-    const k = a.constraint
-    const kd = constraintDay(node)
-    const hasK = !!k && !Number.isNaN(kd)
-    node.mand = node.state === 'open' && hasK && (k!.type === 'MSO' || k!.type === 'MFO')
-    if (node.state === 'progress' && hasK && START_CONSTRAINTS.has(k!.type)) {
-      warnings.push(`Activity ${a.code}: ${k!.type} start constraint ignored because the activity has an actual start (as P6).`)
+    const ks = node.ks = constraintsOf(node)
+    node.mand = node.state === 'open' && ks.length > 0 && isMandatory(ks[0].type)
+    if (node.state === 'progress') for (const k of ks) if (START_CONSTRAINTS.has(k.type)) {
+      warnings.push(`Activity ${a.code}: ${k.type} start constraint ignored because the activity has an actual start (as P6).`)
     }
 
     if (node.state === 'progress') {
-      const as = dateNum(a.actualStart)
-      const rem = remainingOf(node)
+      const as = startOf(a.actualStart!, a.actualStartAt, c)
+      const rem = node.rem
+      // Suspended work: the remaining duration waits for the resume date.
+      const resumeOn = a.resumeDate ? startOf(a.resumeDate, null, c) : NaN
+      const from = Math.max(dataDay, Number.isNaN(resumeOn) ? -INF : resumeOn)
       const place = (sLB: number, fLB: number) => {
-        let f: number
         // Retained logic: the remaining work waits for FS/SS predecessors (sLB already holds them).
-        const resume = retained ? Math.max(dataDay, as, sLB) : Math.max(dataDay, as)
-        if (rem > 0) f = c.add(c.next(resume), rem - 1)
+        const resume = Math.max(from, as, retained ? sLB : -INF)
+        let ef: number
+        if (rem > 0) ef = c.add(c.next(resume), rem - 1) + 1
         // No work left: it finishes when its retained-logic predecessors allow, not before them (the backward pass holds it there too).
-        else f = Math.max(as, c.prev((retained ? Math.max(dataDay, sLB) : dataDay) - 1))
-        if (fLB > f + 1) f = c.next(fLB - 1)
-        if (hasK && (k!.type === 'FNET' || k!.type === 'FO') && kd > f) f = c.next(kd)
-        return { ef: f + 1, resume: rem > 0 ? c.next(resume) : as }
+        else ef = Math.max(minute ? as : as + 1, endOfWork(retained ? Math.max(from, sLB) : from, c))
+        for (const k of ks) if (k.type === 'FNET' || k.type === 'FO') fLB = Math.max(fLB, k.e)
+        if (fLB > ef) ef = heldFinish(fLB, c)
+        // In minute mode the remaining work runs without a gap up to a finish that something else holds (as P6).
+        return { ef, resume: rem <= 0 ? as : minute ? c.add(c.prev(ef - 1), 1 - rem) : c.next(resume) }
       }
       const sched = place(startLB, finishLB)
       const logic = place(startLBL, finishLBL)
@@ -375,17 +502,16 @@ export function runCpm(input: CpmInput): CpmResult {
     if (node.isMs) {
       // A constraint date on a milestone means "displayed on that date": the instant depends on
       // whether it is a start or finish milestone (see msInstant).
-      const ki = hasK ? msInstant(node, kd) : NaN
-      const soft = hasK && (k!.type === 'SNET' || k!.type === 'FNET' || k!.type === 'SO' || k!.type === 'FO')
       const place = (sLB: number, fLB: number) => {
         let t = Math.max(sLB, fLB)
-        if (soft) t = Math.max(t, ki)
+        for (const k of ks) if (EARLY_CONSTRAINTS.has(k.type)) t = Math.max(t, msInstant(node, k))
         return msSnap(node, Math.max(t, lower))
       }
       const logicT = place(startLBL, finishLBL)
       node.logicEs = node.logicEf = logicT
       let t: number
       if (node.mand) {
+        const ki = msInstant(node, ks[0])
         node.drvEs = node.drvEf = place(startLB, finishLB)
         if (hasPredBound) node.predEs = node.predEf = msSnap(node, Math.max(startP, finishP))
         node.pinEs = node.pinEf = msSnap(node, ki)
@@ -405,41 +531,42 @@ export function runCpm(input: CpmInput): CpmResult {
     }
 
     const placeTask = (sLB: number, fLB: number) => {
-      if (hasK) {
-        if (k!.type === 'SNET' || k!.type === 'SO') sLB = Math.max(sLB, kd)
-        else if (k!.type === 'FNET' || k!.type === 'FO') fLB = Math.max(fLB, kd + 1)
+      for (const k of ks) {
+        if (k.type === 'SNET' || k.type === 'SO') sLB = Math.max(sLB, k.s)
+        else if (k.type === 'FNET' || k.type === 'FO') fLB = Math.max(fLB, k.e)
       }
-      let s = c.next(sLB)
-      if (fLB > -INF) s = Math.max(s, taskStart(c.next(fLB - 1), node.dur, c))
-      return s
+      let s = sLB > -INF ? c.next(sLB) : -INF
+      if (fLB > -INF) s = Math.max(s, taskStart(lastUnit(fLB, c), node.dur, c))
+      return { s, f: finishFrom(node, s, fLB) }
     }
-    const ls0 = placeTask(startLBL, finishLBL)
-    node.logicEs = ls0
-    node.logicEf = taskFinish(ls0, node.dur, c) + 1
-    let s: number
-    if (node.mand) {
-      node.drvEs = placeTask(startLB, finishLB)
-      node.drvEf = taskFinish(node.drvEs, node.dur, c) + 1
-      if (hasPredBound) {
-        let ps = startP > -INF ? c.next(startP) : -INF
-        if (finishP > -INF) ps = Math.max(ps, taskStart(c.next(finishP - 1), node.dur, c))
-        node.predEs = ps
-        node.predEf = taskFinish(ps, node.dur, c) + 1
-      }
-      s = k!.type === 'MSO' ? c.next(kd) : taskStart(c.prev(kd), node.dur, c)
-      node.pinEs = s
-      node.pinEf = taskFinish(s, node.dur, c) + 1
-      if (s < lower) {
-        warnings.push(`Activity ${a.code}: mandatory constraint before the data date was moved to the data date (its late dates stay on the constraint date).`)
-        s = c.next(lower)
-      }
-    } else {
-      s = placeTask(startLB, finishLB)
+    const logic = placeTask(startLBL, finishLBL)
+    node.logicEs = logic.s
+    node.logicEf = logic.f
+    if (!node.mand) {
+      const t = placeTask(startLB, finishLB)
+      node.es = t.s
+      node.ef = t.f
+      continue
+    }
+    const k = ks[0]
+    const drv = placeTask(startLB, finishLB)
+    node.drvEs = drv.s
+    node.drvEf = drv.f
+    if (hasPredBound) {
+      const t = placeTask(startP, finishP)
+      node.predEs = t.s
+      node.predEf = t.f
+    }
+    let s = k.type === 'MSO' ? c.next(k.s) : taskStart(c.prev(k.e - 1), node.dur, c)
+    node.pinEs = s
+    node.pinEf = taskFinish(s, node.dur, c) + 1
+    if (s < lower) {
+      warnings.push(`Activity ${a.code}: mandatory constraint before the data date was moved to the data date (its late dates stay on the constraint date).`)
+      s = c.next(lower)
     }
     node.es = s
     node.ef = taskFinish(s, node.dur, c) + 1
   }
-
 
   /* ── project finish ── */
   let finishNode = -1
@@ -447,12 +574,12 @@ export function runCpm(input: CpmInput): CpmResult {
   for (const i of order) {
     if (nodes[i].ef >= maxEf) { maxEf = nodes[i].ef; finishNode = i }
   }
-  const finishInstant = n ? maxEf : projectStartDay
+  const finishInstant = n ? maxEf : projectStartAt
   let anchor = finishInstant
   if (input.mustFinishBy) {
-    const m = dateNum(input.mustFinishBy)
+    const m = endOf(input.mustFinishBy)
     if (Number.isNaN(m)) warnings.push(`Invalid mustFinishBy '${input.mustFinishBy}' ignored.`)
-    else anchor = m + 1
+    else anchor = m
   }
 
   /* ── backward pass ── */
@@ -460,60 +587,61 @@ export function runCpm(input: CpmInput): CpmResult {
     const i = order[h]
     const node = nodes[i]
     const c = node.c
-    const a = node.a
     if (node.state === 'complete') {
       node.ls = node.es
       node.lf = node.ef
       continue
     }
     let startUB = INF
-    let finishUB = INF
+    let finishUB = anchor
     for (const e of outs[i]) {
       const ed = edges[e]
       const q = nodes[ed.to]
       if (q.state === 'complete') continue
-      if (q.state === 'progress' && !retained && (ed.type === 'FS' || ed.type === 'SS')) continue
-      switch (ed.type) {
-        // A started successor with no work left has only its finish still to come: that is what its predecessor must meet.
-        case 'FS': finishUB = Math.min(finishUB, shift(q.state === 'progress' && remainingOf(q) === 0 ? q.lf : q.ls, -ed.lag, c)); break
-        case 'SS': startUB = Math.min(startUB, shift(q.ls, -ed.lag, c)); break
-        case 'FF': finishUB = Math.min(finishUB, shift(q.lf, -ed.lag, c)); break
-        case 'SF': startUB = Math.min(startUB, c.next(shift(q.lf, -ed.lag, c))); break
-      }
+      const intoStart = ed.type === 'FS' || ed.type === 'SS', fromStart = ed.type === 'SS' || ed.type === 'SF'
+      if (q.state === 'progress' && !retained && intoStart) continue
+      if (node.state === 'progress' && fromStart) continue
+      const ub = latest(ed, intoStart ? q.lateIn : q.lateOut, q.c)
+      if (fromStart) startUB = Math.min(startUB, ub)
+      else finishUB = Math.min(finishUB, ub)
     }
-    if (startUB === INF && finishUB === INF) finishUB = anchor
-    const k = a.constraint
-    const kd = constraintDay(node)
-    const hasK = !!k && !Number.isNaN(kd)
+    // Work in another project that waits for this activity counts as one more successor.
+    const ext = node.a.externalLateFinish ? endOf(node.a.externalLateFinish, null, c) : NaN
+    if (!Number.isNaN(ext)) finishUB = Math.min(finishUB, ext)
 
     if (node.isMs) {
       let t = Math.min(startUB, finishUB)
-      if (hasK) {
-        if (k!.type === 'SNLT' || k!.type === 'FNLT' || k!.type === 'SO' || k!.type === 'FO') t = Math.min(t, msInstant(node, kd))
-        else if (node.mand && node.state === 'open') t = node.pinEs
-      }
-      t = msSnapLate(node, t)
-      node.ls = node.lf = t
+      for (const k of node.ks) if (LATE_CONSTRAINTS.has(k.type)) t = Math.min(t, msInstant(node, k))
+      if (node.mand) t = node.pinEs
+      node.ls = node.lf = msSnapLate(node, t)
+      node.lateIn = node.lateOut = !node.startLike ? msSnapBack(t, c) : c.isWork(node.ls) ? node.ls : c.prev(node.ls)
       continue
     }
 
-    const d = node.state === 'progress' ? remainingOf(node) : node.dur
+    const d = node.state === 'progress' ? node.rem : node.dur
     // P6 ignores start constraints (SNET/SNLT/Start On/MSO) once an activity has an actual start.
-    if (hasK && !(node.state === 'progress' && START_CONSTRAINTS.has(k!.type))) {
-      if (k!.type === 'SNLT' || k!.type === 'SO') startUB = Math.min(startUB, kd)
-      else if (k!.type === 'FNLT' || k!.type === 'FO') finishUB = Math.min(finishUB, kd + 1)
+    for (const k of node.ks) {
+      if (node.state === 'progress' && START_CONSTRAINTS.has(k.type)) continue
+      // A limit in the middle of a night or weekend is the same moment as the start of the next work.
+      if (k.type === 'SNLT' || k.type === 'SO') startUB = Math.min(startUB, minute ? c.next(k.s) : k.s)
+      else if (k.type === 'FNLT' || k.type === 'FO') finishUB = Math.min(finishUB, k.e)
     }
     let f: number
-    if (node.mand && node.state === 'open') {
+    if (node.mand) {
       // P6: the late dates sit on the constraint date (even a past one), whatever the successors need.
       f = node.pinEf - 1
+      finishUB = INF
     } else {
-      f = INF
-      if (finishUB < INF) f = c.prev(finishUB - 1)
+      f = c.prev(finishUB - 1)
       if (startUB < INF) f = Math.min(f, taskFinish(c.prev(startUB), d, c))
     }
     node.lf = f + 1
     node.ls = taskStart(f, d, c)
+    // What predecessors must meet. With no work left only the finish is still to come. In minute mode a finish
+    // held into non-working time sits at the start of the next work, so that is allowed where the limit is not before it.
+    const nextWork = c.next(node.lf)
+    node.lateIn = node.state === 'progress' && d === 0 ? nextWork : node.ls
+    node.lateOut = minute && nextWork <= finishUB ? nextWork : node.lf
   }
 
   /* ── float ── */
@@ -524,6 +652,8 @@ export function runCpm(input: CpmInput): CpmResult {
     const finishFloat = wdInstants(node.ef, node.lf, c)
     if (node.isMs || node.state === 'progress') node.tf = finishFloat
     else node.tf = Math.min(wdInstants(node.es, node.ls, c), finishFloat)
+    // The late finish is shown where the early one is when there is no float between them (Friday evening and Monday morning).
+    if (minute && !node.isMs && finishFloat === 0) node.lf = Math.max(node.lf, node.ef)
   }
   /* ── mandatory constraints that overrule logic ── */
   const violations: CpmResult['violations'] = []
@@ -533,18 +663,44 @@ export function runCpm(input: CpmInput): CpmResult {
     if (!node.mand || !k || Number.isNaN(node.predEs)) continue
     // Measured from the date the predecessors drive it to (not from the data date, which only
     // floors the displayed date) back to the constraint date itself (where its late dates sit).
-    const over = node.isMs || k.type === 'MSO' ? wdInstants(node.pinEs, node.predEs, node.c) : wdInstants(node.pinEf, node.predEf, node.c)
-    if (over <= 0) continue
+    const past = node.isMs || k.type === 'MSO' ? wdInstants(node.pinEs, node.predEs, node.c) : wdInstants(node.pinEf, node.predEf, node.c)
+    if (past <= 0) continue
+    const over = inDays(past, node.c)
     // As P6, the constrained activity keeps the float of its pinned dates; the overrun shows as
     // negative float on its predecessors (their late dates follow the pinned dates).
     const logicStart = node.isMs ? msDisplay(node, node.predEs, true) : node.predEs
     const logicFinishDay = node.isMs ? logicStart : node.predEf - 1
     violations.push({
       id: node.a.id, type: k.type as 'MSO' | 'MFO', constraintDate: k.date,
-      logicDate: fromDayNumber(k.type === 'MSO' ? logicStart : logicFinishDay), days: over,
-      logicStart: fromDayNumber(logicStart), logicFinish: fromDayNumber(logicFinishDay),
+      logicDate: iso(k.type === 'MSO' ? logicStart : logicFinishDay), days: over,
+      logicStart: iso(logicStart), logicFinish: iso(logicFinishDay),
     })
     warnings.push(`Activity ${node.a.code}: mandatory ${k.type === 'MSO' ? 'start' : 'finish'} ${k.date} overrules logic by ${over} work day${over === 1 ? '' : 's'}.`)
+  }
+  /* ── which links drive ── */
+  // A mandatory constraint, not the predecessors, sets this activity's scheduled date.
+  const isPinned = (q: Node) => q.mand && q.state === 'open' && (q.isMs ? q.es !== q.drvEs : q.ef !== q.drvEf)
+  /**
+   * How far a relationship is from setting its successor's early date once its bound is snapped to the SUCCESSOR's
+   * calendar (0 or less = driving), in instants, and where the successor is (`at`); null when it no longer acts
+   * (progress override ignores FS/SS into started work). The one test behind the longest path, the driving flags
+   * and the float paths.
+   */
+  const drive = (e: number, mode: 'scheduled' | 'logic'): { gap: number; at: number } | null => {
+    const ed = edges[e]
+    const p = nodes[ed.from], q = nodes[ed.to]
+    const startLink = ed.type === 'FS' || ed.type === 'SS'
+    if (q.state === 'progress' && startLink && !retained) return null
+    const logic = mode === 'logic'
+    const b = bound(ed, logic ? p.logicEs : p.es, logic ? p.logicEf : p.ef, q.c)
+    const from = (at: number, reached: number) => ({ gap: at - reached, at })
+    if (q.isMs) return from(logic ? q.logicEs : q.es, msSnap(q, b))
+    if (startLink) {
+      // No work left: its predecessors hold the finish, not a remaining start.
+      if (minute && q.state === 'progress' && q.rem === 0) return from(logic ? q.logicEf : q.ef, endOfWork(b, q.c))
+      return from(q.state === 'progress' ? (logic ? q.logicResume : q.resume) : (logic ? q.logicEs : q.es), q.c.next(b))
+    }
+    return from(logic ? q.logicEf : q.ef, heldFinish(b, q.c))
   }
   const linkFloat: CpmLinkFloat[] | null = input.linkFloat ? [] : null
   for (let i = 0; i < n; i++) {
@@ -557,12 +713,22 @@ export function runCpm(input: CpmInput): CpmResult {
       // the same relationships the backward pass uses
       if (q.state === 'complete') continue
       if (q.state === 'progress' && !retained && (ed.type === 'FS' || ed.type === 'SS')) continue
-      const src = ed.type === 'FS' || ed.type === 'FF' ? node.ef : node.es
-      const bound = shift(src, ed.lag, node.c)
-      const target = ed.type === 'FS' || ed.type === 'SS' ? (q.state === 'progress' ? q.resume : q.es) : q.ef
-      const rff = wdInstants(bound, target, node.c)
-      if (linkFloat) linkFloat.push({ from: node.a.id, to: q.a.id, type: ed.type, lag: ed.lag, freeFloat: rff })
-      ff = Math.min(ff, rff)
+      const target = ed.type === 'FS' || ed.type === 'SS' ? (q.state === 'progress' ? (q.rem > 0 ? q.resume : q.c.next(q.ef)) : q.es) : q.ef
+      const until = latest(ed, target, q.c)
+      const fromStart = ed.type === 'SS' || ed.type === 'SF'
+      // A start slips to the last work unit that still meets the relationship; a finish (or an instant already set) up to it.
+      const rff = fromStart ? wdInstants(node.es, node.state === 'progress' || (node.isMs && !node.startLike) ? until : node.c.prev(until), node.c) : wdInstants(node.ef, until, node.c)
+      if (linkFloat) {
+        const d = drive(e, 'scheduled')
+        const driving = !!d && d.gap <= 0
+        const short = !d || driving ? 0 : inDays(wdInstants(d.at - d.gap, d.at, q.c), q.c)
+        linkFloat.push({
+          from: node.a.id, to: q.a.id, type: ed.type, lag: ed.days, freeFloat: inDays(rff, node.c), ...(minute ? { freeFloatMinutes: rff } : {}),
+          driving: driving && !isPinned(q), gap: driving ? 0 : Math.max(minute ? 0.01 : 1, short), order: node.tf * 1e6 - node.ef,
+        })
+      }
+      // The start of work in progress is history: the relationship is still listed, but it limits nothing.
+      if (!(node.state === 'progress' && fromStart)) ff = Math.min(ff, rff)
     }
     // No open successors: measured to the project finish, or to the required finish when earlier
     // (the same anchor total float uses).
@@ -572,42 +738,6 @@ export function runCpm(input: CpmInput): CpmResult {
     node.ff = Math.max(0, Math.min(ff, node.tf))
   }
 
-  /* ── output times ── */
-  const times: Record<string, CpmTimes> = {}
-  const display = (node: Node) => {
-    if (node.state === 'complete') {
-      const a = node.a
-      const af = a.actualFinish ?? a.actualStart ?? ''
-      const as = a.actualStart ?? (node.isMs ? af : fromDayNumber(node.es))
-      return { es: as.slice(0, 10), ef: af.slice(0, 10), ls: as.slice(0, 10), lf: af.slice(0, 10) }
-    }
-    if (node.isMs) {
-      const e = fromDayNumber(msDisplay(node, node.es, true))
-      const l = fromDayNumber(msDisplay(node, node.ls))
-      return { es: e, ef: e, ls: l, lf: l }
-    }
-    return {
-      es: fromDayNumber(node.es),
-      ef: fromDayNumber(node.ef - 1),
-      ls: fromDayNumber(node.ls),
-      lf: fromDayNumber(node.lf - 1),
-    }
-  }
-  for (let i = 0; i < n; i++) {
-    const node = nodes[i]
-    const d = display(node)
-    times[node.a.id] = {
-      earlyStart: d.es,
-      earlyFinish: d.ef,
-      lateStart: d.ls,
-      lateFinish: d.lf,
-      totalFloat: node.tf,
-      freeFloat: node.ff,
-      critical: node.state !== 'complete' && node.tf <= 0,
-    }
-  }
-  const projectFinish = finishNode >= 0 ? times[nodes[finishNode].a.id].earlyFinish : fromDayNumber(projectStartDay)
-
   /* ── driving paths: walk driving predecessors back from an end activity ── */
   // A relationship is driving when it alone would put the successor's early date where it is
   // (retained-logic progress is judged on where the remaining work resumes). In 'scheduled' mode an
@@ -615,14 +745,9 @@ export function runCpm(input: CpmInput): CpmResult {
   // constraint, not its predecessors, drives it (P6 longest path). In 'logic' mode mandatory
   // constraints are judged on the logic dates they overrule, so the walk follows the sequence
   // logic alone would produce.
-  const isPinned = (q: Node) => q.mand && q.state === 'open' && (q.isMs ? q.es !== q.drvEs : q.ef !== q.drvEf)
-  // A constraint that can set an early date (P6 ignores start constraints once work has started).
-  const softHold = (q: Node) => {
-    const k = q.a.constraint
-    if (!k || q.state === 'complete') return false
-    if (q.state === 'progress') return k.type === 'FNET' || k.type === 'FO'
-    return k.type === 'SNET' || k.type === 'SO' || k.type === 'FNET' || k.type === 'FO'
-  }
+  /** The constraint that can set an early date (P6 ignores start constraints once work has started). */
+  const softHold = (q: Node): Held | undefined => q.state === 'complete' ? undefined
+    : q.ks.find((k) => EARLY_CONSTRAINTS.has(k.type) && !(q.state === 'progress' && START_CONSTRAINTS.has(k.type)))
   /**
    * through = false: P6 longest path (stops where a constraint, not logic, sets the date).
    * through = true: the logic driving path behind it: where a constraint holds an activity (no
@@ -643,8 +768,6 @@ export function runCpm(input: CpmInput): CpmResult {
       if (mode === 'scheduled' && pinned && !through) { stop = cur; break }
       // In logic mode the pinned activity sits at its logic dates; flag the constraint it overrules.
       if (mode === 'logic' && pinned) held.push(cur)
-      const qEs = mode === 'logic' ? q.logicEs : q.es
-      const qEf = mode === 'logic' ? q.logicEf : q.ef
       let best = -1
       let bestScore = INF
       // the closest non-driving predecessor (for through = true)
@@ -654,19 +777,13 @@ export function runCpm(input: CpmInput): CpmResult {
         const ed = edges[e]
         const p = nodes[ed.from]
         if (p.state === 'complete' || visited[ed.from] || !eligible(ed.from)) continue
-        const startLink = ed.type === 'FS' || ed.type === 'SS'
-        if (q.state === 'progress' && startLink && !retained) continue
-        const src = ed.type === 'FS' || ed.type === 'FF' ? (mode === 'logic' ? p.logicEf : p.ef) : (mode === 'logic' ? p.logicEs : p.es)
-        const bound = shift(src, ed.lag, p.c)
-        let driving: boolean
-        let gap: number
-        if (q.isMs) { const t = msSnap(q, bound); driving = t >= qEs; gap = qEs - t }
-        else if (startLink) { const t = q.c.next(bound); const at = q.state === 'progress' ? (mode === 'logic' ? q.logicResume : q.resume) : qEs; driving = t >= at; gap = at - t }
-        else { const t = q.c.next(bound - 1) + 1; driving = t >= qEf; gap = qEf - t }
+        const link = drive(e, mode)
+        if (!link) continue
+        const gap = link.gap
         const score = p.tf * 1e6 - p.ef
         if (gap < nearGap || (gap === nearGap && near >= 0 && score < nodes[near].tf * 1e6 - nodes[near].ef)) { nearGap = gap; near = ed.from }
         if (mode === 'scheduled' && pinned) continue
-        if (!driving) continue
+        if (gap > 0) continue
         // prefer the most critical driver; on ties, the one that finishes latest
         if (score < bestScore) { bestScore = score; best = ed.from }
       }
@@ -679,13 +796,6 @@ export function runCpm(input: CpmInput): CpmResult {
     return { path: path.reverse(), stop, held: held.reverse() }
   }
 
-  let critEnd = -1
-  let critEf = -INF
-  for (const i of order) {
-    const node = nodes[i]
-    if (node.state !== 'complete' && node.tf <= 0 && node.ef >= critEf) { critEf = node.ef; critEnd = i }
-  }
-  const criticalPath = critEnd >= 0 ? walk(critEnd, (i) => nodes[i].tf <= 0, 'scheduled').path : []
   // Longest path: from the open activity with the latest early finish (the scheduled project
   // finish), whatever its float; it stops at a mandatory constraint that sets a date.
   let longEnd = -1
@@ -698,8 +808,84 @@ export function runCpm(input: CpmInput): CpmResult {
     if (node.ef >= longEf) { longEf = node.ef; longEnd = i }
     if (node.logicEf >= logicEf) { logicEf = node.logicEf; logicEnd = i }
   }
+  /** Every activity on a driving chain to any of the activities that finish last. */
+  const onLongest = new Uint8Array(n)
+  {
+    const queue: number[] = []
+    for (const i of order) if (nodes[i].state !== 'complete' && nodes[i].ef === longEf) { onLongest[i] = 1; queue.push(i) }
+    for (let h = 0; h < queue.length; h++) {
+      if (isPinned(nodes[queue[h]])) continue
+      for (const e of ins[queue[h]]) {
+        const from = edges[e].from
+        if (onLongest[from] || nodes[from].state === 'complete') continue
+        const d = drive(e, 'scheduled')
+        if (d && d.gap <= 0) { onLongest[from] = 1; queue.push(from) }
+      }
+    }
+  }
+  const rule = input.criticalRule
+  const maxFloat = rule?.kind === 'float' && Number.isFinite(Number(rule.maxHours)) ? Math.max(0, Number(rule.maxHours)) * 60 : 0
+  /** Total float in minutes on the activity's calendar (whole days count hoursPerDay each) */
+  const floatMinutes = (node: Node) => (minute ? node.tf : node.tf * (Number(node.c.cal.hoursPerDay) > 0 ? Number(node.c.cal.hoursPerDay) : 8) * 60)
+  const isCritical = (i: number): boolean => {
+    if (nodes[i].state === 'complete') return false
+    if (rule?.kind === 'longest_path') return onLongest[i] === 1
+    return maxFloat > 0 ? floatMinutes(nodes[i]) <= maxFloat : nodes[i].tf <= 0
+  }
+
+  /* ── output times ── */
+  const times: Record<string, CpmTimes> = {}
+  const display = (node: Node) => {
+    if (node.state === 'complete') {
+      const a = node.a
+      const af = a.actualFinish ?? a.actualStart ?? ''
+      const as = a.actualStart ?? (node.isMs ? af : iso(node.es))
+      return { es: as.slice(0, 10), ef: af.slice(0, 10), ls: as.slice(0, 10), lf: af.slice(0, 10) }
+    }
+    if (node.isMs) {
+      const e = iso(msDisplay(node, node.es, true))
+      const l = iso(msDisplay(node, node.ls))
+      return { es: e, ef: e, ls: l, lf: l }
+    }
+    return {
+      es: iso(node.es),
+      ef: iso(minute ? Math.max(node.ef - 1, node.es) : node.ef - 1),
+      ls: iso(node.ls),
+      lf: iso(node.lf - 1),
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const node = nodes[i]
+    const d = display(node)
+    times[node.a.id] = {
+      earlyStart: d.es,
+      earlyFinish: d.ef,
+      lateStart: d.ls,
+      lateFinish: d.lf,
+      totalFloat: inDays(node.tf, node.c),
+      freeFloat: inDays(node.ff, node.c),
+      critical: isCritical(i),
+      ...(minute ? {
+        earlyStartAt: instantText(node.es), earlyFinishAt: instantText(node.ef), lateStartAt: instantText(node.ls), lateFinishAt: instantText(node.lf),
+        totalFloatMinutes: node.tf, freeFloatMinutes: node.ff,
+        ...(node.state === 'progress' ? { remainingStart: instantText(node.rem > 0 ? node.resume : node.ef) } : {}),
+      } : node.state === 'progress' && node.rem > 0 ? { remainingStart: iso(node.resume) } : {}),
+    }
+  }
+  const projectFinish = finishNode >= 0 ? times[nodes[finishNode].a.id].earlyFinish : iso(projectStartAt)
+
+  let critEnd = -1
+  let critEf = -INF
+  for (const i of order) {
+    const node = nodes[i]
+    if (isCritical(i) && node.ef >= critEf) { critEf = node.ef; critEnd = i }
+  }
+  const criticalPath = critEnd >= 0 ? walk(critEnd, isCritical, 'scheduled').path : []
   const long = longEnd >= 0 ? walk(longEnd, () => true, 'scheduled') : { path: [], stop: -1 }
   const longestPath = long.path
+  let setSize = 0
+  for (let i = 0; i < n; i++) setSize += onLongest[i]
+  const longestPathSet = setSize > longestPath.length ? order.filter((i) => onLongest[i]).map((i) => nodes[i].a.id) : null
   let longestPathConstraint: CpmResult['longestPathConstraint']
   if (long.stop >= 0) {
     const s = nodes[long.stop]
@@ -709,7 +895,7 @@ export function runCpm(input: CpmInput): CpmResult {
   // What logic alone would give: the finish and the path to it, through mandatory constraints.
   const logicLongestPath = logicEnd >= 0 ? walk(logicEnd, () => true, 'logic').path : []
   const logicFinish = logicEnd >= 0
-    ? fromDayNumber(nodes[logicEnd].isMs ? msDisplay(nodes[logicEnd], nodes[logicEnd].logicEs, true) : nodes[logicEnd].logicEf - 1)
+    ? iso(nodes[logicEnd].isMs ? msDisplay(nodes[logicEnd], nodes[logicEnd].logicEs, true) : nodes[logicEnd].logicEf - 1)
     : projectFinish
   // The driving path to present: when a mandatory constraint hides a later logic-driven finish, the
   // path to that finish; otherwise the scheduled longest path. Either way traced back through any
@@ -721,7 +907,7 @@ export function runCpm(input: CpmInput): CpmResult {
     path: trace.path,
     constraints: trace.held.map((i) => {
       const q = nodes[i]
-      const k = q.a.constraint!
+      const k = (q.mand ? q.ks[0] : softHold(q))!.k
       const later = q.mand ? (q.isMs ? q.es > q.drvEs : q.ef > q.drvEf) : true
       return { id: q.a.id, type: k.type, date: k.date, effect: later ? 'later' as const : 'earlier' as const }
     }),
@@ -735,12 +921,13 @@ export function runCpm(input: CpmInput): CpmResult {
     const es = node.isMs ? msDisplay(node, node.logicEs, true) : node.state === 'progress' ? node.es : node.logicEs
     const ef = node.isMs ? es : node.logicEf - 1
     const t = times[node.a.id]
-    const esS = fromDayNumber(es), efS = fromDayNumber(ef)
+    const esS = iso(es), efS = iso(ef)
     if (esS !== t.earlyStart || efS !== t.earlyFinish) logicTimes[node.a.id] = { earlyStart: esS, earlyFinish: efS }
   }
 
   return {
     times, projectFinish, logicFinish, criticalPath, longestPath, logicLongestPath, logicTimes, drivingTrace,
+    ...(longestPathSet ? { longestPathSet } : {}),
     ...(longestPathConstraint ? { longestPathConstraint } : {}),
     violations, ...(linkFloat ? { linkFloat } : {}), progressMode: retained ? 'retained' : 'override', cycles, warnings: Array.from(new Set(warnings)),
   }

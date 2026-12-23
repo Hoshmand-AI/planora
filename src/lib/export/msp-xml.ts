@@ -1,8 +1,11 @@
 // Export a GeneratedSchedule as Microsoft Project XML (MSPDI), importable by MS Project
 // and by parseMSProjectXML (round-trip tested).
 
-import type { ConstraintType, GeneratedSchedule, LinkType, PlanActivity, WorkCalendar } from '@/lib/planning/types'
+import type { ConstraintType, GeneratedSchedule, LinkType, PlanActivity, PlanLink, WorkCalendar } from '@/lib/planning/types'
 import { compileCalendar, fromDayNumber, toDayNumber } from '@/lib/planning/calendar'
+import { compileMinuteCalendar, timedInstant } from '@/lib/planning/minute-calendar'
+import { isMinutePrecise } from '@/lib/planning/cpm-input'
+import { datedPeriods, elapsedLagInto, exactDurations, exactTimes, lagCalendarFor, lagMinutesOn, lagOptionOf, stamp, weekPeriods } from './exact'
 import { buildWbs, type WbsNode } from './wbs'
 import { markedTitle, type ExportMarking } from './markings'
 import { mspResourcesXml } from './resources'
@@ -75,7 +78,8 @@ function tag(name: string, value: unknown, indent: string): string {
   return `${indent}<${name}>${escapeXml(value)}</${name}>\n`
 }
 
-function calendarXml(cal: WorkCalendar, uid: number): string {
+/** With `exact`, each weekday and exception has its own working periods; else every work day has the typical ones. */
+function calendarXml(cal: WorkCalendar, uid: number, exact = false): string {
   const i = '      '
   let x = '    <Calendar>\n'
   x += tag('UID', uid, i)
@@ -83,25 +87,28 @@ function calendarXml(cal: WorkCalendar, uid: number): string {
   x += tag('IsBaseCalendar', 1, i)
   x += tag('BaseCalendarUID', -1, i)
   x += `${i}<WeekDays>\n`
-  const wt = (ind: string) => {
+  const spansOf = (times: { from: string; to: string }[]) => times.map(t => [minutesOf(t.from)!, minutesOf(t.to)!] as [number, number])
+  const wt = (ind: string, spans: [number, number][]) => {
     let s = `${ind}<WorkingTimes>\n`
-    for (const [f, t] of intervals(cal)) {
+    for (const [f, t] of spans) {
       s += `${ind}  <WorkingTime>\n${tag('FromTime', hhmm(f), ind + '    ')}${tag('ToTime', t >= 1440 ? '00:00:00' : hhmm(t), ind + '    ')}${ind}  </WorkingTime>\n`
     }
     return s + `${ind}</WorkingTimes>\n`
   }
+  const week = weekPeriods(cal)
   for (let d = 0; d < 7; d++) {
-    const working = cal.workDays.includes(d as 0)
+    const spans = exact ? spansOf(week[d]) : cal.workDays.includes(d as 0) ? intervals(cal) : []
+    const working = spans.length > 0
     x += `${i}  <WeekDay>\n`
     x += tag('DayType', d + 1, i + '    ')
     x += tag('DayWorking', working ? 1 : 0, i + '    ')
-    if (working) x += wt(i + '    ')
+    if (working) x += wt(i + '    ', spans)
     x += `${i}  </WeekDay>\n`
   }
   x += `${i}</WeekDays>\n`
-  const ex = [
-    ...cal.holidays.map(d => ({ d, working: false })),
-    ...(cal.extraWorkDays || []).map(d => ({ d, working: true })),
+  const ex = exact ? datedPeriods(cal).map(([d, times]) => ({ d, spans: spansOf(times) })) : [
+    ...cal.holidays.map(d => ({ d, spans: [] as [number, number][] })),
+    ...(cal.extraWorkDays || []).map(d => ({ d, spans: intervals(cal) })),
   ].sort((a, b) => a.d.localeCompare(b.d))
   if (ex.length) {
     x += `${i}<Exceptions>\n`
@@ -111,10 +118,10 @@ function calendarXml(cal: WorkCalendar, uid: number): string {
       x += tag('EnteredByOccurrences', 0, j)
       x += `${j}<TimePeriod>\n${tag('FromDate', `${e.d}T00:00:00`, j + '  ')}${tag('ToDate', `${e.d}T23:59:00`, j + '  ')}${j}</TimePeriod>\n`
       x += tag('Occurrences', 1, j)
-      x += tag('Name', e.working ? 'Work day' : 'Holiday', j)
+      x += tag('Name', e.spans.length ? 'Work day' : 'Holiday', j)
       x += tag('Type', 1, j)
-      x += tag('DayWorking', e.working ? 1 : 0, j)
-      if (e.working) x += wt(j)
+      x += tag('DayWorking', e.spans.length ? 1 : 0, j)
+      if (e.spans.length) x += wt(j, e.spans)
       x += `${i}  </Exception>\n`
     }
     x += `${i}</Exceptions>\n`
@@ -151,6 +158,15 @@ export function progressOf(a: PlanActivity, cal: WorkCalendar, dataDate?: string
   return { done, active, remaining, actual, pct }
 }
 
+/** Working minutes between two times on a calendar. */
+const spanMinutes = (cal: WorkCalendar, from: string | null, to: string | null): number => {
+  const a = timedInstant(from), b = timedInstant(to), c = compileMinuteCalendar(cal)
+  return a === null || b === null ? 0 : c.worked(b) - c.worked(a)
+}
+
+/** A milestone, or a task that takes no time (part of a day can round to 0 days and still be work). */
+const noDuration = (a: PlanActivity) => a.type === 'milestone' || (a.duration === 0 && !a.durationMinutes)
+
 type OutlineLine =
   | { kind: 'wbs'; node: WbsNode; level: number; outline: string; wbs: string }
   | { kind: 'act'; a: PlanActivity; level: number; outline: string; wbs: string }
@@ -161,9 +177,16 @@ type OutlineLine =
  * is its WBS code without the project prefix ("03.02", or the source path "1.2.3"); an activity's
  * WBS is its parent's code plus its position.
  */
-function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
-  const { root, rows } = buildWbs(s, projectName)
-  const wbsCodeOf = (n: WbsNode) => (n.code.startsWith(`${root}.`) ? n.code.slice(root.length + 1) : n.code)
+export function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
+  const { rows } = buildWbs(s, projectName)
+  // Every WBS code once: an activity's number never repeats the code of a summary task beside it.
+  const used = new Set(rows.flatMap(r => (r.node ? [r.node.path] : [])))
+  const numbered = (parent: string, n: number) => {
+    let k = n
+    while (used.has(`${parent}${k}`)) k++
+    used.add(`${parent}${k}`)
+    return `${parent}${k}`
+  }
   const lines: OutlineLine[] = []
   const counters: number[] = []
   const wbsStack: string[] = []
@@ -175,12 +198,12 @@ function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
     const num = counters.join('.')
     wbsStack.length = Math.min(wbsStack.length, level - 1)
     if (r.kind === 'wbs' && r.node) {
-      const wbs = wbsCodeOf(r.node)
+      const wbs = r.node.path
       wbsStack.push(wbs)
       lines.push({ kind: 'wbs', node: r.node, level, outline: num, wbs })
     } else if (r.activity) {
       const parent = level >= 2 ? wbsStack[level - 2] : undefined
-      lines.push({ kind: 'act', a: r.activity, level, outline: num, wbs: parent ? `${parent}.${counters[level - 1]}` : num })
+      lines.push({ kind: 'act', a: r.activity, level, outline: num, wbs: numbered(parent ? `${parent}.` : '', counters[level - 1]) })
     }
   }
   // Anything the WBS did not place still goes out, at the top level.
@@ -189,7 +212,7 @@ function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
   for (const a of s.activities) {
     if (placed.has(a.id)) continue
     top++
-    lines.push({ kind: 'act', a, level: 1, outline: String(top), wbs: String(top) })
+    lines.push({ kind: 'act', a, level: 1, outline: String(top), wbs: numbered('', top) })
   }
   return lines
 }
@@ -212,6 +235,9 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
   const hpd0 = defaultCal.hoursPerDay || 8
   const lines = outline(s, projectName)
   const actById = new Map(s.activities.map(a => [a.id, a]))
+  // Calculated to the minute: dates carry their time and durations, float and lags their exact hours.
+  const minute = isMinutePrecise(s.options), o = s.options
+  const stampOf = (day: string, exact: string | null | undefined, cal: WorkCalendar, edge: 'start' | 'finish') => `${stamp(day, exact, cal, edge)}:00`
   const isLoe = (a: PlanActivity | undefined) => !!a?.levelOfEffort
 
   // Required finish → a Deadline on the project's finish activity only: the end activity (nothing
@@ -221,7 +247,7 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
   const hasPred = new Set(s.links.filter(l => !isLoe(actById.get(l.from))).map(l => l.to))
   const finishOf = (a: PlanActivity) => a.actualFinish || times[a.id]?.earlyFinish || ''
   const ends = s.activities.filter(a => !isLoe(a) && !hasSucc.has(a.id))
-  const endMilestones = ends.filter(a => a.type === 'milestone' || a.duration === 0)
+  const endMilestones = ends.filter(noDuration)
   const pool = endMilestones.length ? endMilestones : ends
   const lastOnPath = s.cpm?.longestPath?.[s.cpm.longestPath.length - 1]
   const projectFinishId = (lastOnPath && pool.some(a => a.id === lastOnPath) ? lastOnPath : null)
@@ -230,7 +256,10 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
   // Must Finish By): without one it gets none. Writing its own FNLT/FO date there turned a constraint
   // into a project required finish on re-import, which gave every activity float (0 critical).
   const deadlineOf = (a: PlanActivity, isMs: boolean): string | null => {
-    if (a.id === projectFinishId) return s.mustFinishBy ?? null
+    if (a.id === projectFinishId && s.mustFinishBy) return minute && o?.mustFinishByAt?.slice(0, 10) === s.mustFinishBy.slice(0, 10) ? o.mustFinishByAt : s.mustFinishBy
+    if (a.id === projectFinishId) return null
+    // A second constraint that caps the finish is what an MS Project Deadline does.
+    if (minute && a.constraint2 && DEADLINE_TYPES.has(a.constraint2.type)) return a.constraint2.at ?? a.constraint2.date
     return isMs && a.constraint && DEADLINE_TYPES.has(a.constraint.type) ? a.constraint.date : null
   }
 
@@ -242,17 +271,19 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
     const start = a.actualStart || t?.earlyStart, finish = a.actualFinish || t?.earlyFinish
     return start && finish ? { start, finish } : null
   }
+  // Each activity's relationships in the order of s.links, so that no activity searches the whole list.
+  const linksTo = new Map<string, PlanLink[]>(), linksFrom = new Map<string, PlanLink[]>()
+  for (const l of s.links) for (const [map, id] of [[linksTo, l.to], [linksFrom, l.from]] as const) { const list = map.get(id); if (list) list.push(l); else map.set(id, [l]) }
   const loeSpan = (a: PlanActivity, cal: WorkCalendar): { start: string; finish: string } => {
     const c = compileCalendar(cal)
     const starts: number[] = [], finishes: number[] = []
-    for (const l of s.links) {
-      if (l.to === a.id) {
-        const p = datesOf(l.from)
-        if (p) starts.push(l.type === 'SS' || l.type === 'SF' ? toDayNumber(p.start) : c.next(toDayNumber(p.finish) + 1))
-      } else if (l.from === a.id) {
-        const q = datesOf(l.to)
-        if (q) finishes.push(l.type === 'FF' || l.type === 'SF' ? toDayNumber(q.finish) : c.prev(toDayNumber(q.start) - 1))
-      }
+    for (const l of linksTo.get(a.id) ?? []) {
+      const p = datesOf(l.from)
+      if (p) starts.push(l.type === 'SS' || l.type === 'SF' ? toDayNumber(p.start) : c.next(toDayNumber(p.finish) + 1))
+    }
+    for (const l of linksFrom.get(a.id) ?? []) {
+      const q = l.to === a.id ? null : datesOf(l.to)
+      if (q) finishes.push(l.type === 'FF' || l.type === 'SF' ? toDayNumber(q.finish) : c.prev(toDayNumber(q.start) - 1))
     }
     const lo = a.levelOfEffort!
     const st = a.actualStart ? toDayNumber(a.actualStart) : starts.length ? Math.min(...starts) : toDayNumber(lo.start || s.projectStart)
@@ -271,7 +302,7 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
   if (mk) x += tag('Subject', `${mk.banner}. ${mk.designation.join('; ')}`, h)
   x += tag('CreationDate', `${String(s.generatedAt || '').slice(0, 10) || s.projectStart}T00:00:00`, h)
   x += tag('ScheduleFromStart', 1, h)
-  x += tag('StartDate', `${s.projectStart}T${dayStartTime(defaultCal)}`, h)
+  x += tag('StartDate', minute ? stampOf(s.projectStart, o?.projectStartAt, defaultCal, 'start') : `${s.projectStart}T${dayStartTime(defaultCal)}`, h)
   if (finish) x += tag('FinishDate', `${finish}T${dayEndTime(defaultCal)}`, h)
   x += tag('FYStartDate', 1, h)
   x += tag('CalendarUID', calUid.get(defaultCal.id) ?? 1, h)
@@ -280,7 +311,7 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
   x += tag('MinutesPerDay', Math.round(hpd0 * 60), h)
   x += tag('MinutesPerWeek', Math.round(hpd0 * 60 * Math.max(1, defaultCal.workDays.length)), h)
   x += tag('DaysPerMonth', 20, h)
-  if (s.dataDate) x += tag('StatusDate', `${s.dataDate}T${dayStartTime(defaultCal)}`, h)
+  if (s.dataDate) x += tag('StatusDate', minute ? stampOf(s.dataDate, o?.dataDateAt, defaultCal, 'start') : `${s.dataDate}T${dayStartTime(defaultCal)}`, h)
   x += tag('DefaultTaskType', 0, h)
   x += tag('DurationFormat', 7, h)
   x += tag('NewTasksEstimated', 0, h)
@@ -289,7 +320,7 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
   x += `${h}</ExtendedAttributes>\n`
 
   x += `${h}<Calendars>\n`
-  calendars.forEach((c, i) => { x += calendarXml(c, i + 1) })
+  calendars.forEach((c, i) => { x += calendarXml(c, i + 1, minute) })
   x += `${h}</Calendars>\n`
 
   const i = '      '
@@ -337,7 +368,7 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
     const hpd = cal.hoursPerDay || 8
     const loe = isLoe(a)
     const t = loe ? undefined : times[a.id]
-    const isMs = !loe && (a.type === 'milestone' || a.duration === 0)
+    const isMs = !loe && noDuration(a)
     const prog = progressOf(a, cal, s.dataDate)
     // Times of day follow the activity's calendar (the source's own working times). A start milestone
     // sits at the start of its day, a finish milestone (and any finish) at the end of its day.
@@ -355,6 +386,18 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
     const remDays = isMs ? 0 : span ? loeRemaining : prog.remaining
     const actDays = isMs ? 0 : span ? Math.max(0, loeDays - loeRemaining) : prog.actual
     const pct = span && prog.active ? (loeDays ? Math.max(0, Math.min(99, Math.round((100 * actDays) / loeDays))) : 0) : prog.pct
+    // To the minute (level of effort keeps its day span).
+    const xt = minute && !loe ? exactTimes(t) : null
+    const dur = minute && !loe ? exactDurations(a, cal) : null
+    const at = (day: string, exact: string | null | undefined, edge: 'start' | 'finish') =>
+      (minute && !loe ? stampOf(day, exact, cal, isMs ? msKind : edge) : `${day}T${edge === 'start' ? startAt : msEnd}`)
+    const doneMinutes = !dur ? 0 : prog.done ? dur.original : prog.active
+      ? Math.max(0, s.dataDate ? spanMinutes(cal, stamp(a.actualStart, a.actualStartAt, cal, 'start'), stamp(s.dataDate, o?.dataDateAt, defaultCal, 'start')) : dur.original - dur.remaining) : 0
+    const pctOf = !dur || !prog.active || !(doneMinutes + dur.remaining) ? pct : Math.max(0, Math.min(99, Math.round((100 * doneMinutes) / (doneMinutes + dur.remaining))))
+    const hoursOf = (minutes: number | undefined, days: number) => durationPT(minutes === undefined ? days * hpd : minutes / 60)
+    // MS Project holds work for another project with a constraint: the external early start, where the activity has none of its own.
+    const held = minute && !a.constraint && a.externalEarlyStart && !a.actualStart ? { type: 'SNET' as const, date: a.externalEarlyStart.slice(0, 10), at: a.externalEarlyStart } : null
+    const constraint = a.constraint ?? (minute && a.constraint2 && !DEADLINE_TYPES.has(a.constraint2.type) ? a.constraint2 : held)
     x += '    <Task>\n'
     x += tag('UID', uid, i)
     x += tag('ID', id, i)
@@ -367,61 +410,67 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
     x += tag('Priority', 500, i)
     const started = prog.done || prog.active
     const start = span?.start || (started && a.actualStart) || t?.earlyStart || a.actualStart || s.projectStart
-    x += tag('Start', `${start}T${startAt}`, i)
+    x += tag('Start', at(start, started && a.actualStart ? a.actualStartAt : xt?.es, 'start'), i)
     const fin = span?.finish || (prog.done && a.actualFinish) || t?.earlyFinish
-    if (fin) x += tag('Finish', `${fin}T${msEnd}`, i)
+    if (fin) x += tag('Finish', xt && !(prog.done && a.actualFinish) ? `${xt.ef}:00` : at(fin, a.actualFinishAt, 'finish'), i)
     // Duration is the original duration; RemainingDuration the true remaining (not capped at the
     // original); ActualDuration the work days from the actual start to the data date.
-    x += tag('Duration', durationPT(durDays * hpd), i)
+    x += tag('Duration', hoursOf(dur?.original, durDays), i)
     x += tag('DurationFormat', 7, i)
-    if (started) x += tag('ActualDuration', durationPT(actDays * hpd), i)
-    x += tag('RemainingDuration', durationPT(remDays * hpd), i)
-    x += tag('PercentComplete', pct, i)
+    if (started) x += tag('ActualDuration', hoursOf(dur ? doneMinutes : undefined, actDays), i)
+    x += tag('RemainingDuration', hoursOf(dur?.remaining, remDays), i)
+    x += tag('PercentComplete', pctOf, i)
     x += tag('Estimated', 0, i)
     x += tag('Milestone', isMs ? 1 : 0, i)
     x += tag('Summary', 0, i)
     if (t) x += tag('Critical', t.critical ? 1 : 0, i)
     else if (loe) x += tag('Critical', 0, i)
     if (t) {
-      x += tag('EarlyStart', `${t.earlyStart}T${startAt}`, i)
-      x += tag('EarlyFinish', `${t.earlyFinish}T${msEnd}`, i)
-      x += tag('LateStart', `${t.lateStart}T${startAt}`, i)
-      x += tag('LateFinish', `${t.lateFinish}T${msEnd}`, i)
-      x += tag('FreeSlack', Math.round(t.freeFloat * hpd * 600), i)
-      x += tag('TotalSlack', Math.round(t.totalFloat * hpd * 600), i)
+      x += tag('EarlyStart', xt ? `${xt.es}:00` : `${t.earlyStart}T${startAt}`, i)
+      x += tag('EarlyFinish', xt ? `${xt.ef}:00` : `${t.earlyFinish}T${msEnd}`, i)
+      x += tag('LateStart', xt ? `${xt.ls}:00` : `${t.lateStart}T${startAt}`, i)
+      x += tag('LateFinish', xt ? `${xt.lf}:00` : `${t.lateFinish}T${msEnd}`, i)
+      x += tag('FreeSlack', xt ? xt.freeFloat * 10 : Math.round(t.freeFloat * hpd * 600), i)
+      x += tag('TotalSlack', xt ? xt.totalFloat * 10 : Math.round(t.totalFloat * hpd * 600), i)
     }
-    if (started && a.actualStart) x += tag('ActualStart', `${a.actualStart}T${startAt}`, i)
-    if (prog.done && a.actualFinish) x += tag('ActualFinish', `${a.actualFinish}T${msEnd}`, i)
-    if (a.constraint) {
-      x += tag('ConstraintType', MSP_CONSTRAINT[a.constraint.type], i)
+    if (started && a.actualStart) x += tag('ActualStart', at(a.actualStart, a.actualStartAt, 'start'), i)
+    if (prog.done && a.actualFinish) x += tag('ActualFinish', at(a.actualFinish, a.actualFinishAt, 'finish'), i)
+    if (constraint) {
+      x += tag('ConstraintType', MSP_CONSTRAINT[constraint.type], i)
       x += tag('CalendarUID', calUid.get(cal.id) ?? -1, i)
-      x += tag('ConstraintDate', `${a.constraint.date}T${FINISH_TYPES.has(a.constraint.type) ? fi : st}`, i)
+      x += tag('ConstraintDate', minute ? stampOf(constraint.date, constraint.at, cal, FINISH_TYPES.has(constraint.type) ? 'finish' : 'start') : `${constraint.date}T${FINISH_TYPES.has(constraint.type) ? fi : st}`, i)
     } else {
       x += tag('ConstraintType', 0, i)
       x += tag('CalendarUID', calUid.get(cal.id) ?? -1, i)
     }
     const deadline = loe ? null : deadlineOf(a, isMs)
-    if (deadline) x += tag('Deadline', `${deadline}T${fi}`, i)
+    if (deadline) x += tag('Deadline', minute ? stampOf(deadline.slice(0, 10), deadline, cal, 'finish') : `${deadline}T${fi}`, i)
     const note = [loe ? 'Level of effort (P6 LOE): spans the work it is linked to.' : '', a.rationale?.summary || ''].filter(Boolean).join(' ')
     if (note) x += tag('Notes', note, i)
-    for (const l of s.links) {
-      if (l.to !== a.id) continue
+    for (const l of linksTo.get(a.id) ?? []) {
       const predUid = uidById.get(l.from)
       if (!predUid) continue
       x += `${i}<PredecessorLink>\n`
       x += tag('PredecessorUID', predUid, i + '  ')
       x += tag('Type', MSP_LINK_TYPE[l.type], i + '  ')
       x += tag('CrossProject', 0, i + '  ')
-      // LinkLag is in tenths of minutes; lag is in work days on the successor's calendar
-      x += tag('LinkLag', Math.round(l.lag * hpd * 600), i + '  ')
-      x += tag('LagFormat', 7, i + '  ')
+      // LinkLag is in tenths of minutes; lag is in work days on the successor's calendar, or in elapsed days (format 8)
+      if (minute) {
+        const own = lagCalendarFor(lagOptionOf(s, l), calOf(actById.get(l.from)?.calendarId), cal, defaultCal), clock = elapsedLagInto(l, own, cal, times[l.from], times[l.to])
+        const elapsed = lagOptionOf(s, l) === '24h' || clock !== null
+        x += tag('LinkLag', (clock ?? lagMinutesOn(l, own, elapsed ? own : cal, times[l.from])) * 10, i + '  ')
+        x += tag('LagFormat', elapsed ? 8 : 7, i + '  ')
+      } else {
+        x += tag('LinkLag', Math.round(l.lag * hpd * 600), i + '  ')
+        x += tag('LagFormat', 7, i + '  ')
+      }
       x += `${i}</PredecessorLink>\n`
     }
     if (a.baselineStart || a.baselineFinish) {
       x += `${i}<Baseline>\n${tag('Number', 0, i + '  ')}`
-      if (a.baselineStart) x += tag('Start', `${a.baselineStart}T${startAt}`, i + '  ')
-      if (a.baselineFinish) x += tag('Finish', `${a.baselineFinish}T${msEnd}`, i + '  ')
-      x += tag('Duration', durationPT(isMs ? 0 : a.duration * hpd), i + '  ')
+      if (a.baselineStart) x += tag('Start', at(a.baselineStart, null, 'start'), i + '  ')
+      if (a.baselineFinish) x += tag('Finish', at(a.baselineFinish, null, 'finish'), i + '  ')
+      x += tag('Duration', hoursOf(dur?.original, isMs ? 0 : a.duration), i + '  ')
       x += `${i}</Baseline>\n`
     }
     x += `${i}<ExtendedAttribute>\n${tag('FieldID', TEXT1_FIELD_ID, i + '  ')}${tag('Value', a.code, i + '  ')}${i}</ExtendedAttribute>\n`

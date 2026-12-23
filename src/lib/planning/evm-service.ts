@@ -98,7 +98,7 @@ export async function baselineBudgetFor(
 }
 
 /** The EVM input of one loaded update, measured against `baseline` (its own, or the series anchor's). */
-export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'baseline'>, cache: CostCache, embeddedOwner?: Pick<Schedule, 'id' | 'baselineMeta'> | null): Promise<EvmInput> {
+export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'baseline'> & Partial<Pick<Loaded, 'wbs'>>, cache: CostCache, embeddedOwner?: Pick<Schedule, 'id' | 'baselineMeta'> | null): Promise<EvmInput> {
   const { cost, stored } = await cache.cost(d.schedule.id)
   const current = cost ? costByCode(cost, d.activities) : null
   let owner: { cost: CostData | null; projectId: string | null } | null = null
@@ -109,7 +109,7 @@ export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'b
   const baselineBudget = await baselineBudgetFor(d.baseline, { cache, current, embeddedOwner: owner })
   return {
     scheduleId: d.schedule.id, version: d.schedule.version, dataDate: d.schedule.dataDate,
-    activities: d.activities, calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId,
+    activities: d.activities, wbs: d.wbs ? { nodes: d.wbs.nodes, fullCodes: d.schedule.sourceType === 'ms_xml' } : null, calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId,
     baseline: { source: d.baseline.source, header: d.baseline.header, starts: d.baseline.starts, finishes: d.baseline.finishes },
     cost: current, costMissing: cost ? null : stored || d.schedule.sourceType === 'generated' ? 'no_cost_data' : 'no_cost_file',
     baselineBudget,
@@ -120,10 +120,9 @@ export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'b
  * Earned value of one upload (with its resolved baseline), with the between-update checks against the
  * previous period's upload of the series (a same-data-date reissue is not a previous period).
  */
-export async function loadScheduleEvm(orgId: string, id: string, opts: { basis?: ScheduleBasis } = {}): Promise<{ data: Loaded; evm: EvmAnalysis } | null> {
+export async function loadScheduleEvm(orgId: string, id: string, opts: { basis?: ScheduleBasis } = {}, cache = new CostCache(orgId)): Promise<{ data: Loaded; evm: EvmAnalysis } | null> {
   const data = await loadScheduleData(id, orgId, opts)
   if (!data) return null
-  const cache = new CostCache(orgId)
   let prior: EvmInput['prior'] = null
   const s = data.schedule
   if (s.projectKey && s.dataDate) {
@@ -136,7 +135,7 @@ export async function loadScheduleEvm(orgId: string, id: string, opts: { basis?:
       // Each file's own copy of an embedded P6 baseline supplies its budget (so a changed copy is caught).
       const pin = await evmInputFor(pm, cache, pm.schedule.baselineMeta?.embedded ? null : s)
       const pe = computeEvm(pin)
-      if (pe.metrics) prior = { version: pe.version, dataDate: pe.dataDate, bac: pe.metrics.bac, baselineHeader: pe.baseline.header, baselineBudgetByCode: pe.baselineBudgetByCode }
+      if (pe.metrics) prior = { version: pe.version, dataDate: pe.dataDate, bac: pe.metrics.bac, baselineHeader: pe.baseline.header, baselineSource: pe.baseline.source === 'file' ? 'file' : null, baselineBudgetByCode: pe.baselineBudgetByCode }
     }
   }
   const input = await evmInputFor(data, cache)
@@ -156,7 +155,7 @@ export async function evmSeriesFrom(orgId: string, updates: Loaded[], anchorId: 
 }
 
 /** Earned value per update of the series of `schedule`, against the anchor's baseline, reissues superseded. */
-export async function loadEvmSeries(orgId: string, schedule: Pick<Schedule, 'id' | 'projectKey'>, opts: { basis?: ScheduleBasis } = {}): Promise<{ series: EvmSeries; truncated: boolean; total: number; updates: Loaded[] }> {
+export async function loadEvmSeries(orgId: string, schedule: Pick<Schedule, 'id' | 'projectKey'>, opts: { basis?: ScheduleBasis } = {}, cache?: CostCache): Promise<{ series: EvmSeries; truncated: boolean; total: number; updates: Loaded[] }> {
   const { updates, truncated, total } = await loadSeriesUpdates(orgId, schedule, opts)
-  return { series: await evmSeriesFrom(orgId, updates, schedule.id), truncated, total, updates }
+  return { series: await evmSeriesFrom(orgId, updates, schedule.id, cache), truncated, total, updates }
 }

@@ -9,6 +9,7 @@
 import { askText } from '@/components/AskText'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { fmtDate } from '@/lib/format'
+import { num2 } from '@/lib/figures'
 import { Hint, Alert, Button, inputClass, postJson } from './ui'
 import { Disclosure } from './Disclosure'
 import type { HistogramBar, HistogramBucket, OverAllocationPeriod, ResourceAnalysis, ResourceSummary } from '@/lib/analysis/resources'
@@ -33,17 +34,19 @@ export function ResourcesPanel({ kind, id, canEdit }: { kind: 'schedule' | 'plan
 
   // Figures belong to one schedule or plan: a different one starts empty.
   useEffect(() => { setData(null) }, [base])
+  // Only the day view asks for one resource; the other views answer with every histogram, so choosing one asks nothing new.
+  const asked = bucket === 'day' ? selected : null
   useEffect(() => {
     let live = true
     setLoading(true); setError('')
-    const q = new URLSearchParams({ bucket, ...(basis === 'scenario' ? { basis } : {}), ...(selected && bucket === 'day' ? { resource: selected } : {}), ...(Object.keys(staffing).length ? { availability: JSON.stringify(staffing) } : {}) })
+    const q = new URLSearchParams({ bucket, ...(basis === 'scenario' ? { basis } : {}), ...(asked ? { resource: asked } : {}), ...(Object.keys(staffing).length ? { availability: JSON.stringify(staffing) } : {}) })
     fetch(`${base}?${q}`).then(async r => {
       const d = await r.json().catch(() => ({}))
       if (!live) return
       if (!r.ok) setError(d.error || 'Could not load the resource analysis.'); else setData(d)
     }).catch(() => live && setError('Network error. Check your connection and try again.')).finally(() => live && setLoading(false))
     return () => { live = false }
-  }, [base, bucket, basis, selected, staffing, refresh])
+  }, [base, bucket, basis, asked, staffing, refresh])
 
   const resources = useMemo(() => data?.resources ?? [], [data])
   const current = resources.find(r => r.id === selected) ?? resources.find(r => r.overAllocatedDays > 0) ?? resources[0] ?? null
@@ -348,17 +351,16 @@ function Leveling({ base, kind, canEdit, hasLogic, staffing, selected, bucket, l
   const remove = async () => {
     const why = await askText({ title: 'Remove the leveled scenario', label: 'Reason (kept in the audit log)', required: true, confirmLabel: 'Remove' })
     if (!why) return
-    const res = await fetch(`${base}/level?reason=${encodeURIComponent(why)}`, { method: 'DELETE' })
-    const d = await res.json().catch(() => ({}))
-    if (!res.ok) setErr(d.error || 'Could not remove the leveled scenario.')
-    else { setMsg(`Leveled scenario removed (${d.reverted} edit(s) reverted).`); onSaved() }
+    const r = await postJson(`${base}/level?reason=${encodeURIComponent(why)}`, {}, 'DELETE')
+    if (!r.ok) setErr(r.data.error || 'Could not remove the leveled scenario.')
+    else { setMsg(`Leveled scenario removed (${r.data.reverted} edit(s) reverted).`); onSaved() }
   }
   const res = preview?.result
   return (
     <Disclosure tone="card" title="Resource leveling" meta={levelingEdits > 0 ? `leveled scenario saved (${levelingEdits} edits)` : undefined}>
       {!hasLogic ? <p className="text-body text-warm-600">This schedule has no activity relationships, so it cannot be recalculated to level resources.</p> : (
         <>
-          <Hint label="How leveling works" className="mb-2">Delays not-started work so no resource is over its limit. Priority: least total float keeps the resource, then the earliest late start, then the activity ID. Work in progress, actuals, the data date and constraints are never moved. Delays become Start On or After dates in a scenario labelled “Leveled scenario”; the schedule as submitted is unchanged.</Hint>
+          <Hint label="How leveling works" className="mb-2">Delays not-started work so no resource is over its limit. Priority: least total float keeps the resource, then the earliest late start, then the activity ID. No activity waits longer than its own total float unless you allow the finish to extend. Work in progress, actuals, the data date and constraints are never moved. Delays become Start On or After dates in a scenario labelled “Leveled scenario”; the schedule as submitted is unchanged.</Hint>
           <fieldset className="flex flex-wrap items-center gap-4 text-body text-warm-700">
             <legend className="sr-only">Leveling mode</legend>
             <label><input type="radio" name="lv-mode" checked={mode === 'level'} onChange={() => setMode('level')} /> Level (within float first)</label>
@@ -406,18 +408,18 @@ function LevelingResults({ p }: { p: Preview }) {
         {!r.delays.length ? <p className="text-warm-600">No activity needs to wait.</p> : (
           <div tabIndex={0} role="region" aria-label="Activities moved by leveling (scrolls sideways on small screens)" className="overflow-x-auto"><table className="w-full text-body [&_th]:text-caption">
             <thead><tr className="text-left text-caption font-medium text-warm-600 border-b border-warm-200">
-              <th scope="col" className="py-1 pr-3">Activity</th><th scope="col" className="pr-3">Start before</th><th scope="col" className="pr-3">Start after</th><th scope="col" className="pr-3 text-right">Delay (work days)</th><th scope="col" className="pr-3">Within float</th><th scope="col">Resources</th>
+              <th scope="col" className="py-1 pr-3">Activity</th><th scope="col" className="pr-3">Start before</th><th scope="col" className="pr-3">Start after</th><th scope="col" className="pr-3 text-right">Delay (work days)</th><th scope="col" className="pr-3 text-right">Total float before</th><th scope="col" className="pr-3 text-right">After</th><th scope="col" className="pr-3">Within float</th><th scope="col">Resources</th>
             </tr></thead>
             <tbody>{r.delays.map(d => (
               <tr key={d.activityId} className="border-b border-warm-200">
                 <td className="py-1 pr-3"><span className="font-medium text-ink">{d.code}</span> {d.name}</td>
                 <td className="pr-3 tabular-nums">{fmtDate(d.fromStart)}</td><td className="pr-3 tabular-nums">{fmtDate(d.toStart)}</td>
-                <td className="pr-3 text-right tabular-nums">{d.workDays}</td><td className="pr-3">{d.withinFloat ? 'Yes' : 'No — moves later work'}</td><td>{d.resources.join(', ')}</td>
+                <td className="pr-3 text-right tabular-nums">{d.workDays}</td><td className="pr-3 text-right tabular-nums">{num2(d.floatBefore)}</td><td className="pr-3 text-right tabular-nums">{d.floatAfter == null ? '—' : num2(d.floatAfter)}</td><td className="pr-3">{d.withinFloat ? 'Yes' : 'No — moves later work'}</td><td>{d.resources.join(', ')}</td>
               </tr>
             ))}</tbody>
           </table></div>
         )}
-        {r.knockOn.length > 0 && <p className="text-caption text-warm-600 mt-1">Moved by logic as a result: {r.knockOn.slice(0, 15).map(k => `${k.code} (+${k.calendarDays}d)`).join(', ')}{r.knockOn.length > 15 ? ', …' : ''}</p>}
+        {r.knockOn.length > 0 && <p className="text-caption text-warm-600 mt-1">Moved by logic as a result, in work days: {r.knockOn.slice(0, 15).map(k => `${k.code} (+${k.workDays})`).join(', ')}{r.knockOn.length > 15 ? ', …' : ''}</p>}
       </div>
       {r.unresolved.length > 0 && (
         <div><h5 className="font-semibold text-ink mb-1">Not resolved</h5>

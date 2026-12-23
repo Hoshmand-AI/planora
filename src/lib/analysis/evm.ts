@@ -32,11 +32,13 @@
 // compliance determination. Dates in text are MM/DD/YYYY. Pure, so it is unit tested.
 
 import type { Activity } from '@/lib/db'
-import type { WorkCalendar } from '@/lib/planning/types'
+import type { WbsNode, WorkCalendar } from '@/lib/planning/types'
+import { leadLevel, lineage, nodeLabel, placeNodes, type PlacedNode } from '@/lib/export/wbs'
 import type { BaselineSource } from './baseline'
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber } from '@/lib/planning/calendar'
 import type { ActivityCostRecord, CostSourceKind, EvPercentType } from '@/lib/parsers/costs'
 import { fmtDate } from '@/lib/format'
+import { mdText } from '@/lib/md-text'
 import { seriesPeriods } from './windows'
 import { EVM_PRINCIPLE_NOTE, fmtMoney, percentTypeLabel } from './evm-format'
 
@@ -142,7 +144,9 @@ export interface EvmInput {
   version: string
   dataDate: string | null
   /** Activities with the resolved baseline's dates applied (applyBaseline) */
-  activities: Pick<Activity, 'id' | 'activityId' | 'name' | 'wbs' | 'activityType' | 'status' | 'percentComplete' | 'actualStart' | 'actualFinish' | 'baselineStart' | 'baselineFinish' | 'calendarId'>[]
+  activities: Pick<Activity, 'id' | 'activityId' | 'name' | 'wbs' | 'activityType' | 'status' | 'percentComplete' | 'actualStart' | 'actualFinish' | 'baselineStart' | 'baselineFinish' | 'calendarId' | 'wbsId'>[]
+  /** The file's WBS; without nodes the rows follow the activities' WBS path text. `fullCodes`: see GeneratedSchedule.sourceWbs */
+  wbs?: { nodes: WbsNode[]; fullCodes?: boolean } | null
   calendars: WorkCalendar[]
   defaultCalendarId: string | null
   baseline: { source: BaselineSource; header: string; starts?: Record<string, string>; finishes?: Record<string, string> }
@@ -153,7 +157,7 @@ export interface EvmInput {
   /** The designated baseline's budget per activity code; null when the baseline carries none */
   baselineBudget: { byCode: Record<string, number>; basis: string } | null
   /** The previous update of the series (not superseded), for the between-update checks */
-  prior?: { version: string; dataDate: string | null; bac: number | null; baselineHeader: string; baselineBudgetByCode: Record<string, number> } | null
+  prior?: { version: string; dataDate: string | null; bac: number | null; baselineHeader: string; /** Which baseline it was (source and upload), so new wording for the same one is not a re-designation */ baselineSource?: string | null; baselineBudgetByCode: Record<string, number> } | null
 }
 
 const round = (n: number, p = 2) => Math.round(n * 10 ** p) / 10 ** p
@@ -379,17 +383,28 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
     }
     const pd = tp.f0 + 1 - tp.s0
     const spiT = ratio(es, at)
-    const ieacT = spiT ? round(pd / spiT, 1) : null
+    // The unrounded index, as for the cost forecasts; one that rounds to 0 gives no forecast.
+    const ieacT = spiT ? round((pd * at) / es, 1) : null
     earnedSchedule = {
       baselineStart: fromDayNumber(tp.s0), baselineFinish: fromDayNumber(tp.f0), pd, es: round(es, 2), at, esDate: fromDayNumber(tp.s0 + Math.max(0, Math.ceil(es) - 1)),
       spiT, svT: round(es - at, 1), ieacT, forecastFinish: ieacT != null ? fromDayNumber(tp.s0 + Math.ceil(ieacT) - 1) : null,
     }
   }
 
-  // WBS roll-up (every level of the WBS path).
+  // WBS roll-up at every level: the file's own nodes in its order, told apart by id, or the levels of the path text.
+  const placed = placeNodes(input.wbs?.nodes ?? [], input.wbs?.fullCodes)
+  const nodeOf = (a: { wbsId?: string | null }) => (a.wbsId ? placed.get(a.wbsId) : undefined)
+  const fromFile = work.some(nodeOf)
+  const lead = leadLevel(work.map(nodeOf).filter((n): n is PlacedNode => !!n))
+  const levelsOf = (i: number) => {
+    if (!fromFile) return wbsNodes(rows[i].wbs)
+    const n = nodeOf(work[i])
+    // Below the lead level the table has one row that repeats the totals: it is left out unless it holds work of its own.
+    return n ? lineage(n).slice(lead - 1).map(x => ({ key: x.id, label: nodeLabel(x), level: x.level - lead })) : wbsNodes('')
+  }
   const wbsMap = new Map<string, EvmWbsRow>()
-  for (const r of rows) {
-    for (const n of wbsNodes(r.wbs)) {
+  for (const [i, r] of rows.entries()) {
+    for (const n of levelsOf(i)) {
       const w = wbsMap.get(n.key) ?? { key: n.key, label: n.label, level: n.level, activities: 0, bac: 0, pv: 0, ev: 0, ac: ac == null ? null : 0, sv: 0, cv: null, spi: null, cpi: null }
       if (n.label.length > w.label.length) w.label = n.label
       w.activities++
@@ -400,10 +415,11 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
       wbsMap.set(n.key, w)
     }
   }
+  const place = new Map([...placed.keys()].map((id, i) => [id, i]))
   const wbs = [...wbsMap.values()].map(w => ({
     ...w, bac: round(w.bac), pv: round(w.pv), ev: round(w.ev), ac: w.ac == null ? null : round(w.ac),
     sv: round(w.ev - w.pv), cv: w.ac == null ? null : round(w.ev - w.ac), spi: ratio(w.ev, w.pv), cpi: w.ac == null ? null : ratio(w.ev, w.ac),
-  })).sort((x, y) => x.key.localeCompare(y.key))
+  })).sort((x, y) => (fromFile ? (place.get(x.key) ?? Infinity) - (place.get(y.key) ?? Infinity) || 0 : x.key.localeCompare(y.key)))
 
   // Cumulative PV curve: weekly (coarser for long projects), plus the data date and the baseline finish.
   const span = tp.f0 + 1 - tp.s0
@@ -433,6 +449,12 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
   }
 }
 
+/** Whether another baseline is measured against than before. A file's own baseline dates stay the same designation whatever they are called. */
+function baselineRedesignated(prior: NonNullable<EvmInput['prior']>, now: EvmInput['baseline']): boolean {
+  if (prior.baselineSource === 'file' && now.source === 'file') return false
+  return prior.baselineHeader !== now.header
+}
+
 /** Integrity checks oriented to ANSI/EIA-748 principles (data checks, not a compliance determination). */
 export function evmChecks(input: EvmInput, rows: EvmActivityRow[], bac: number): EvmCheck[] {
   const cost = input.cost!
@@ -444,7 +466,7 @@ export function evmChecks(input: EvmInput, rows: EvmActivityRow[], bac: number):
   // 1. Baseline budget changed vs the prior update's baseline, with no recorded revision (same baseline designation).
   const prior = input.prior
   if (!prior) check('baseline_budget_changed', 'Baseline budget changed without a recorded revision', 'Baseline control: changes to the performance measurement baseline are made through a recorded revision.', [], '', '', 'Needs an earlier update of this project to compare with.')
-  else if (prior.baselineHeader !== input.baseline.header) {
+  else if (baselineRedesignated(prior, input.baseline)) {
     check('baseline_budget_changed', 'Baseline budget changed without a recorded revision', 'Baseline control: changes to the performance measurement baseline are made through a recorded revision.', [], '', `The baseline was re-designated since ${prior.version} (from "${prior.baselineHeader.replace(/^Baseline:\s*/, '')}"): a recorded revision, so budget changes are expected.`)
   } else {
     const codes = new Set([...Object.keys(prior.baselineBudgetByCode), ...Object.keys(input.baselineBudget?.byCode ?? {})])
@@ -469,7 +491,7 @@ export function evmChecks(input: EvmInput, rows: EvmActivityRow[], bac: number):
   else {
     const same = Math.abs(prior.bac - bac) < 0.005
     out.push({ id: 'bac_mismatch', title: 'BAC changed between updates', principle: 'Budget at completion is stable unless the baseline is revised.', result: same ? 'pass' : 'flag',
-      detail: same ? `BAC equals ${prior.version}'s (${fmtMoney(bac, cost.currency)}).` : `BAC is ${fmtMoney(bac, cost.currency)}; it was ${fmtMoney(prior.bac, cost.currency)} in ${prior.version} (${bac > prior.bac ? '+' : '−'}${fmtMoney(Math.abs(bac - prior.bac), cost.currency)})${prior.baselineHeader !== input.baseline.header ? ', after the baseline was re-designated' : ', with the same baseline designation'}.`,
+      detail: same ? `BAC equals ${prior.version}'s (${fmtMoney(bac, cost.currency)}).` : `BAC is ${fmtMoney(bac, cost.currency)}; it was ${fmtMoney(prior.bac, cost.currency)} in ${prior.version} (${bac > prior.bac ? '+' : '−'}${fmtMoney(Math.abs(bac - prior.bac), cost.currency)})${baselineRedesignated(prior, input.baseline) ? ', after the baseline was re-designated' : ', with the same baseline designation'}.`,
       activityCodes: [] })
   }
   // 6. Negative values.
@@ -509,7 +531,7 @@ export function evmSeries(updates: { input: EvmInput }[]): EvmSeries {
   let prev: EvmAnalysis | null = null
   let latest: EvmAnalysis | null = null
   for (const u of used) {
-    const r: EvmAnalysis = computeEvm({ ...u.input, prior: prev && prev.metrics ? { version: prev.version, dataDate: prev.dataDate, bac: prev.metrics.bac, baselineHeader: prev.baseline.header, baselineBudgetByCode: prev.baselineBudgetByCode } : null })
+    const r: EvmAnalysis = computeEvm({ ...u.input, prior: prev && prev.metrics ? { version: prev.version, dataDate: prev.dataDate, bac: prev.metrics.bac, baselineHeader: prev.baseline.header, baselineSource: prev.baseline.source === 'file' ? 'file' : null, baselineBudgetByCode: prev.baselineBudgetByCode } : null })
     const m = r.metrics
     points.push({ scheduleId: r.scheduleId, version: r.version, dataDate: r.dataDate, status: r.status, bac: m?.bac ?? null, pv: m?.pv ?? null, ev: m?.ev ?? null, ac: m?.ac ?? null, sv: m?.sv ?? null, cv: m?.cv ?? null, spi: m?.spi ?? null, cpi: m?.cpi ?? null, spiT: r.earnedSchedule?.spiT ?? null, eacCpi: m?.eacCpi ?? null })
     if (r.metrics) prev = r
@@ -531,7 +553,7 @@ export function evmMarkdown(e: EvmAnalysis | null | undefined, trend?: EvmTrendP
   if (!e || e.status === 'not_available' || !e.metrics) return []
   const m = e.metrics
   const $ = (n: number | null | undefined) => fmtMoney(n, e.currency)
-  const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/')
+  const cell = (v: unknown) => mdText(String(v ?? '—').replace(/\s+/g, ' '))
   const t = (head: string[], rows: unknown[][]) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n')
   const es = e.earnedSchedule
   const flagged = e.checks.filter(c => c.result === 'flag')
@@ -557,7 +579,7 @@ export function evmMarkdown(e: EvmAnalysis | null | undefined, trend?: EvmTrendP
         ['Earned schedule ES / actual time AT', `${es.es} / ${es.at} cd`, `Work done was planned by ${fmtDate(es.esDate)}`],
         ['SPI(t) = ES ÷ AT', fmtIdx(es.spiT), 'Time-based schedule efficiency'],
         ['SV(t) = ES − AT', `${es.svT > 0 ? '+' : ''}${es.svT} cd`, es.svT < 0 ? 'Calendar days behind the baseline plan' : 'At or ahead of the baseline plan'],
-        ['IEAC(t) (planned duration ÷ SPI(t))', es.forecastFinish ? `${fmtDate(es.forecastFinish)} (${es.ieacT} cd)` : '—', `Baseline finish ${fmtDate(es.baselineFinish)}`],
+        ['IEAC(t) (planned duration ÷ unrounded SPI(t))', es.forecastFinish ? `${fmtDate(es.forecastFinish)} (${es.ieacT} cd)` : '—', `Baseline finish ${fmtDate(es.baselineFinish)}`],
       ] : []),
     ]), '',
     `Methods. BAC: ${e.methods.bac} PV: ${e.methods.pv} EV: ${e.methods.ev} AC: ${e.methods.ac}`, '',

@@ -59,6 +59,8 @@ type AddInput = {
   count?: number
   example?: string | null
   examples?: (string | null | undefined)[]
+  /** A guess that changes dates or durations across the file: listed before the other records of its severity */
+  lead?: boolean
 }
 
 /**
@@ -67,6 +69,7 @@ type AddInput = {
  */
 export class ExceptionCollector {
   private readonly records = new Map<string, ExceptionRecord>()
+  private readonly leads = new Set<ExceptionRecord>()
   constructor(readonly direction: ExceptionDirection, readonly format: string) {}
 
   add(r: AddInput): void {
@@ -76,6 +79,7 @@ export class ExceptionCollector {
       rec = { direction: this.direction, format: this.format, severity: r.severity, entity: r.entity, field: r.field, count: 0, examples: [], disposition: r.disposition, message: r.message }
       this.records.set(key, rec)
     } else if (rank(r.severity) > rank(rec.severity)) rec.severity = r.severity
+    if (r.lead) this.leads.add(rec)
     rec.count += r.count ?? 1
     for (const ex of [r.example, ...(r.examples || [])]) {
       if (ex == null || ex === '') continue
@@ -88,7 +92,7 @@ export class ExceptionCollector {
 
   report(): ExceptionReport {
     const records = Array.from(this.records.values()).filter(r => r.count > 0)
-    records.sort((a, b) => rank(b.severity) - rank(a.severity) || EXCEPTION_ENTITIES.indexOf(a.entity) - EXCEPTION_ENTITIES.indexOf(b.entity) || a.field.localeCompare(b.field))
+    records.sort((a, b) => rank(b.severity) - rank(a.severity) || Number(this.leads.has(b)) - Number(this.leads.has(a)) || EXCEPTION_ENTITIES.indexOf(a.entity) - EXCEPTION_ENTITIES.indexOf(b.entity) || a.field.localeCompare(b.field))
     return { direction: this.direction, format: this.format, records }
   }
 }
@@ -151,16 +155,4 @@ export function asExceptionReport(v: unknown): ExceptionReport | null {
   const o = v as Partial<ExceptionReport>
   if (!Array.isArray(o.records)) return null
   return { direction: o.direction === 'export' ? 'export' : 'import', format: String(o.format ?? ''), records: o.records.filter(r => r && typeof r === 'object' && typeof (r as ExceptionRecord).count === 'number') as ExceptionRecord[] }
-}
-
-/** Merge reports of the same direction (e.g. the import report carried into an export report). */
-export function mergeReports(direction: ExceptionDirection, format: string, ...reports: (ExceptionReport | null | undefined)[]): ExceptionReport {
-  const c = new ExceptionCollector(direction, format)
-  for (const rep of reports) for (const r of rep?.records || []) c.add({ ...r, examples: r.examples })
-  return c.report()
-}
-
-/** True when a rounded value differs from the exact one by more than floating-point noise. */
-export function wasRounded(exact: number, rounded: number): boolean {
-  return Math.abs(exact - rounded) > 1e-6
 }

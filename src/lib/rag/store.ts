@@ -215,11 +215,19 @@ export async function exportDocuments(orgId: string) {
   const docs = (await query(`SELECT * FROM project_documents WHERE org_id=$1 AND deleted_at IS NULL ORDER BY created_at`, [orgId])).rows.map(rowToDocument)
   const chunks = (await query(`SELECT document_id, ordinal, page, page_end, section, heading, text, flagged, flag_reasons FROM document_chunks WHERE org_id=$1 ORDER BY document_id, ordinal`, [orgId])).rows
   const reviews = (await query(`SELECT document_id, requirement_key, kind, status, user_id, created_at FROM document_requirement_reviews WHERE org_id=$1`, [orgId])).rows
+  const byDocument = <T extends { document_id?: unknown }>(rows: T[]) => { const m = new Map<unknown, T[]>(); for (const r of rows) { const list = m.get(r.document_id); if (list) list.push(r); else m.set(r.document_id, [r]) } return m }
+  const chunksOf = byDocument(chunks), reviewsOf = byDocument(reviews)
   return docs.map(d => ({
     ...d,
-    passages: chunks.filter(c => c.document_id === d.id).map(c => ({ ordinal: c.ordinal, page: c.page, pageEnd: c.page_end, section: c.section, heading: c.heading, text: c.text, flagged: c.flagged, flagReasons: c.flag_reasons })),
-    requirementReviews: reviews.filter(r => r.document_id === d.id).map(r => ({ key: r.requirement_key, kind: r.kind, status: r.status, userId: r.user_id, at: iso(r.created_at) })),
+    passages: (chunksOf.get(d.id) ?? []).map(c => ({ ordinal: c.ordinal, page: c.page, pageEnd: c.page_end, section: c.section, heading: c.heading, text: c.text, flagged: c.flagged, flagReasons: c.flag_reasons })),
+    requirementReviews: (reviewsOf.get(d.id) ?? []).map(r => ({ key: r.requirement_key, kind: r.kind, status: r.status, userId: r.user_id, at: iso(r.created_at) })),
   }))
+}
+
+/** Whether any document of the organization, deleted ones included, records this object as its kept original. */
+export async function originalIsRecorded(orgId: string, kept: { connectionId: string; objectKey: string }): Promise<boolean> {
+  const res = await query('SELECT 1 FROM project_documents WHERE org_id=$1 AND storage_connection_id=$2 AND object_key=$3 LIMIT 1', [orgId, kept.connectionId, kept.objectKey])
+  return res.rows.length > 0
 }
 
 /** Where a document's original file is kept (the firm's cloud storage) and where it was imported from. */

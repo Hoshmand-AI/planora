@@ -6,7 +6,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, MapPin, Trash2, X } from 'lucide-react'
-import { digitsFont } from '@/app/fonts/digits'
 import { Alert } from '@/components/ui'
 import { AerialMap, PlanView, type GeoMark, type PlanMark } from './PlanCanvas'
 import { accuracyLabel, currentPosition, resizePlanImage } from '@/lib/site/client'
@@ -165,7 +164,7 @@ export function PlanSetup({ scheduleId, plans, imagery, initialPlanId, onChanged
   const primary = 'pressable inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent-600 hover:bg-accent-700 px-4 h-11 text-body font-semibold text-white'
 
   return createPortal(
-    <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 md:p-8 flex justify-center items-start`} onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <div className="font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 md:p-8 flex justify-center items-start" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="relative w-full min-h-full md:min-h-0 md:max-w-3xl bg-white md:rounded-2xl md:border md:border-warm-200 p-5 md:p-6">
         <button ref={closeBtn} type="button" onClick={onClose} disabled={busy} aria-label="Close" className="absolute right-3 top-3 inline-flex items-center justify-center w-10 h-10 rounded-lg text-ink hover:bg-warm-100"><X size={18} aria-hidden="true" /></button>
         <h2 id={titleId} className="text-heading font-semibold text-ink pr-10">Drawings</h2>

@@ -54,17 +54,6 @@ module.exports = {
           600: '#4D4D4D',
           700: '#363636',
         },
-        // Legacy aliases so existing class names don't break
-        surface: {
-          50:  '#F9F9F9',
-          100: '#F3F3F3',
-          200: '#EDEDED',
-          300: '#D9D9D9',
-          400: '#666666',
-          500: '#5C5C5C',
-          600: '#4D4D4D',
-          700: '#363636',
-        },
         status: {
           'on-track':     '#2F7358',
           // Needs attention: the palette's deep blue (no amber in the RunF9 palette); distinct from at-risk red and on-track green.
@@ -90,10 +79,5 @@ module.exports = {
       },
     },
   },
-  plugins: [
-    // `cols:` applies on a wide screen only while an ancestor has data-cols="on": the Schedule's optional date columns.
-    ({ addVariant }) => addVariant('cols', '@media (min-width: 1280px) { [data-cols="on"] & }'),
-    // `wide:` is the other half: a wide screen with those columns hidden, where the name column can be roomier.
-    ({ addVariant }) => addVariant('wide', '@media (min-width: 1280px) { [data-cols="off"] & }'),
-  ],
+  plugins: [],
 }

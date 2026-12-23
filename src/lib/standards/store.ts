@@ -50,7 +50,8 @@ export async function saveStandardsRun(o: { orgId: string; userId: string; basis
   const id = randomUUID()
   const s = o.run.subject
   const res = await query(`INSERT INTO standards_runs (id, org_id, subject_type, schedule_id, plan_id, subject_version, frameworks, framework_versions, engine_version, rules_version, thresholds, basis, results, summary, created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`, [
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    RETURNING id, subject_type, schedule_id, plan_id, subject_version, frameworks, framework_versions, engine_version, rules_version, basis, summary, created_by, created_at`, [
     id, o.orgId, s.kind, s.kind === 'schedule' ? s.id : null, s.kind === 'plan' ? s.id : null, s.version ?? null,
     o.run.frameworks.map(f => f.framework), JSON.stringify(Object.fromEntries(o.run.frameworks.map(f => [f.framework, f.frameworkVersion]))),
     o.run.engineVersion, o.run.rulesVersion, JSON.stringify(o.thresholds), o.basis, JSON.stringify(o.run), JSON.stringify(summarizeRun(o.run)), o.userId,

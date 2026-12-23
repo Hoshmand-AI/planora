@@ -3,8 +3,7 @@
 import { AskTextHost } from '@/components/AskText'
 import { useState, useEffect, createContext, useContext, useCallback, useRef, Suspense, Fragment } from 'react'
 import type { DataLocation } from '@/lib/server/data-location'
-import { FileSourcePicker } from '@/components/FileSourcePicker'
-import { Disclosure } from '@/components/Disclosure'
+import { UploadDialog, type UploadTarget } from '@/components/UploadDialog'
 import Link from 'next/link'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import {
@@ -17,26 +16,33 @@ import {
   LayoutDashboard,
   CalendarRange,
   Activity,
+  Download,
   FolderOpen,
   Camera,
   Layers,
+  LifeBuoy,
 } from 'lucide-react'
+import type { ScheduleOptions } from '@/lib/planning/types'
 import { fmtDate } from '@/lib/format'
+import { onePerProject, toldApartBy } from '@/lib/project-id'
 import { siteCaptureEnabled } from '@/lib/site/capture'
-import { PROJECT_TYPES, PROJECT_TYPE_LABELS } from '@/lib/planning/types'
 import { Logo } from '@/components/Logo'
-import { WorkspaceSelect } from '@/components/WorkspaceSelect'
+import { useLayoutTitle } from '@/components/usePageTitle'
 import { PROVIDER_LABEL, type ProviderName } from '@/lib/llm/gateway'
-import { ImportExceptions } from '@/components/ImportExceptions'
+import { ExportMenu } from '@/components/ExportMenu'
 import { MoreMenu } from '@/components/MoreMenu'
-import { digitsFont } from '../fonts/digits'
-import { tooLargeMessage } from '@/lib/upload-limit'
-import type { ExceptionReport } from '@/lib/parsers/exceptions'
+import { SampleTag } from '@/components/DataCenterSample'
+import { openAfterUpload } from '@/lib/planning/upload-rules'
+import { HelpPanel, NewDot, useHelp } from '@/components/HelpPanel'
+import { isSampleKey } from '@/lib/planning/sample-key'
+import type { UploadLimits } from '@/lib/upload-client'
+import type { BriefAlert } from '@/lib/analysis/project-watch'
+import { useBringUpToDate } from '@/components/useBringUpToDate'
 
 /* ─── Types ─────────────────────────────────────────── */
 interface User     { id: string; email: string; name: string; plan: string; role?: string }
 interface Schedule {
-  id: string; name: string; version: string; activityCount: number
+  id: string; name: string; version: string; activityCount: number; relationshipCount: number
   uploadedAt: string; varianceDays: number | null; criticalCount: number
   percentComplete: number; sourceType: string
   projectStart: string | null; projectFinish: string | null; dataDate: string | null
@@ -44,7 +50,16 @@ interface Schedule {
   inHistory?: boolean
   classification?: string | null
   uploadOrigin?: string | null
+  options?: ScheduleOptions | null; dataDateEntered?: boolean
+  /** Stored by an earlier version and being brought up to date: no dates or status yet */
+  updating?: boolean
+  /** The same, but marked classified on the cloud service: never brought up to date here */
+  notProcessed?: boolean
   historyOverride?: boolean
+  /** The P6 Project ID, where the name is P6's project name */
+  projectCode?: string | null
+  /** Update series key (the file's project ID) */
+  projectKey?: string | null; workspaceId?: string | null
 }
 
 interface AppContextType {
@@ -57,18 +72,22 @@ interface AppContextType {
   refreshMetrics: () => Promise<void>
   /** The open project's numbers could not be loaded (metrics is null): pages say so instead of waiting forever */
   metricsError: boolean
+  /** The daily brief on the page tells the Overview tab how many things need action */
+  reportAlerts: (scheduleId: string, alerts: Pick<BriefAlert, 'level'>[]) => void
   /** Organization the user belongs to */
   org: { id: string; name: string; dataLocation?: DataLocation } | null
   /** What the user's role allows (read, plan.write, schedule.write, plan.review, …) */
   can: (permission: string) => boolean
   /** Opens the upload dialog (empty states use it as their one action); without upload rights it opens Build */
   openUpload: () => void
+  /** Which AI model answers, if any (GET /api/system); null until it is known */
+  llm: LlmStatus | null
 }
 
 const AppContext = createContext<AppContextType>({
   user: null, schedules: [], selectedSchedule: null, setSelectedSchedule: () => {},
-  refreshSchedules: async () => {}, metrics: null, refreshMetrics: async () => {}, metricsError: false,
-  org: null, can: () => false, openUpload: () => {},
+  refreshSchedules: async () => {}, metrics: null, refreshMetrics: async () => {}, metricsError: false, reportAlerts: () => {},
+  org: null, can: () => false, openUpload: () => {}, llm: null,
 })
 
 export const useApp = () => useContext(AppContext)
@@ -110,7 +129,8 @@ const sideItem = (active: boolean, open: boolean) =>
 const pageLabel = (pathname: string) => {
   for (const t of PROJECT_TABS) {
     const v = t.views?.find(x => pathname.startsWith(x.href))
-    if (v) return `${t.label} · ${v.label}`
+    // Its first view is the tab itself: "Gantt chart", not "Gantt chart · Gantt".
+    if (v) return v.href === t.href ? t.label : `${t.label} · ${v.label}`
     if (pathname.startsWith(t.href)) return t.label
   }
   if (pathname.startsWith('/dashboard/ask')) return 'Ask'
@@ -122,6 +142,7 @@ const pageLabel = (pathname: string) => {
   if (pathname.startsWith('/dashboard/history')) return 'Firm insights'
   if (pathname.startsWith('/dashboard/org')) return 'Organization'
   if (pathname.startsWith('/dashboard/platform')) return 'Platform'
+  if (pathname.startsWith('/dashboard/help')) return 'Help'
   return 'Projects'
 }
 const tabPaths = (t: (typeof PROJECT_TABS)[number]) => [t.href, ...(t.views ?? []).map(v => v.href)]
@@ -140,6 +161,8 @@ const STATUS_PILL: Record<string, { label: string; cls: string; dot: string }> =
   on_track: { label: 'On track', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
   complete: { label: 'Complete', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
   no_baseline: { label: 'No baseline yet', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
+  updating: { label: 'Updating', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
+  not_processed: { label: 'Not processed here', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
 }
 
 interface LlmStatus { mode: 'cloud' | 'local' | 'offline'; airgapped: boolean; provider?: ProviderName | null; model: string | null; certified?: boolean; host: string | null; error?: string }
@@ -206,7 +229,8 @@ function Dialog({ labelledBy, onClose, className, closing = false, children }: {
     const items = Array.from(ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => el.offsetParent !== null)
     if (!items.length) { e.preventDefault(); return }
     const first = items[0], last = items[items.length - 1], at = document.activeElement
-    if (e.shiftKey && (at === first || at === ref.current)) { e.preventDefault(); last.focus() }
+    // From the dialog itself, or from a heading that was given the focus (tabIndex -1), there is nothing before the first control.
+    if (e.shiftKey && (at === first || (at instanceof HTMLElement && at.tabIndex < 0))) { e.preventDefault(); last.focus() }
     else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
   }
   const onHandleDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -253,12 +277,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const pathname = usePathname()
   // The Master schedule entry appears once there is one: it is built from the Projects list, not from the menu.
   const [hasPrograms, setHasPrograms] = useState(false)
-  useEffect(() => {
-    const check = () => fetch('/api/programs').then(r => (r.ok ? r.json() : null)).then(d => { if (d) setHasPrograms((d.programs ?? []).length > 0) }).catch(() => {})
-    check()
-    window.addEventListener('runf9:programs-changed', check)
-    return () => window.removeEventListener('runf9:programs-changed', check)
-  }, [])
   const nav = NAV.filter(n => n.href !== '/dashboard/programs' || hasPrograms || pathname.startsWith('/dashboard/programs'))
 
   const [user,             setUser]             = useState<User | null>(null)
@@ -275,10 +293,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [showScheduleList, setShowScheduleList] = useState(false)
   const [projectFilter,    setProjectFilter]    = useState('')
   const [showSettings,     setShowSettings]     = useState(false)
+  const [showHelp,         setShowHelp]         = useState(false)
+  const helpDialog = usePresence(showHelp)
   const uploadDialog = usePresence(showUpload), listDialog = usePresence(showScheduleList), settingsDialog = usePresence(showSettings)
-  const [uploading,        setUploading]        = useState(false)
-  const [uploadError,      setUploadError]      = useState('')
-  const [uploadSummary,    setUploadSummary]    = useState<{ activitiesImported: number; relationshipsImported: number; calendarsImported: number; classifiedPct: number; dataQuestions: number; warnings: string[]; importExceptions?: ExceptionReport | null } | null>(null)
+  // The project the upload dialog was opened from: the file is an update of it unless the person says otherwise.
+  const [uploadTarget,     setUploadTarget]     = useState<UploadTarget | null>(null)
+  const [uploadLimits,     setUploadLimits]     = useState<UploadLimits | null>(null)
   const [llm,              setLlm]              = useState<LlmStatus | null>(null)
   const [org,              setOrg]              = useState<{ id: string; name: string; dataLocation?: DataLocation } | null>(null)
   const [permissions,      setPermissions]      = useState<string[]>([])
@@ -289,6 +309,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [resend,           setResend]           = useState<{ busy: boolean; note: string; ok: boolean }>({ busy: false, note: '', ok: false })
   const can = useCallback((p: string) => permissions.includes(p), [permissions])
   const inProject = isProjectPage(pathname)
+  // The Gantt chart uses the whole width: its table and bars compete for it.
+  const pageWidth = pathname.startsWith('/dashboard/timeline') ? 'max-w-none' : 'max-w-6xl'
+  const openHelpDialog = useCallback(() => { setShowSettings(false); setShowHelp(true) }, [])
+  const help = useHelp(!!user && !mfaSetupRequired, pathname, inProject ? selectedSchedule : null, openHelpDialog)
   // Ask AI is a chat: on screens tall enough, the page is exactly one screen high and only the conversation scrolls.
   const fillScreen = pathname.startsWith('/dashboard/ask')
   // Sidebar: a full 240px panel on desktops, a 72px icon rail on tablets (iPad portrait), and the user's
@@ -317,6 +341,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     setRailPref(next)
     try { localStorage.setItem('runf9.sidebar', next) } catch { /* storage blocked */ }
   }
+
+  useLayoutTitle([pageLabel(pathname), inProject ? selectedSchedule?.name : null])
 
   /* ── Auth ── */
   useEffect(() => {
@@ -370,6 +396,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     })
   }, [])
   const refreshSchedules = useCallback(() => loadSchedules(true), [loadSchedules])
+  useBringUpToDate(schedules.some(s => s.updating), refreshSchedules)
 
   // Only the latest selection's metrics may land (a slower earlier request must not overwrite them).
   const metricsFor = useRef<string | null>(null)
@@ -381,7 +408,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     // Never show one project's numbers under another project's name while the new ones load.
     setMetrics(m => (m && m.scheduleId === id ? m : null))
     try {
-      const res  = await fetch(`/api/schedules?id=${id}`)
+      // The header numbers only: the activities and links stay with the pages that draw them.
+      const res  = await fetch(`/api/schedules?id=${encodeURIComponent(id)}&view=summary`)
       const data = await res.json()
       if (metricsFor.current !== id) return
       setMetrics(data.metrics ? { ...data.metrics, scheduleId: id, brief: data.brief ?? null, warnings: data.schedule?.warnings ?? [] } : null)
@@ -391,19 +419,23 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     }
   }, [selectedSchedule])
 
-  // How many things on the open project need action today (the Overview tab carries the count).
-  const [todayCount, setTodayCount] = useState(0)
+  // How many things on the open project need action today (the Overview tab carries the count). On the Overview the
+  // daily brief already on the page says so; elsewhere a light request does, after the page's own numbers.
+  const [today, setToday] = useState<{ id: string; count: number } | null>(null)
+  const todayCount = today && today.id === selectedSchedule?.id ? today.count : 0
+  const reportAlerts = useCallback((id: string, alerts: Pick<BriefAlert, 'level'>[]) => setToday({ id, count: alerts.filter(a => a.level === 'act').length }), [])
   const onToday = pathname.startsWith('/dashboard/project')
+  const numbersReady = metricsError || (!!metrics && metrics.scheduleId === selectedSchedule?.id)
   useEffect(() => {
-    setTodayCount(0)
-    if (!selectedSchedule || !user || mfaSetupRequired) return
+    if (!selectedSchedule || !user || mfaSetupRequired || !inProject || onToday || !numbersReady) return
+    const id = selectedSchedule.id
     let live = true
-    // The viewer's own date (the server's clock is UTC), and only refetched on a project switch or when the Overview tab is entered or left.
+    // The viewer's own date (the server's clock is UTC), and only refetched on a project switch or when the Overview tab is left.
     const d = new Date(), asOf = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    fetch(`/api/schedules/${encodeURIComponent(selectedSchedule.id)}/brief?asOf=${asOf}&tz=${d.getTimezoneOffset()}`).then(r => (r.ok ? r.json() : null))
-      .then(d => { if (live && d) setTodayCount((d.alerts as { level: string }[]).filter(a => a.level === 'act').length) }).catch(() => {})
+    fetch(`/api/schedules/${encodeURIComponent(id)}/brief?view=alerts&asOf=${asOf}&tz=${d.getTimezoneOffset()}`).then(r => (r.ok ? r.json() : null))
+      .then(d => { if (live && d) reportAlerts(id, d.alerts) }).catch(() => {})
     return () => { live = false }
-  }, [selectedSchedule, user, mfaSetupRequired, onToday])
+  }, [selectedSchedule, user, mfaSetupRequired, inProject, onToday, numbersReady, reportAlerts])
 
   // Removes the open upload (wrong file, or one that must not be here). The server audits it.
   const deleteUpload = async () => {
@@ -411,37 +443,44 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     if (!s || !confirm(`Delete "${s.name} (${s.version})"?\n\nThis removes the upload, its activities, the edits made in RunF9 and its analysis for everyone in your organization. It cannot be undone.`)) return
     const res = await fetch(`/api/schedules?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' }).catch(() => null)
     if (!res?.ok) { const d = res ? await res.json().catch(() => ({})) : {}; alert(d.error || 'The upload was not deleted. Try again.'); return }
+    const { warning } = await res.json().catch(() => ({}))
+    if (warning) alert(`Deleted. ${warning}`)
     setSelectedSchedule(null); setMetrics(null)
     await loadSchedules(false) // the address still names the upload that was just deleted
     router.push('/dashboard')
   }
 
   useEffect(() => { if (user && !mfaSetupRequired) refreshSchedules() }, [user, mfaSetupRequired, refreshSchedules])
-  useEffect(() => { if (user && !mfaSetupRequired) fetch('/api/system').then(r => r.json()).then(d => setLlm(d.llm || null)).catch(() => {}) }, [user])
+  useEffect(() => {
+    if (!user || mfaSetupRequired) return
+    const check = () => { fetch('/api/system').then(r => r.json()).then(d => { setLlm(d.llm || null); setUploadLimits(d.scheduleUpload ?? null) }).catch(() => {}) }
+    check()
+    // An admin saved the organization's policies, which can turn AI on or off.
+    window.addEventListener('runf9:policies-changed', check)
+    return () => window.removeEventListener('runf9:policies-changed', check)
+  }, [user, mfaSetupRequired])
+  useEffect(() => {
+    if (!user || mfaSetupRequired) return
+    const check = () => { fetch('/api/programs').then(r => (r.ok ? r.json() : null)).then(d => { if (d) setHasPrograms((d.programs ?? []).length > 0) }).catch(() => {}) }
+    check()
+    window.addEventListener('runf9:programs-changed', check)
+    return () => window.removeEventListener('runf9:programs-changed', check)
+  }, [user, mfaSetupRequired])
   useEffect(() => { if (selectedSchedule) refreshMetrics() }, [selectedSchedule, refreshMetrics])
 
   /* ── Upload ── */
-  const handleUpload = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    setUploading(true)
-    setUploadError('')
-    const form = new FormData(e.currentTarget)
-    try {
-      const res  = await fetch('/api/schedules', { method: 'POST', body: form })
-      // The hosting platform refuses an oversized body with its own non-JSON 413 page.
-      if (res.status === 413 && !res.headers.get('content-type')?.includes('application/json')) { setUploadError(tooLargeMessage('schedule')); return }
-      const data = await res.json()
-      if (!res.ok) { setUploadError(data.error); return }
-      await refreshSchedules()
-      setSelectedSchedule(data.schedule)
-      setUploadSummary(data.summary)
-      // Open the new upload: on its project page, or on the same tab of the project when it is an update.
-      router.push(`${inProject ? pathname : '/dashboard/project'}?schedule=${data.schedule.id}`)
-    } catch {
-      setUploadError('Upload failed. Please try again.')
-    } finally {
-      setUploading(false)
-    }
+  // A stored upload opens on its project page, or on the same tab of the project when it is an update. When the dialog
+  // was closed meanwhile, only the lists are refreshed: nobody is moved to another page behind their back.
+  const onUploaded = async (id: string, show: boolean) => {
+    const res = await fetch('/api/schedules').catch(() => null)
+    const list = (res?.ok ? (await res.json().catch(() => null))?.schedules : null) as Schedule[] | null
+    if (list) { setSchedules(list); setSchedulesLoaded(true); setSchedulesError(false) }
+    if (!show) return
+    const uploaded = list?.find(s => s.id === id)
+    // An older update of the open project is added behind it: the newest one stays open.
+    const opened = uploaded ? openAfterUpload(inProject ? selectedSchedule : null, uploaded) : null
+    if (opened) setSelectedSchedule(opened)
+    router.push(`${inProject ? pathname : '/dashboard/project'}?schedule=${opened?.id ?? id}`)
   }
 
   const resendConfirmation = async () => {
@@ -478,31 +517,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     )
   }
 
-  const openUpload = () => { setUploadSummary(null); setUploadError(''); setShowUpload(true) }
+  const openUpload = (from: UploadTarget | null) => { setUploadTarget(from); setShowUpload(true) }
+  // Opened inside a project, a file is an update of that project; a schedule built in RunF9 has no uploaded updates.
+  const openUploadHere = () => openUpload(inProject && selectedSchedule && selectedSchedule.sourceType !== 'generated' ? { id: selectedSchedule.id, name: selectedSchedule.name, projectCode: selectedSchedule.projectCode } : null)
   const openProjectList = () => { setProjectFilter(''); setShowScheduleList(true) }
-  // Sidebar: the five most recent projects (one entry per project name, its latest upload)
-  const recent = schedules.filter(s => s.sourceType !== 'generated')
-    .filter((s, i, all) => all.findIndex(x => x.name === s.name) === i).slice(0, 5)
+  // Sidebar: the five most recent projects (one entry per project, its latest upload); two projects can carry one name
+  const recent = onePerProject(schedules.filter(s => s.sourceType !== 'generated')).slice(0, 5)
   const sourceLabel = (t: string) => ({ p6_xer: 'P6', p6_xml: 'P6 XML', ms_xml: 'MS Project', pdf: 'PDF', excel: 'Excel', csv: 'CSV', word: 'Word', powerpoint: 'PowerPoint', generated: 'Built in RunF9' } as Record<string, string>)[t] || t
 
   return (
-    <AppContext.Provider value={{ user, schedules, selectedSchedule, setSelectedSchedule, refreshSchedules, metrics, refreshMetrics, metricsError, org, can, openUpload: can('schedule.write') ? openUpload : () => router.push('/dashboard/plan') }}>
+    <AppContext.Provider value={{ user, schedules, selectedSchedule, setSelectedSchedule, refreshSchedules, metrics, refreshMetrics, metricsError, reportAlerts, org, can, llm, openUpload: can('schedule.write') ? openUploadHere : () => router.push('/dashboard/plan') }}>
       <Suspense fallback={null}><ScheduleDeepLink schedules={schedules} loaded={schedulesLoaded} select={setSelectedSchedule} onMissing={setLinkMissing} /></Suspense>
-      {/*
-       * LAYOUT STRATEGY
-       * ─────────────────────────────────────────────────────────
-       * Mobile  (< md): sticky top header + bottom tab bar
-       *   - Top bar: logo + schedule pill + upload button
-       *   - Bottom bar: 4 tabs with icons + labels
-       *   - Content fills viewport between the two bars
-       *
-       * Desktop (≥ md): sticky top header with tabs inline
-       *   - Single header: logo | schedule pill | upload | avatar
-       *   - Tab row beneath (horizontal, text+icon)
-       *   - Content area is full-width scrollable
-       * ─────────────────────────────────────────────────────────
-       */}
-      <div className={`${digitsFont.variable} font-sans min-h-screen bg-warm-50 md:flex ${fillScreen ? '[@media(min-height:640px)]:min-h-0' : ''}`}>
+      {/* Phones: a top bar (inside a project, the project's own header with its tabs) and a bottom bar.
+          From md up: a sidebar with the firm's pages and the open project's pages, and a thin bar that says where you are. */}
+      <div className={`font-sans min-h-screen bg-warm-50 md:flex ${fillScreen ? '[@media(min-height:640px)]:min-h-0' : ''}`}>
         <a href="#main" className="skip-link">Skip to content</a>
 
         {/* ── Sidebar (desktop) ─────────────────────────────── */}
@@ -529,11 +557,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   {sidebarOpen && n.href === '/dashboard' && recent.length > 0 && !(inProject && selectedSchedule) && (
                     <ul aria-label="Recent projects" className="mt-1 mb-2 ml-[38px] flex flex-col">
                       {recent.map(s => {
-                        const here = inProject && selectedSchedule?.id === s.id
+                        const by = toldApartBy(s, recent)
                         return (
                           <li key={s.id}>
-                            <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)} aria-current={here ? 'page' : undefined}
-                              className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>{s.name}</Link>
+                            <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)}
+                              className="block truncate py-1.5 text-body text-warm-600 transition-colors hover:text-ink">
+                              {s.name}{(by.projectCode || by.dataDate) && <span className="block truncate text-caption font-normal text-warm-600">{by.projectCode && <><span className="sr-only">Project ID </span>{by.projectCode}</>}{by.projectCode && by.dataDate && ' · '}{by.dataDate && `data date ${fmtDate(by.dataDate)}`}</span>}</Link>
                           </li>
                         )
                       })}
@@ -593,6 +622,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span>{aiLabel(llm)}{llm.airgapped ? ' · air-gapped' : ''}</span>
               </span>
             )}
+            <button type="button" onClick={openHelpDialog} title={sidebarOpen ? undefined : 'Help and feedback'} className={sideItem(false, sidebarOpen)}>
+              <LifeBuoy size={sidebarOpen ? 17 : 19} aria-hidden="true" className="flex-shrink-0" />
+              <span className={sidebarOpen ? 'flex flex-1 items-center justify-between gap-2' : 'absolute right-2 top-1 [&>span:first-child]:sr-only'}><span>Help and feedback</span>{help.data?.unread && <NewDot />}</span>
+            </button>
             {/* The accessible name includes the visible name and firm (WCAG 2.5.3 label in name). */}
             <button type="button" onClick={() => setShowSettings(true)}
               className={`flex items-center gap-3 py-2 rounded-lg text-left hover:bg-warm-100 transition-colors ${sidebarOpen ? 'px-2.5' : 'justify-center px-0'}`}>
@@ -643,7 +676,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           {/* ── Project header: one project's name and status (its pages are in the sidebar; on a phone they are tabs here) ── */}
           {inProject && (
             <div className="bg-white border-b border-warm-200 z-20">
-              <div className="relative max-w-6xl mx-auto px-5 md:px-8 pt-2 md:pt-5">
+              <div className={`relative ${pageWidth} mx-auto px-5 md:px-8 pt-2 md:pt-5`}>
                 {selectedSchedule ? (
                   <div className="flex items-center md:items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -651,8 +684,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <div className="flex items-center gap-x-3 gap-y-1.5 md:flex-wrap">
                         <Link href="/dashboard" aria-label="All projects" className="md:hidden flex-shrink-0 -ml-2 inline-flex items-center justify-center w-9 h-11 text-ink"><ChevronDown size={20} className="rotate-90" aria-hidden="true" /></Link>
                         <h1 className="page-title min-w-0 max-w-full truncate" title={selectedSchedule.name}>{selectedSchedule.name}</h1>
+                        {selectedSchedule.projectCode && <span className="max-md:hidden flex-shrink-0 text-body font-medium tabular-nums text-warm-600"><span className="sr-only">Project ID </span>{selectedSchedule.projectCode}</span>}
+                        {isSampleKey(selectedSchedule.projectKey) && <span className="max-md:hidden"><SampleTag /></span>}
                         {(() => {
-                          const st = STATUS_PILL[selectedSchedule.analysis?.status ?? '']
+                          // The numbers on the page, once they are there; the list's copy can be older.
+                          const st = STATUS_PILL[(metrics?.scheduleId === selectedSchedule.id && (metrics.status as string)) || (selectedSchedule.updating ? 'updating' : selectedSchedule.notProcessed ? 'not_processed' : selectedSchedule.analysis?.status ?? '')]
                           return st ? <span className={`flex-shrink-0 inline-flex items-center gap-1.5 text-caption font-semibold px-2.5 py-1 rounded-full ${st.cls}`}><span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} aria-hidden="true" />{st.label}</span> : null
                         })()}
                       </div>
@@ -661,8 +697,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     {/* On a phone the breadcrumb is dropped to save height: switching project, uploading and deleting are in this menu. */}
                     {(() => {
                       const owns = can('schedule.write') && selectedSchedule.sourceType !== 'generated'
-                      const addRecord = () => router.push(`/dashboard/documents?schedule=${selectedSchedule.id}&add=1`)
-                      // Already on the Site page, the address would not change: ask the page itself to open a capture.
+                      // Already on the page that adds it, the address alone would not open anything: ask the page itself.
+                      const addRecord = () => (pathname === '/dashboard/documents' ? window.dispatchEvent(new Event('runf9:add-record')) : router.push(`/dashboard/documents?schedule=${selectedSchedule.id}&add=1`))
                       const addCapture = () => (pathname === '/dashboard/site' ? window.dispatchEvent(new Event('runf9:new-capture')) : router.push(`/dashboard/site?schedule=${selectedSchedule.id}&new=1`))
                       const captureOn = siteCaptureEnabled() && can('site.capture')
                       return (
@@ -671,23 +707,26 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                           {owns && (
                             <div className="hidden md:block">
                               <MoreMenu label="Add to project" trigger={<><Plus size={14} aria-hidden="true" /> Add to project</>} items={[
-                                { label: 'Schedule update (P6 or Microsoft Project file)', onSelect: openUpload, icon: <Upload size={15} aria-hidden="true" /> },
-                                { label: 'Project record (email, minutes, daily report, contract)', onSelect: addRecord, icon: <FileText size={15} aria-hidden="true" /> },
+                                { label: 'Schedule update (P6, MS Project, Excel)', onSelect: openUploadHere, icon: <Upload size={15} aria-hidden="true" /> },
+                                { label: 'Project record (email, minutes, contract)', onSelect: addRecord, icon: <FileText size={15} aria-hidden="true" /> },
                                 ...(captureOn ? [{ label: 'Site capture (photo and note)', onSelect: addCapture, icon: <Camera size={15} aria-hidden="true" /> }] : []),
                               ]} />
                             </div>
                           )}
+                          {selectedSchedule.sourceType !== 'generated' && <div className="hidden md:block"><ExportMenu key={selectedSchedule.id} scheduleId={selectedSchedule.id} classification={selectedSchedule.classification ?? null} hasLogic={selectedSchedule.relationshipCount !== 0} editsCount={Number((metrics as Record<string, unknown> | null)?.editsCount ?? 0)} /></div>}
                           {/* On a phone, one tap from any page of the project starts a capture. */}
                           {captureOn && <button type="button" onClick={addCapture} aria-label="New site capture" className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-warm-300 bg-white text-ink"><Camera size={16} aria-hidden="true" /></button>}
                           <MoreMenu label="More actions for this project" items={[
                             { label: 'Switch project', onSelect: openProjectList, icon: <ChevronDown size={15} aria-hidden="true" />, className: 'md:hidden' },
                             { label: 'Ask about this project', onSelect: () => router.push(`/dashboard/ask?schedule=${selectedSchedule.id}`), icon: <MessageSquare size={15} aria-hidden="true" />, className: 'md:hidden' },
                             ...(owns ? [
-                              { label: 'Add a schedule update', onSelect: openUpload, icon: <Upload size={15} aria-hidden="true" />, className: 'md:hidden' },
+                              { label: 'Add a schedule update', onSelect: openUploadHere, icon: <Upload size={15} aria-hidden="true" />, className: 'md:hidden' },
                               { label: 'Add a project record', onSelect: addRecord, icon: <FileText size={15} aria-hidden="true" />, className: 'md:hidden' },
                             ] : []),
                             ...(captureOn ? [{ label: 'New site capture', onSelect: addCapture, icon: <Camera size={15} aria-hidden="true" />, className: owns ? 'md:hidden' : '' }] : []),
-                            ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Analysis tools', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Wrench size={15} aria-hidden="true" /> }] : []),
+                            ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Analysis tools', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Wrench size={15} aria-hidden="true" /> }]
+                              : can('schedule.write') ? [{ label: 'Security marking', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Lock size={15} aria-hidden="true" /> }] : []),
+                            ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Export', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}#export`), icon: <Download size={15} aria-hidden="true" />, className: 'md:hidden' }] : []),
                             { label: 'Account and settings', onSelect: () => setShowSettings(true), className: 'md:hidden' },
                             ...(owns ? [{ label: 'Delete this upload', onSelect: deleteUpload, icon: <Trash2 size={15} aria-hidden="true" />, danger: true }] : []),
                           ]} />
@@ -762,7 +801,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 Your projects could not be loaded. <button type="button" onClick={() => { refreshSchedules() }} className="underline font-medium">Try again</button>
               </p>
             )}
-            <div key={pathname} className={`max-w-6xl mx-auto page-enter ${fillScreen ? 'w-full flex-1 flex flex-col [@media(min-height:640px)]:min-h-0' : ''}`}>
+            <div key={pathname} className={`${pageWidth} relative mx-auto page-enter ${fillScreen ? 'w-full flex-1 flex flex-col [@media(min-height:640px)]:min-h-0' : ''}`}>
               {children}
               <AskTextHost />
             </div>
@@ -787,101 +826,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
         {/* ── Upload Modal ──────────────────────────────────────── */}
         {uploadDialog.mounted && (
-          <Dialog closing={uploadDialog.closing} labelledBy="upload-dialog-h" onClose={() => setShowUpload(false)} className="bg-white border border-warm-200 rounded-t-xl md:rounded-[14px] w-full md:max-w-md p-6 shadow-xl">
-              <div className="flex items-center justify-between mb-5">
-                <h2 id="upload-dialog-h" className="text-heading font-semibold text-ink">Upload a schedule</h2>
-                <button onClick={() => setShowUpload(false)} aria-label="Close" className="text-warm-600 hover:text-ink"><X size={18} /></button>
-              </div>
-
-              {/* Mobile drag handle */}
-              <div className="md:hidden w-10 h-1 bg-warm-300 rounded-full mx-auto mb-5 -mt-1" />
-
-              {uploadError && (
-                <div className="bg-status-at-risk-bg border-l-2 border-status-at-risk text-status-at-risk text-body px-3 py-2 rounded-md mb-4">
-                  {uploadError}
-                </div>
-              )}
-              {uploadSummary ? (
-                <div className="space-y-3">
-                  <div className="bg-warm-100 border border-warm-200 rounded-lg p-4 text-body text-warm-600 space-y-1">
-                    <div><span className="font-semibold text-ink">{uploadSummary.activitiesImported.toLocaleString()}</span> activities, <span className="font-semibold text-ink">{uploadSummary.relationshipsImported.toLocaleString()}</span> relationships, {uploadSummary.calendarsImported} calendars imported.</div>
-                    <div>{uploadSummary.classifiedPct}% of activities mapped to standard work categories.</div>
-                    {uploadSummary.warnings.slice(0, 4).map((w, i) => <div key={i} className="text-warm-500">· {w}</div>)}
-                  </div>
-                  {uploadSummary.importExceptions && (
-                    <div className="bg-warm-100 border border-warm-200 rounded-lg p-4 max-h-[40vh] overflow-y-auto">
-                      <ImportExceptions report={uploadSummary.importExceptions} />
-                    </div>
-                  )}
-                  {uploadSummary.dataQuestions > 0 && (
-                    <div className="border-l-2 border-status-attention bg-status-attention-bg text-body text-warm-700 px-3 py-2 rounded-md">
-                      RunF9 has {uploadSummary.dataQuestions} question{uploadSummary.dataQuestions > 1 ? 's' : ''} about this file&apos;s data (calendars, dates, progress).
-                    </div>
-                  )}
-                  <div className="flex gap-2">
-                    {uploadSummary.dataQuestions > 0 && (
-                      <Link href={selectedSchedule ? `/dashboard/quality?schedule=${selectedSchedule.id}` : '/dashboard/quality'} onClick={() => setShowUpload(false)} className="flex-1 text-center bg-accent-600 text-white py-2.5 rounded-lg text-body font-semibold hover:bg-accent-700 transition-colors pressable shadow-sm">Review data questions</Link>
-                    )}
-                    <button onClick={() => setShowUpload(false)} className={`flex-1 py-2.5 rounded-lg text-body transition-colors ${uploadSummary.dataQuestions > 0 ? 'border border-warm-300 text-ink font-semibold hover:bg-warm-100' : 'bg-accent-600 text-white font-semibold hover:bg-accent-700 pressable shadow-sm'}`}>Done</button>
-                  </div>
-                </div>
-              ) : (
-              <form onSubmit={handleUpload}>
-                <div className="mb-4">
-                  <FileSourcePicker accept=".xer,.xml,.pmxml,.pdf,.xlsx,.xlsm,.csv,.docx,.pptx" canManage={can('org.manage')}
-                    hint="Primavera P6 (.xer or P6 XML), MS Project (.xml), Excel, CSV, PDF, Word (.docx) or PowerPoint (.pptx)" />
-                </div>
-                <div className="mb-4 empty:hidden"><WorkspaceSelect /></div>
-                <div className="mb-4">
-                  <label className="block text-caption font-semibold text-warm-600">Classification
-                    <select name="classification" defaultValue="unclassified" className="mt-1.5 w-full bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700 font-normal">
-                      <option value="unclassified">Unclassified</option>
-                      <option value="cui">CUI</option>
-                      <option value="classified">Classified</option>
-                    </select>
-                  </label>
-                  <p className="text-caption text-warm-600 mt-1.5">CUI schedules are never sent to a cloud AI model and their exports carry CUI markings.</p>
-                </div>
-                {/* What few uploads need is folded: the tags for firm history, whose schedule it is, and a version label. */}
-                <div className="mb-5">
-                  <Disclosure title="More options" meta="firm history, version label">
-                    <div className="space-y-4">
-                      <div>
-                        <div id="upload-tag-h" className="block text-caption font-semibold text-warm-600 mb-1.5">Tag for firm history</div>
-                        <div role="group" aria-labelledby="upload-tag-h" className="grid grid-cols-3 gap-2">
-                          <select name="projectType" aria-label="Facility type" defaultValue="" className="col-span-3 bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700">
-                            <option value="">Facility type…</option>
-                            {PROJECT_TYPES.map(t => <option key={t} value={t}>{PROJECT_TYPE_LABELS[t]}</option>)}
-                          </select>
-                          <input name="region" aria-label="State" placeholder="State (e.g. CA)" maxLength={2} className="bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700 uppercase placeholder:normal-case" />
-                          <input name="grossSqft" type="number" min={0} aria-label="Gross square feet" placeholder="Gross sf" className="col-span-2 bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700" />
-                        </div>
-                        <p className="text-caption text-warm-600 mt-1.5">Tagged schedules with actual dates teach RunF9 how your projects really perform. Used only for your firm.</p>
-                      </div>
-                      <div>
-                        <label className="block text-caption font-semibold text-warm-600">Whose schedule
-                          <select name="origin" defaultValue="" className="mt-1.5 w-full bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700 font-normal">
-                            <option value="">Not stated</option>
-                            <option value="own">Our own project</option>
-                            <option value="third_party">Third-party (we review it)</option>
-                          </select>
-                        </label>
-                        <p className="text-caption text-warm-600 mt-1.5">Third-party schedules and RunF9 re-imports never calibrate firm history.</p>
-                      </div>
-                      <div>
-                        <label htmlFor="upload-version" className="block text-caption font-semibold text-warm-600 mb-1.5">Version label</label>
-                        <input id="upload-version" type="text" name="version" defaultValue="" maxLength={40} placeholder="Automatic: Baseline, then Update 1, 2…"
-                          className="w-full bg-white border border-warm-300 rounded-lg px-3 py-2 text-body text-warm-700" />
-                      </div>
-                    </div>
-                  </Disclosure>
-                </div>
-                <button type="submit" disabled={uploading}
-                  className="pressable w-full bg-accent-600 text-white h-10 rounded-lg text-body font-semibold hover:bg-accent-700 transition-colors disabled:opacity-60">
-                  {uploading ? 'Reading the schedule…' : 'Upload'}
-                </button>
-              </form>
-              )}
+          <Dialog closing={uploadDialog.closing} labelledBy="upload-dialog-h" onClose={() => setShowUpload(false)} className="bg-white border border-warm-200 rounded-t-xl md:rounded-[14px] w-full md:max-w-md p-6 shadow-xl max-h-[92dvh] overflow-y-auto">
+            <UploadDialog target={uploadTarget} limits={uploadLimits} canManageStorage={can('org.manage')} onClose={() => setShowUpload(false)} onUploaded={onUploaded} />
           </Dialog>
         )}
 
@@ -898,14 +844,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <p className="py-4 text-body text-warm-600">No schedules yet. Upload one to get started.</p>
               ) : (() => {
                 const q = projectFilter.trim().toLowerCase()
-                const shown = q ? schedules.filter(s => s.name.toLowerCase().includes(q)) : schedules
+                const shown = q ? schedules.filter(s => `${s.name} ${s.projectCode ?? ''}`.toLowerCase().includes(q)) : schedules
                 return (
                   <>
                     {schedules.length > 8 && (
-                      <input type="search" value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Find a project by name" placeholder="Find a project"
+                      <input type="search" value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Find a project by name or Project ID" placeholder="Find a project"
                         className="mb-3 w-full bg-white border border-warm-300 rounded-lg px-3 h-10 text-body text-ink placeholder:text-warm-600" />
                     )}
-                    {shown.length === 0 ? <p className="py-4 text-body text-warm-600">No project matches that name.</p> : (
+                    {shown.length === 0 ? <p className="py-4 text-body text-warm-600">No project matches that name or ID.</p> : (
                       <ul className="divide-y divide-warm-200 border-y border-warm-200">
                         {shown.map(s => {
                           const current = selectedSchedule?.id === s.id
@@ -916,7 +862,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                 className="group w-full flex items-center gap-3 py-3 text-left">
                                 <span className="min-w-0 flex-1">
                                   <span className={`block truncate text-subhead text-ink group-hover:underline ${current ? 'font-semibold' : 'font-medium'}`}>{s.name}</span>
-                                  <span className="block text-caption text-warm-600 mt-0.5">{s.version} · {s.activityCount.toLocaleString()} activities · {sourceLabel(s.sourceType)}</span>
+                                  <span className="block text-caption text-warm-600 mt-0.5">{s.projectCode ? `${s.projectCode} · ` : ''}{s.version} · {s.activityCount.toLocaleString()} activities · {sourceLabel(s.sourceType)}</span>
                                 </span>
                                 {current && <Check size={16} aria-hidden="true" className="flex-shrink-0 text-accent-600" />}
                               </button>
@@ -930,12 +876,24 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               })()}
               {can('schedule.write') && (
               <button
-                onClick={() => { setShowScheduleList(false); setShowUpload(true) }}
+                onClick={() => { setShowScheduleList(false); openUpload(null) }}
                 className="pressable w-full mt-4 border border-warm-300 bg-white text-ink h-10 rounded-lg text-body font-medium hover:bg-warm-100 transition-colors"
               >
                 Upload a new project
               </button>
               )}
+          </Dialog>
+        )}
+
+        {/* ── Help and feedback ── */}
+        {helpDialog.mounted && (
+          <Dialog closing={helpDialog.closing} labelledBy="help-dialog-h" onClose={() => setShowHelp(false)} className="bg-white border border-warm-200 rounded-t-xl md:rounded-[14px] w-full md:max-w-md p-6 shadow-xl max-h-[90vh] overflow-auto">
+              <div className="md:hidden w-10 h-1 bg-warm-300 rounded-full mx-auto mb-5" />
+              <div className="flex items-center justify-between mb-4">
+                <h2 id="help-dialog-h" className="text-heading font-semibold text-ink">Help and feedback</h2>
+                <button onClick={() => setShowHelp(false)} aria-label="Close" className="text-warm-600 hover:text-ink"><X size={18} /></button>
+              </div>
+              <HelpPanel data={help.data} page={pathname} pageName={pageLabel(pathname)} onReadUpdates={help.readUpdates} onClose={() => setShowHelp(false)} />
           </Dialog>
         )}
 
@@ -971,6 +929,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       </Link>
                     </li>
                   ))}
+                  <li>
+                    <button type="button" onClick={openHelpDialog} className="group flex w-full items-center gap-3 py-3 text-left text-subhead font-medium text-ink">
+                      <LifeBuoy size={16} aria-hidden="true" className="flex-shrink-0 text-warm-600" />
+                      <span className="flex flex-1 items-center gap-2"><span className="group-hover:underline">Help and feedback</span>{help.data?.unread && <NewDot />}</span>
+                      <ChevronRight size={16} aria-hidden="true" className="flex-shrink-0 text-warm-600" />
+                    </button>
+                  </li>
                 </ul>
                 {llm && (
                   <div>

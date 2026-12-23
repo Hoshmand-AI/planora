@@ -46,4 +46,4 @@ Requirement-by-requirement (Rev. 2, 110 requirements), with the known gaps: [NIS
 
 ## WCAG 2.2 AA
 
-Automated axe-core scan of 11 key screens on every change (no serious or critical violations); visible keyboard focus; skip link; labelled forms, dialogs and tables; text contrast at least 4.5:1; reduced-motion support. Manual screen-reader testing (NVDA, VoiceOver) is tracked in [POAM.md](POAM.md).
+Automated axe-core scan of the main screens (about 40 page states) at desktop, tablet and phone widths on every change (no serious or critical violations); visible keyboard focus; skip link; labelled forms, dialogs and tables; text contrast at least 4.5:1; reduced-motion support. Manual screen-reader testing (NVDA, VoiceOver) is tracked in [POAM.md](POAM.md).

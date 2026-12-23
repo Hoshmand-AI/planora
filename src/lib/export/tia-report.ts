@@ -1,21 +1,24 @@
 // Time Impact Analysis report: Markdown (the report the app shows and downloads), a deterministic
-// template narrative, Excel (one sheet per table) and PDF. Every format carries the disclaimer that
+// template narrative and Excel (one sheet per table); PDF and Word are the same Markdown rendered by
+// ./doc. Every format carries the disclaimer that
 // separates calculation from conclusion, the assumptions, the evidence references with their links,
 // provenance, and the inputs / result hashes that make the run reproducible.
 // Dates are MM/DD/YYYY; impacts are calendar days (cd) and work days (wd). Pure apart from rendering.
 
 import ExcelJS from 'exceljs'
-import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib'
+import { workbookBytes } from './workbook'
 import { fmtDate, fmtDates } from '@/lib/format'
-import { RESPONSIBILITY_LABELS, TIA_DISCLAIMER, type DelayEvent, type TiaResult, type TiaRun } from '@/lib/analysis/tia'
+import { RESPONSIBILITY_LABELS, TIA_DISCLAIMER, type DelayEvent, type Fragnet, type TiaResult, type TiaRun } from '@/lib/analysis/tia'
+import { lagCalendarText } from '@/lib/planning/cpm-input'
 import { addProvenance, provenanceMarkdown, type Provenance } from './provenance'
 import { markFilledSheet, type ExportMarking } from './markings'
 import { neutralizeFormula } from './csv'
-import { pdfSafe } from './pdf'
+import { num2 } from '@/lib/figures'
+import { mdText } from '@/lib/md-text'
 
 const d = (v: string | null | undefined) => (v ? fmtDate(v) : '—')
-const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${n}` : String(n))
-const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
+const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${num2(n)}` : String(num2(n)))
+const cell = (v: unknown) => mdText(String(typeof v === 'number' ? num2(v) : v ?? '—').replace(/\s+/g, ' '))
 const table = (head: string[], rows: unknown[][]) => rows.length
   ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n')
   : '_None._'
@@ -27,6 +30,13 @@ export function milestoneRows(r: TiaResult): unknown[][] {
   return r.milestones.map(m => [m.code, m.name, m.kind === 'contract' ? 'Contract' : m.kind === 'interim' ? 'Interim (constrained)' : 'Milestone', m.contractDate ? `${d(m.contractDate)}${m.contractSource ? ` (${m.contractSource})` : ''}` : '—',
     d(m.before.logic), d(m.after.logic), signed(m.impactCd.logic), signed(m.impactWd.logic), d(m.before.scheduled), d(m.after.scheduled), signed(m.impactCd.scheduled),
     m.before.totalFloat ?? '—', m.after.totalFloat ?? '—', signed(m.floatChange), signed(m.lateVsContract.after)])
+}
+
+/** The milestone table in two parts that each fit a portrait page: logic-driven dates and impact, then as-scheduled dates, float and contract lateness. */
+function milestoneTables(r: TiaResult): string[] {
+  const rows = milestoneRows(r)
+  const pick = (...cols: number[]) => table(cols.map(c => MILESTONE_HEAD[c]), rows.map(x => cols.map(c => x[c])))
+  return ['### Logic-driven dates and impact', '', pick(0, 1, 2, 3, 4, 5, 6, 7), '', '### As-scheduled dates, float and contract dates', '', pick(0, 1, 8, 9, 10, 11, 12, 13, 14)]
 }
 
 /**
@@ -60,7 +70,8 @@ export function tiaNarrative(r: TiaResult, e: Pick<DelayEvent, 'title' | 'respon
 
 export interface TiaReportInput {
   event: DelayEvent
-  run: Pick<TiaRun, 'id' | 'createdAt' | 'createdByName' | 'createdBy' | 'inputsHash' | 'resultHash' | 'engine'> & { result: TiaResult }
+  /** `inputs` holds the fragnet the run was calculated with; without it the event's own is shown */
+  run: Pick<TiaRun, 'id' | 'createdAt' | 'createdByName' | 'createdBy' | 'inputsHash' | 'resultHash' | 'engine'> & Partial<Pick<TiaRun, 'inputs'>> & { result: TiaResult }
   provenance?: Provenance | null
   /** An AI-written explanation (validated) to use instead of the template narrative */
   narrative?: { text: string; source: 'ai' | 'template'; model?: string | null } | null
@@ -68,19 +79,40 @@ export interface TiaReportInput {
   notes?: string[]
 }
 
+// The event as it was when the run was calculated: the event can be edited afterwards, the run cannot.
+const eventOf = ({ event: e, run }: TiaReportInput) => run.result.event ?? { title: e.title, responsibility: e.responsibility, responsibilityLabel: RESPONSIBILITY_LABELS[e.responsibility] ?? e.responsibility, eventStart: e.eventStart, eventEnd: e.eventEnd }
+const fragnetOf = ({ event: e, run }: TiaReportInput): Fragnet => {
+  const f = run.inputs?.fragnet as Fragnet | undefined
+  return Array.isArray(f?.relationships) ? f : e.fragnet
+}
+const logicRows = (input: TiaReportInput) => (fragnetOf(input).relationships ?? []).map(l => [l.from, l.to, l.type, l.lag])
+/** The schedule counts its lags on a 24-hour calendar (stated in the assumptions): the fragnet's run around the clock too. */
+const logicHead = (r: TiaResult) => ['Predecessor', 'Successor', 'Type', r.assumptions.some(a => a.includes(lagCalendarText({ lagCalendar: '24h' }))) ? 'Lag (elapsed days)' : 'Lag (wd)']
+
+/** What a fragnet calculates with, whatever the order of its rows and with missing values written one way. */
+const fragnetText = (f: Fragnet) => JSON.stringify([
+  (f.activities ?? []).map(a => JSON.stringify([a.code, a.name, a.duration, a.calendarId ?? null, a.startNoEarlierThan ?? null])).sort(),
+  (f.relationships ?? []).map(l => JSON.stringify([l.from, l.to, l.type, l.lag])).sort(),
+])
+/** Said when the event was edited after the run; null when it was not. */
+function editedNote(input: TiaReportInput): string | null {
+  const e = input.event, ev = eventOf(input)
+  const edited = ev.title !== e.title || ev.responsibility !== e.responsibility || (ev.eventStart ?? null) !== (e.eventStart ?? null) || (ev.eventEnd ?? null) !== (e.eventEnd ?? null)
+    || fragnetText(fragnetOf(input)) !== fragnetText(e.fragnet)
+  return edited ? 'The delay event was edited after this run. The title, responsibility label, event dates and fragnet below are the ones this run was calculated with.' : null
+}
+
 /** The TIA report as Markdown. */
 export function tiaMarkdown(input: TiaReportInput): string {
   const { event: e, run } = input
   const r = run.result
   const out: string[] = []
-  out.push(`# Time Impact Analysis — ${run.result.event?.title ?? e.title}`, '')
-  out.push(`**${r.update.name} (${r.update.version})** · data date ${d(r.update.dataDate)} · basis: ${r.update.basis === 'scenario' && r.update.editsApplied ? `with ${r.update.editsApplied} RunF9 edits (a what-if scenario)` : 'as submitted'} · run ${fmtDate(run.createdAt)}${run.createdByName ? ` by ${run.createdByName}` : ''}`, '')
+  out.push(`# Time Impact Analysis — ${mdText(run.result.event?.title ?? e.title)}`, '')
+  out.push(`**${mdText(`${r.update.name} (${r.update.version})`)}** · data date ${d(r.update.dataDate)} · basis: ${r.update.basis === 'scenario' && r.update.editsApplied ? `with ${r.update.editsApplied} RunF9 edits (a what-if scenario)` : 'as submitted'} · run ${fmtDate(run.createdAt)}${run.createdByName ? ` by ${run.createdByName}` : ''}`, '')
   for (const n of input.notes ?? []) out.push(`**Note:** ${n}`, '')
   out.push('## Calculation, not conclusion', '', `> ${TIA_DISCLAIMER}`, '')
-  // The event as it was when this run was calculated (the event can be edited afterwards; the run cannot).
-  const ev = r.event ?? { title: e.title, responsibility: e.responsibility, responsibilityLabel: RESPONSIBILITY_LABELS[e.responsibility] ?? e.responsibility, eventStart: e.eventStart, eventEnd: e.eventEnd }
-  const editedSince = ev.title !== e.title || ev.responsibility !== e.responsibility || (ev.eventStart ?? null) !== (e.eventStart ?? null) || (ev.eventEnd ?? null) !== (e.eventEnd ?? null)
-  if (editedSince) out.push('**Note:** The delay event was edited after this run. The title, responsibility label and event dates below are the ones this run was calculated with.', '')
+  const ev = eventOf(input), edited = editedNote(input)
+  if (edited) out.push(`**Note:** ${edited}`, '')
   out.push('## Delay event', '', table(['Item', 'Value'], [
     ['Title', ev.title],
     ['Description', e.description ?? '—'],
@@ -93,25 +125,25 @@ export function tiaMarkdown(input: TiaReportInput): string {
   if (!r.ok) {
     out.push('## Validation', '', ...r.validation.errors.map(x => `- **Error:** ${x}`), ...r.validation.warnings.map(x => `- Warning: ${x}`), '')
   } else {
-    out.push('## Findings (calculated)', '', ...r.findings.map(f => `- ${f}`), '')
+    out.push('## Findings (calculated)', '', ...r.findings.map(f => `- ${mdText(f)}`), '')
     const nar = input.narrative ?? { text: tiaNarrative(r, e), source: 'template' as const }
-    out.push('## Narrative', '', nar.source === 'ai' ? `_Written by an AI model${nar.model ? ` (${nar.model})` : ''} from the computed results only; the tables below are RunF9's calculation and govern._` : '_Template narrative generated from the computed results (no AI model)._', '', nar.text, '')
-    out.push('## Milestone impact', '', 'Impact = after − before (+ = later). "Logic" dates relax mandatory constraints; "as scheduled" dates honour them.', '', table(MILESTONE_HEAD, milestoneRows(r)), '')
+    const text = nar.source === 'template' ? mdText(nar.text) : nar.text
+    out.push('## Narrative', '', nar.source === 'ai' ? `_Written by an AI model${nar.model ? ` (${nar.model})` : ''} from the computed results only; the tables below are RunF9's calculation and govern._` : '_Template narrative generated from the computed results (no AI model)._', '', text, '')
+    out.push('## Milestone impact', '', 'Impact = after − before (+ = later). "Logic" dates relax mandatory constraints; "as scheduled" dates honour them.', '', ...milestoneTables(r), '')
     out.push('## Project finish', '', table(['', 'Before', 'After', 'Impact cd', `Impact wd (${r.projectFinish.calendar})`], [
       ['Logic-driven', d(r.projectFinish.before.logic), d(r.projectFinish.after.logic), signed(r.projectFinish.impactCd.logic), signed(r.projectFinish.impactWd.logic)],
       ['As scheduled', d(r.projectFinish.before.scheduled), d(r.projectFinish.after.scheduled), signed(r.projectFinish.impactCd.scheduled), signed(r.projectFinish.impactWd.scheduled)],
     ]), '')
     out.push('## Fragnet', '', table(['ID', 'Activity', 'Duration (wd)', 'Calendar', 'Earliest start', 'Start', 'Finish', 'Total float (wd)', 'On driving path'],
       r.fragnet.map(f => [f.code, f.name, f.duration, f.calendar, d(f.startNoEarlierThan), d(f.start), d(f.finish), f.totalFloat ?? '—', f.onDrivingPath ? 'Yes' : 'No'])), '')
-    const logic = (e.fragnet.relationships ?? []).map(l => [l.from, l.to, l.type, l.lag])
-    out.push('### Fragnet logic', '', table(['Predecessor', 'Successor', 'Type', 'Lag (wd)'], logic), '')
+    out.push('### Fragnet logic', '', table(logicHead(r), logicRows(input)), '')
     const path = (steps: TiaResult['drivingPath']['before']) => table(['#', 'ID', 'Activity', 'Start', 'Finish', 'Float (wd)', 'Fragnet'], steps.map((s, i) => [i + 1, s.code, s.name, d(s.start), d(s.finish), s.totalFloat ?? '—', s.fragnet ? 'Yes' : '']))
     out.push(`## Driving path to ${r.drivingPath.target ?? 'the project finish'}`, '', `### Before (${r.drivingPath.basisBefore === 'logic' ? 'logic-driven' : 'as scheduled'})`, '', path(r.drivingPath.before), '', `### After (${r.drivingPath.basisAfter === 'logic' ? 'logic-driven' : 'as scheduled'})`, '', path(r.drivingPath.after), '')
     out.push('## Concurrency indicators', '', `Basis: ${r.concurrency.basis === 'previous_update' ? `comparison with ${r.concurrency.comparedWith}` : r.concurrency.basis === 'baseline' ? 'baseline dates (no previous update available)' : 'none available'}; period ${d(r.concurrency.period.from)} to ${d(r.concurrency.period.to)}. Each flag is a **potential concurrent delay — requires analyst judgment**.`, '',
       table(['ID', 'Activity', 'Indicator', 'Slip (cd)', 'Overlaps event', 'Detail'], r.concurrency.flags.map(f => [f.code, f.name, INDICATOR[f.indicator], signed(f.slipCd), f.overlapsEvent ? 'Yes' : 'No', f.detail])), '')
-    if (r.validation.warnings.length || r.warnings.length) out.push('## Warnings', '', ...[...r.validation.warnings, ...r.warnings].map(w => `- ${w}`), '')
+    if (r.validation.warnings.length || r.warnings.length) out.push('## Warnings', '', ...[...r.validation.warnings, ...r.warnings].map(w => `- ${mdText(w)}`), '')
   }
-  out.push('## Assumptions', '', ...(r.assumptions.length ? r.assumptions.map(a => `- ${a}`) : ['_The fragnet was not analysed._']), '')
+  out.push('## Assumptions', '', ...(r.assumptions.length ? r.assumptions.map(a => `- ${mdText(a)}`) : ['_The fragnet was not analysed._']), '')
   out.push('## Reproducibility', '', table(['Item', 'Value'], [['Engine', run.engine], ['Inputs hash (SHA-256)', run.inputsHash], ['Result hash (SHA-256)', run.resultHash], ['Run id', run.id]]), '')
   if (input.provenance) out.push(...provenanceMarkdown(input.provenance))
   return fmtDates(out.join('\n'))
@@ -136,9 +168,10 @@ export async function exportTiaXlsx(input: TiaReportInput, prov: Provenance, mar
   const { event: e, run } = input
   const r = run.result
   const wb = new ExcelJS.Workbook()
-  addProvenance(wb, prov, `Time Impact Analysis — ${e.title}`)
+  addProvenance(wb, prov, `Time Impact Analysis — ${r.event?.title ?? e.title}`)
   sheet(wb, 'Summary', ['Item', 'Value'], [
     ['Disclaimer', TIA_DISCLAIMER],
+    ...[...(input.notes ?? []), editedNote(input)].filter(Boolean).map(n => ['Note', n]),
     ['Delay event', r.event?.title ?? e.title], ['Description', e.description ?? ''],
     ['Responsibility (label entered by the user, not a determination)', r.event?.responsibilityLabel || (RESPONSIBILITY_LABELS[r.event?.responsibility ?? e.responsibility] ?? e.responsibility)],
     ['Event start', d(r.event ? r.event.eventStart : e.eventStart)], ['Event end', d(r.event ? r.event.eventEnd : e.eventEnd)], ['Notice date', d(e.notifiedOn)], ['Status', STATUS_LABELS[e.status]],
@@ -149,7 +182,7 @@ export async function exportTiaXlsx(input: TiaReportInput, prov: Provenance, mar
   ], [44, 120]).getColumn(2).alignment = { wrapText: true, vertical: 'top' }
   sheet(wb, 'Milestone impact', MILESTONE_HEAD, milestoneRows(r))
   sheet(wb, 'Fragnet', ['ID', 'Activity', 'Duration (wd)', 'Calendar', 'Earliest start', 'Start', 'Finish', 'Total float (wd)', 'On driving path'], r.fragnet.map(f => [f.code, f.name, f.duration, f.calendar, d(f.startNoEarlierThan), d(f.start), d(f.finish), f.totalFloat, f.onDrivingPath ? 'Yes' : 'No']))
-  sheet(wb, 'Fragnet logic', ['Predecessor', 'Successor', 'Type', 'Lag (wd)'], (e.fragnet.relationships ?? []).map(l => [l.from, l.to, l.type, l.lag]))
+  sheet(wb, 'Fragnet logic', logicHead(r), logicRows(input))
   const path = (steps: TiaResult['drivingPath']['before']) => steps.map((s, i) => [i + 1, s.code, s.name, d(s.start), d(s.finish), s.totalFloat, s.fragnet ? 'Yes' : ''])
   const ph = ['#', 'ID', 'Activity', 'Start', 'Finish', 'Float (wd)', 'Fragnet']
   sheet(wb, 'Driving path before', ph, path(r.drivingPath.before))
@@ -159,67 +192,5 @@ export async function exportTiaXlsx(input: TiaReportInput, prov: Provenance, mar
   sheet(wb, 'Assumptions', ['Assumption'], [...r.assumptions, ...r.validation.warnings.map(w => `Warning: ${w}`), ...r.warnings.map(w => `Warning: ${w}`)].map(a => [a]), [140])
   // CUI marking: banner and designation rows first on every sheet, banner in the print header/footer.
   if (marking) wb.worksheets.forEach(ws => { markFilledSheet(ws, marking) })
-  return Buffer.from(await wb.xlsx.writeBuffer())
-}
-
-/* ─── PDF ───────────────────────────────────────────── */
-
-function wrap(text: string, font: PDFFont, size: number, max: number): string[] {
-  const out: string[] = []
-  for (const para of pdfSafe(text).split('\n')) {
-    let line = ''
-    for (const w of para.split(/\s+/)) {
-      const next = line ? `${line} ${w}` : w
-      if (font.widthOfTextAtSize(next, size) > max && line) { out.push(line); line = w } else line = next
-    }
-    out.push(line)
-  }
-  return out
-}
-
-/** The Markdown report laid out as a letter-size PDF (headings, paragraphs, tables as rows). */
-export async function exportTiaPdf(markdown: string, title: string, marking?: ExportMarking | null): Promise<Uint8Array> {
-  const W = 612, H = 792, M = 48
-  const doc = await PDFDocument.create()
-  doc.setTitle(pdfSafe(title))
-  doc.setProducer('RunF9')
-  const font = await doc.embedFont(StandardFonts.Helvetica)
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold)
-  const NAVY = rgb(0.059, 0.129, 0.251), TEXT = rgb(0.2, 0.19, 0.17), GREY = rgb(0.36, 0.34, 0.31)
-  let page = doc.addPage([W, H])
-  let y = H - M
-  let n = 1
-  const decorate = () => {
-    if (marking) {
-      const bw = bold.widthOfTextAtSize(marking.banner, 10)
-      page.drawText(marking.banner, { x: (W - bw) / 2, y: H - 22, size: 10, font: bold, color: rgb(0.48, 0.12, 0.07) })
-      page.drawText(marking.banner, { x: (W - bw) / 2, y: 30, size: 10, font: bold, color: rgb(0.48, 0.12, 0.07) })
-    }
-    page.drawText(pdfSafe(`${title} · RunF9 · page ${n}`).slice(0, 120), { x: M, y: 16, size: 7, font, color: GREY })
-  }
-  decorate()
-  const ensure = (h: number) => {
-    if (y - h < M) { page = doc.addPage([W, H]); n++; y = H - M; decorate() }
-  }
-  const write = (text: string, f: PDFFont, size: number, color = TEXT, indent = 0, gap = 3) => {
-    for (const l of wrap(text, f, size, W - 2 * M - indent)) {
-      ensure(size + gap)
-      page.drawText(l, { x: M + indent, y: y - size, size, font: f, color })
-      y -= size + gap
-    }
-  }
-  if (marking) for (const l of marking.designation) write(l, font, 8, GREY)
-  for (const raw of markdown.split('\n')) {
-    const line = raw.replace(/\*\*/g, '').replace(/<(https?:[^>]+)>/g, '$1')
-    if (!line.trim()) { y -= 5; continue }
-    if (/^\|[-|\s]+\|$/.test(line)) continue
-    if (line.startsWith('# ')) { y -= 4; write(line.slice(2), bold, 16, NAVY); continue }
-    if (line.startsWith('## ')) { y -= 6; write(line.slice(3), bold, 12.5, NAVY); continue }
-    if (line.startsWith('### ')) { y -= 3; write(line.slice(4), bold, 10.5, NAVY); continue }
-    if (line.startsWith('|')) { write(line.split('|').slice(1, -1).map(c => c.trim()).join('  ·  '), font, 8, TEXT, 6, 2); continue }
-    if (line.startsWith('> ')) { write(line.slice(2), font, 9, GREY, 10); continue }
-    if (line.startsWith('- ')) { write(`•  ${line.slice(2)}`, font, 9, TEXT, 6); continue }
-    write(line.replace(/^_(.*)_$/, '$1'), font, 9)
-  }
-  return doc.save()
+  return workbookBytes(wb)
 }

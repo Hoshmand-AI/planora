@@ -5,12 +5,13 @@ import { generateSchedule } from '@/lib/planning/generator'
 import { loadFirmHistory } from '@/lib/planning/service'
 import { PROJECT_TYPES, isProjectType, type ProjectType } from '@/lib/planning/types'
 import { loadPlanContext, planView } from '../context'
+import { readJson } from '@/lib/server/read-json'
 
 /** Build (or rebuild) the schedule from the interview. Scheduler overrides are carried forward. */
 export const POST = api<{ id: string }>({ permission: 'plan.write', apiKey: true }, async (req, { params, auth }) => {
   const r = await loadPlanContext(req, params.id, auth)
   const { plan, ctx } = r
-  const body = await req.json().catch(() => ({}))
+  const body = await readJson(req).catch(() => ({}))
   if (!plan.answers['project.type'] || plan.answers['project.type'].status !== 'known') {
     return NextResponse.json({ error: 'Answer at least the facility type before generating.' }, { status: 400 })
   }

@@ -2,7 +2,7 @@
 
 // "Nora's logic suggestions": loose ends in the network and the likely fix for each, read from the
 // activity names (work type, location, the usual trade order). Top suggestions first, one action
-// each; the rest behind "Show all"; everything as CSV. Applying adds the link through the same
+// each; the rest behind "Show all"; everything as CSV, unless the project is marked CUI or classified. Applying adds the link through the same
 // audited edit route as the schedule dashboard's edits (reason required, uploaded file unchanged).
 
 import { useCallback, useEffect, useState } from 'react'
@@ -21,6 +21,8 @@ interface Data {
   summary: LogicAssistResult['summary']
   suggestions: LogicSuggestion[]
   unresolved: LogicAssistResult['unresolved']
+  /** False for a project marked CUI or classified: a CSV cannot carry the marking */
+  csv: boolean
 }
 
 const TOP = 3
@@ -62,7 +64,7 @@ export function NoraLogicPanel({ scheduleId, canEdit }: { scheduleId: string; ca
   useEffect(() => { setData(null); setStatus(''); load() }, [load])
 
   const download = () => {
-    if (!data) return
+    if (!data?.csv) return
     const blob = new Blob([suggestionsCsv(data.suggestions)], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -104,7 +106,8 @@ export function NoraLogicPanel({ scheduleId, canEdit }: { scheduleId: string; ca
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 id="nora-logic-h" className="text-heading font-semibold text-ink">Logic suggestions</h2>
         <p className="flex-1 min-w-[200px] text-body text-warm-600">{h.title}</p>
-        {data.suggestions.length > 0 && <button type="button" onClick={download} className="inline-flex items-center gap-1.5 text-body font-semibold text-accent-600 hover:underline"><Download size={13} aria-hidden /> Download as CSV</button>}
+        {data.suggestions.length > 0 && !data.csv && <p className="text-body text-warm-600">Not offered as CSV, which cannot carry this project’s marking.</p>}
+        {data.suggestions.length > 0 && data.csv && <button type="button" onClick={download} className="inline-flex items-center gap-1.5 text-body font-semibold text-accent-600 hover:underline"><Download size={13} aria-hidden /> Download as CSV</button>}
       </div>
 
       {top.length > 0 && (

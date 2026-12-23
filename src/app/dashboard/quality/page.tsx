@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { CheckGuidance } from '@/lib/analysis/dcma-guidance'
 import { Loader2, ShieldCheck, AlertTriangle, Info, XCircle, CheckCircle2, ChevronRight } from 'lucide-react'
 import { askText } from '@/components/AskText'
@@ -12,8 +12,10 @@ import Link from 'next/link'
 import { StandardsPanel } from './standards-panel'
 import { NoraLogicPanel } from './nora-logic'
 import { ImportExceptions } from '@/components/ImportExceptions'
+import { ActivityTable, type FoundActivity, type FoundLink } from '@/components/ActivityTable'
+import { useUrlTab } from '@/components/useUrlTab'
 import { Disclosure } from '@/components/Disclosure'
-import { MoodTile, Robot, type RobotMood } from '@/components/Robot'
+import { MoodTile, Robot } from '@/components/Robot'
 import type { ExceptionReport } from '@/lib/parsers/exceptions'
 
 interface QuestionRow extends DataQuestion { response: { response: string; note: string | null } | null }
@@ -25,6 +27,10 @@ interface Quality {
   guidance: (CheckGuidance & { decision: { response: string; note: string | null } | null })[]
   brief: { summary: string } | null
   review: ReviewState
+  /** Name, float and finish of every activity a check names, by activity ID */
+  offenders?: Record<string, FoundActivity>
+  /** The links behind checks 2 to 4 */
+  offendingLinks?: Record<number, FoundLink[]>
 }
 
 type Dispose = (itemId: string, disposition: FindingDisposition, justification: string) => Promise<string | null>
@@ -33,12 +39,17 @@ const SEV_ICON = { error: XCircle, warning: AlertTriangle, info: Info }
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 export default function QualityPage() {
+  // The open tab is in the address, and reading it on the client needs a boundary.
+  return <Suspense fallback={null}><QualityView /></Suspense>
+}
+
+function QualityView() {
   const { selectedSchedule, setSelectedSchedule, schedules, can, openUpload } = useApp()
   const [data, setData] = useState<Quality | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [hideAnswered, setHideAnswered] = useState(true)
-  const [tab, setTab] = useState<QualityTab>('checks')
+  const [tab, setTab] = useUrlTab<QualityTab>(QUALITY_TABS.map(t => t.id), 'checks')
   const [selected, setSelected] = useState<number | null>(null)
   // The checks grid opens on the ones that need work; the passing and not-applicable ones are one click away.
   const [allChecks, setAllChecks] = useState(false)
@@ -107,7 +118,7 @@ export default function QualityPage() {
       <div className="max-w-6xl mx-auto px-5 md:px-8 pt-4 pb-8 space-y-5">
         <QualityTabs tab={tab} onChange={setTab} />
         <div role="tabpanel" id="quality-panel-standards" aria-labelledby="quality-tab-standards">
-          <StandardsPanel key={selectedSchedule.id} endpoint={`/api/schedules/${encodeURIComponent(selectedSchedule.id)}/standards`} canRecord={can('schedule.write')} />
+          <StandardsPanel key={selectedSchedule.id} scheduleId={selectedSchedule.id} endpoint={`/api/schedules/${encodeURIComponent(selectedSchedule.id)}/standards`} canRecord={can('schedule.write')} />
         </div>
       </div>
     )
@@ -126,7 +137,6 @@ export default function QualityPage() {
   const open = data.dataQuestions.filter(q => !q.response)
   const shown = hideAnswered ? open : data.dataQuestions
 
-  const failing = data.dcma.checks.filter(c => c.result === 'fail').length
   const reviewer = can('plan.review') && data.schedule.sourceType !== 'generated'
   const review = data.review ?? { items: [], submission: null }
   const dispositionOf = (id: string) => review.items.find(x => x.itemId === id) ?? null
@@ -141,7 +151,6 @@ export default function QualityPage() {
     setSelected(id)
     requestAnimationFrame(() => document.getElementById('dcma-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
   }
-  const grade = gradeOf(data.dcma, open.length)
   const importNotes = data.schedule.warnings.length + (data.schedule.importExceptions ? 1 : 0)
   return (
     <div className="max-w-6xl mx-auto px-5 md:px-8 pb-8">
@@ -157,7 +166,7 @@ export default function QualityPage() {
             <div className="flex max-sm:flex-col items-center gap-5">
               <ScoreRing passed={data.dcma.passed} applicable={data.dcma.applicable} />
               <div className="min-w-0">
-                <h2 className="text-heading font-semibold text-ink leading-snug">{grade.short}</h2>
+                <h2 className="text-heading font-semibold text-ink leading-snug">{gradeOf(data.dcma)}</h2>
                 {/* Each outcome counted on its own: a check that could not run is never shown as passed */}
               <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption">
                 {([['pass', 'Pass', 'text-status-on-track'], ['fail', 'Fail', 'text-status-at-risk'], ['warn', 'Warning', 'text-status-attention'], ['n/a', 'Not applicable', 'text-warm-600']] as const)
@@ -197,7 +206,7 @@ export default function QualityPage() {
                     {!allChecks && selected === c.id && (
                       <div className="mt-2 pl-[58px] text-body text-warm-700">
                         <p>{c.explanation}</p>
-                        {c.offenders.length > 0 && <p className="text-caption text-warm-600 mt-2">Activities ({c.offenders.length}): <span className="font-mono">{c.offenders.slice(0, 40).join(', ')}{c.offenders.length > 40 ? ' …' : ''}</span></p>}
+                        {c.offenders.length > 0 && <Found data={data} check={c} />}
                       </div>
                     )}
                   </li>
@@ -240,9 +249,7 @@ export default function QualityPage() {
                     <span className="text-warm-600 tabular-nums">{selectedCheck.result === 'n/a' ? 'not applicable' : selectedCheck.result} · {selectedCheck.metric} (target {selectedCheck.threshold})</span>
                   </div>
                   <p className="text-body text-warm-700 mt-1.5">{selectedCheck.explanation}</p>
-                  {selectedCheck.offenders.length > 0 && (
-                    <p className="text-caption text-warm-600 mt-2">Activities ({selectedCheck.offenders.length}): <span className="font-mono">{selectedCheck.offenders.slice(0, 40).join(', ')}{selectedCheck.offenders.length > 40 ? ' …' : ''}</span></p>
-                  )}
+                  {selectedCheck.offenders.length > 0 && <Found data={data} check={selectedCheck} />}
                   {guidance.some(g => g.id === selectedCheck.id) && <a href="#what-to-fix-h" onClick={() => setTab('fix')} className="inline-block mt-2 text-body font-semibold text-accent-600 hover:underline">How to fix it</a>}
                 </div>
               )}
@@ -254,7 +261,7 @@ export default function QualityPage() {
             <li>It counts the DCMA 14-Point checks that <strong>apply</strong> to this schedule and pass. Checks marked “Not applicable” are left out of the count, never counted as passes; a check that needs data the file doesn&apos;t have says so instead of passing.</li>
             <li>Thresholds are the DCMA defaults, as adjusted by an admin under Organization → “Quality check thresholds (DCMA 14-point)”.</li>
             <li>A high score is not an approval. Each finding still needs a decision (accept with a reason, or mark to fix), and the submission review records the reviewer&apos;s verdict.</li>
-            <li>Unless you choose the “With RunF9 edits” scenario, the score is for the file as submitted; edits made in RunF9 don&apos;t change it.</li>
+            <li>The score is for the file as submitted; edits made in RunF9 don&apos;t change it.</li>
             <li>This file: {data.schedule.calendars.length} calendar{data.schedule.calendars.length === 1 ? '' : 's'} imported and normalized; {data.classification.classifiedPct}% of activities mapped to standard work categories.</li>
           </ul>
         </Disclosure>
@@ -267,7 +274,7 @@ export default function QualityPage() {
           <section aria-labelledby="what-to-fix-h">
             <h2 id="what-to-fix-h" className="text-heading font-semibold text-ink mb-3">What to fix <span className="ml-1 text-body font-normal text-warm-600">{guidance.filter(g => !g.decision).length} of {guidance.length} open</span></h2>
             <div className="space-y-3">
-              {guidance.map((g, i) => <QualityGuide key={g.id} startOpen={i === guidance.findIndex(x => !x.decision)} g={g} check={data.dcma.checks.find(c => c.id === g.id)!} onDecide={decide} canDecide={can('schedule.write')} disposition={dispositionOf(`dcma:${g.id}`)} reviewer={reviewer} onDispose={dispose} />)}
+              {guidance.map((g, i) => <QualityGuide key={g.id} data={data} startOpen={i === guidance.findIndex(x => !x.decision)} g={g} check={data.dcma.checks.find(c => c.id === g.id)!} onDecide={decide} canDecide={can('schedule.write')} disposition={dispositionOf(`dcma:${g.id}`)} reviewer={reviewer} onDispose={dispose} />)}
             </div>
           </section>
         )}
@@ -337,17 +344,13 @@ export default function QualityPage() {
   )
 }
 
-/** A one-sentence read of the DCMA grade: all good, a few things to fix, or needs work. */
-function gradeOf(dcma: DcmaReport, openQuestions: number): { mood: RobotMood; short: string; title: string; sub: string } {
+/** The DCMA grade in a few words: all good, a few things to fix, or needs work. */
+function gradeOf(dcma: DcmaReport): string {
   const fail = dcma.checks.filter(c => c.result === 'fail').length
   const warn = dcma.checks.filter(c => c.result === 'warn').length
-  const questions = openQuestions ? `${openQuestions} question${openQuestions === 1 ? '' : 's'} about the data ${openQuestions === 1 ? 'is' : 'are'} waiting for you.` : 'No open questions about the data.'
-  if (fail === 0 && warn === 0) return { mood: 'done', short: 'In good shape', title: `In good shape: all ${dcma.applicable} applicable DCMA checks pass.`, sub: questions }
-  if (fail <= 3 && dcma.passed >= 0.7 * dcma.applicable) {
-    const n = fail + warn
-    return { mood: 'waiting', short: `Good, with ${n} to fix`, title: `A few things to fix: ${n} of ${dcma.applicable} checks need${n === 1 ? 's' : ''} attention.`, sub: `Start with the first item under “What to fix”. ${questions}` }
-  }
-  return { mood: 'worried', short: 'Needs work', title: `This schedule needs work: ${fail} of ${dcma.applicable} checks fail.`, sub: `Start with “What to fix”. ${questions}` }
+  if (fail === 0 && warn === 0) return 'In good shape'
+  if (fail <= 3 && dcma.passed >= 0.7 * dcma.applicable) return `Good, with ${fail + warn} to fix`
+  return 'Needs work'
 }
 
 /** No schedule yet: an idle status and one clear next step. */
@@ -374,7 +377,7 @@ function EmptyState<S extends { id: string; name: string }>({ schedules, onPick,
   )
 }
 
-function QualityGuide({ g, check, onDecide, canDecide, disposition, reviewer, onDispose, startOpen }: { startOpen: boolean; canDecide: boolean; g: Quality['guidance'][number]; check: DcmaReport['checks'][number]; onDecide: (id: number, r: 'intentional' | 'will_fix', note: string) => void; disposition: ItemDisposition | null; reviewer: boolean; onDispose: Dispose }) {
+function QualityGuide({ data, g, check, onDecide, canDecide, disposition, reviewer, onDispose, startOpen }: { data: Quality; startOpen: boolean; canDecide: boolean; g: Quality['guidance'][number]; check: DcmaReport['checks'][number]; onDecide: (id: number, r: 'intentional' | 'will_fix', note: string) => void; disposition: ItemDisposition | null; reviewer: boolean; onDispose: Dispose }) {
   // Only the first open item starts expanded, so the list reads as a short to-do list.
   const [open, setOpen] = useState(startOpen)
   const [note, setNote] = useState('')
@@ -395,7 +398,7 @@ function QualityGuide({ g, check, onDecide, canDecide, disposition, reviewer, on
           <p className="text-body text-warm-700"><span className="font-semibold text-ink">What it means: </span>{g.meaning}</p>
           {g.whyItMatters && <p className="text-body text-warm-700"><span className="font-semibold text-ink">Why it matters: </span>{g.whyItMatters}</p>}
           {g.steps.length > 0 && <ol className="list-decimal ml-5 text-body text-warm-700 space-y-0.5">{g.steps.map((st, i) => <li key={i}>{st}</li>)}</ol>}
-          {check.offenders.length > 0 && <p className="text-caption text-warm-600">Activities to look at: <span className="font-mono">{check.offenders.slice(0, 20).join(', ')}</span>{check.offenders.length > 20 ? ` and ${check.offenders.length - 20} more` : ''}</p>}
+          {check.offenders.length > 0 && <Found data={data} check={check} />}
           {g.decision && <p className="text-caption text-warm-600 border-l-2 border-status-on-track pl-2">{g.decision.response === 'intentional' ? 'Accepted' : 'Will fix in the source schedule'}{g.decision.note ? ` — “${g.decision.note}”` : ''}</p>}
           {/* One filled button, the way to the fix; the two decisions sit beside it, outlined. */}
           {(g.actions.some(a => a.kind === 'link') || (!g.decision && canDecide)) && (
@@ -416,6 +419,12 @@ function QualityGuide({ g, check, onDecide, canDecide, disposition, reviewer, on
       )}
     </div>
   )
+}
+
+/** What a check found: its activities, or for a check on relationships its links. */
+function Found({ data, check }: { data: Quality; check: DcmaReport['checks'][number] }) {
+  const links = data.offendingLinks?.[check.id]
+  return <ActivityTable scheduleId={data.schedule.id} codes={[...new Set(check.offenders)]} details={data.offenders ?? {}} links={links?.length ? links : undefined} check={check.id} label={`${check.name}: ${links?.length ? 'links' : 'activities'} found`} />
 }
 
 /** A reviewer's disposition of one finding or data question: shown to everyone, editable by reviewers. */
@@ -536,13 +545,13 @@ function QualityTabs({ tab, onChange }: { tab: QualityTab; onChange: (t: Quality
   )
 }
 
-/** Checks passing as a ring that fills on load. The passing share is always green and the failing share
- *  red, so the colour says what the arc counts (it used to take the page's mood, which drew passes in red). */
+/** Checks passing as a ring that fills on load. The passing share is always green and the rest (failures
+ *  and warnings) red, so the colour says what the arc counts (it used to take the page's mood, which drew passes in red). */
 function ScoreRing({ passed, applicable }: { passed: number; applicable: number }) {
   const r = 48, c = 2 * Math.PI * r
   const share = applicable ? passed / applicable : 0
   return (
-    <svg width="112" height="112" viewBox="0 0 112 112" className="flex-shrink-0" role="img" aria-label={`${passed} of ${applicable} checks pass (green), ${applicable - passed} fail (red)`}>
+    <svg width="112" height="112" viewBox="0 0 112 112" className="flex-shrink-0" role="img" aria-label={`${passed} of ${applicable} checks pass (green); ${applicable - passed} fail or have a warning (red)`}>
       <circle cx="56" cy="56" r={r} fill="none" stroke={applicable && passed < applicable ? '#A64848' : '#EDEDED'} strokeWidth="10" />
       <circle cx="56" cy="56" r={r} fill="none" stroke="#2F7358" strokeWidth="10" strokeLinecap="round" transform="rotate(-90 56 56)"
         strokeDasharray={c} strokeDashoffset={c * (1 - share)} className="ring-draw" style={{ ['--ring-c' as string]: c }} />

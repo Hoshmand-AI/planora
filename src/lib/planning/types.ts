@@ -7,6 +7,9 @@
 /** 0 = Sunday … 6 = Saturday */
 export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6
 
+/** A working period of a day, HH:MM to HH:MM ("24:00" or a closing "00:00" = midnight). */
+export interface WorkPeriod { from: string; to: string }
+
 export interface WorkCalendar {
   id: string
   name: string
@@ -20,7 +23,20 @@ export interface WorkCalendar {
    * Working periods of a typical work day as the source file gives them, e.g. 07:00–11:00 and
    * 11:30–15:30 (HH:MM, "24:00" = midnight). Exports write these times of day instead of 08:00–17:00.
    */
-  workTimes?: { from: string; to: string }[]
+  workTimes?: WorkPeriod[]
+  /**
+   * The working periods of each weekday (index 0 = Sunday), where the source gives them: a 9-9-9-9-4
+   * week has a short Friday. Used by the minute-precise calculation; an empty or missing day that is in
+   * workDays falls back to workTimes.
+   */
+  dayTimes?: WorkPeriod[][]
+  /**
+   * Dated exceptions with their own working periods (a half day before a holiday, a Saturday shift);
+   * no periods = no work that day. They win over holidays, extraWorkDays and the weekly periods in the
+   * minute-precise calculation. The whole-day calculation reads holidays and extraWorkDays only, so a
+   * parser lists whole days off (and extra days) there too.
+   */
+  exceptions?: { date: string; times: WorkPeriod[] }[]
   /** Canonical label after semantic normalization, e.g. "5-day x 8h" */
   canonical?: string
   /** Original label as written in the source file */
@@ -67,17 +83,69 @@ export interface CpmActivity {
    * milestone and any other a finish milestone.
    */
   milestoneKind?: MilestoneKind
-  constraint?: { type: ConstraintType; date: string }
+  constraint?: CpmConstraint
+  /** P6 secondary constraint, e.g. Finish On or Before beside a primary Start On or After. Never a mandatory type. */
+  constraint2?: CpmConstraint
   actualStart?: string | null
   actualFinish?: string | null
+  /** The actuals with their time of day (yyyy-mm-ddTHH:MM); used only while they fall on the day above */
+  actualStartAt?: string | null
+  actualFinishAt?: string | null
+  /** Minute mode: working minutes of the original / remaining duration; absent = days × the calendar's hours per day */
+  durationMinutes?: number | null
+  remainingMinutes?: number | null
+  /** Suspended work: the remaining duration does not resume before this date (may carry a time). In-progress work only. */
+  resumeDate?: string | null
+  /** Dates given by relationships to other projects (P6 external early start / external late finish); may carry a time */
+  externalEarlyStart?: string | null
+  externalLateFinish?: string | null
 }
+
+/** `at`: the constraint date with its time of day; used only while it falls on `date`. */
+export interface CpmConstraint { type: ConstraintType; date: string; at?: string | null }
+
+/** The calendar relationship lags are counted on (P6 schedule option). */
+export type LagCalendar = 'predecessor' | 'successor' | 'project' | '24h'
+export const LAG_CALENDARS: readonly LagCalendar[] = ['predecessor', 'successor', 'project', '24h']
+
+/** What makes an activity critical: total float at or below a number of hours (default 0), or being on the longest path. */
+export type CriticalRule = { kind: 'float'; maxHours: number } | { kind: 'longest_path' }
+
+/**
+ * How a stored schedule is calculated, kept with the upload (schedules.schedule_options) so every
+ * recalculation (analysis, edits, risk, time impact, windows, standards) uses the same basis. A
+ * schedule without options is calculated in whole days, as before the options existed.
+ */
+export interface ScheduleOptions {
+  /** 'minute' when the file gave hours and working periods; absent or 'day' = whole work days */
+  timeUnit?: 'day' | 'minute'
+  lagCalendar?: LagCalendar
+  criticalRule?: CriticalRule
+  /** The data date, project start and required finish with their time of day; each is used only while it falls on the stored day */
+  dataDateAt?: string | null
+  projectStartAt?: string | null
+  mustFinishByAt?: string | null
+}
+
+/**
+ * One node of the source file's work breakdown structure; `seq` is its place in the file's order (parents before children).
+ * `fullCode`: the code is the whole path, not a part to put after the parent's ("HT-A" under "HT").
+ */
+export interface WbsNode { id: string; parentId: string | null; code: string; name: string; seq: number; fullCode?: boolean }
+
+/** The file's work breakdown structure as stored: its nodes, and the project they sit under (P6 project ID and name; null when the file names none). */
+export interface SourceWbs { project: { code: string; name: string } | null; nodes: WbsNode[] }
 
 export interface CpmLink {
   from: string
   to: string
   type: LinkType
-  /** Lag in work days on the predecessor's calendar (P6 default; may be negative = lead) */
+  /** Lag in work days of the lag calendar (the predecessor's by default, as P6); may be negative = lead */
   lag: number
+  /** Minute mode: the lag in minutes of the lag calendar; absent = lag × that calendar's hours per day */
+  lagMinutes?: number | null
+  /** This relationship's own lag calendar (MS Project elapsed lags run on 24 hours), over CpmInput.lagCalendar */
+  lagCalendar?: LagCalendar | null
 }
 
 export interface CpmInput {
@@ -94,10 +162,31 @@ export interface CpmInput {
   progressMode?: ProgressMode
   /** Also return each relationship's free float (CpmResult.linkFloat); off by default to keep stored plans small */
   linkFloat?: boolean
+  /**
+   * 'day' (default): whole work days. 'minute': real working time on each calendar's own periods; dates
+   * may then carry a time (yyyy-mm-ddTHH:MM). A date without one means the start of the day for starts
+   * and the data date, and the end of the day's work for finishes.
+   */
+  timeUnit?: 'day' | 'minute'
+  /** Calendar lags are counted on. Defaults to 'predecessor' (P6 default). */
+  lagCalendar?: LagCalendar
+  /** Critical definition. Defaults to total float <= 0. */
+  criticalRule?: CriticalRule
 }
 
 /** Relationship free float: work days (predecessor calendar) the predecessor can slip before the link moves its successor; <= 0 = driving */
-export interface CpmLinkFloat { from: string; to: string; type: CpmLink['type']; lag: number; freeFloat: number }
+export interface CpmLinkFloat {
+  from: string; to: string; type: CpmLink['type']; lag: number
+  /** Work days on the PREDECESSOR's calendar between the link's bound and the successor's date. Not a test for driving: across calendars a driving link can have some, and an idle one none */
+  freeFloat: number
+  freeFloatMinutes?: number
+  /** The link alone puts the successor's early date where it is (the same test the longest path uses); false where a mandatory constraint sets the date */
+  driving: boolean
+  /** Work days on the SUCCESSOR's calendar the link can move before it reaches the successor's date: 0 when it drives or overruns it, else at least 1 */
+  gap: number
+  /** Which of several driving links the longest path follows: the lowest (least total float, then the latest finish) */
+  order: number
+}
 
 export interface CpmTimes {
   earlyStart: string
@@ -108,6 +197,18 @@ export interface CpmTimes {
   totalFloat: number
   freeFloat: number
   critical: boolean
+  /**
+   * Minute mode only: the same dates with their time (yyyy-mm-ddTHH:MM), as P6 writes them, and the exact
+   * float. totalFloat / freeFloat are then these minutes ÷ the calendar's hours per day, to 2 decimals.
+   */
+  earlyStartAt?: string
+  earlyFinishAt?: string
+  lateStartAt?: string
+  lateFinishAt?: string
+  totalFloatMinutes?: number
+  freeFloatMinutes?: number
+  /** In-progress work: when its remaining duration starts (P6 Remaining Early Start); a day, with its time in minute mode */
+  remainingStart?: string
 }
 
 export interface CpmResult {
@@ -119,6 +220,11 @@ export interface CpmResult {
   criticalPath: string[]
   /** Activity ids of the longest (driving) path to the project finish, regardless of float */
   longestPath: string[]
+  /**
+   * Every activity on any driving path to the project finish (P6 flags them all), when there are more
+   * than the one chain in longestPath: tied parallel branches. Read it as `longestPathSet ?? longestPath`.
+   */
+  longestPathSet?: string[]
   /**
    * Set when the longest path starts at an activity whose date a mandatory constraint (MSO/MFO)
    * sets rather than logic: the path stops there, as in P6.
@@ -557,11 +663,15 @@ export interface PlanActivity extends CpmActivity {
   rationale: Rationale
   /** Source WBS path ("1.2.3 Name") for uploaded schedules; exports rebuild this hierarchy */
   wbs?: string
+  /** Node of GeneratedSchedule.sourceWbs the activity sits in */
+  wbsId?: string | null
   /** Progress carried from an uploaded update */
   status?: 'not_started' | 'in_progress' | 'complete'
   percentComplete?: number
   baselineStart?: string | null
   baselineFinish?: string | null
+  /** When suspended work stopped (its resume date is on CpmActivity); exports write it back */
+  suspendDate?: string | null
   /** Placeholder for a withheld/classified constraint */
   placeholder?: boolean
   /**
@@ -583,6 +693,9 @@ export interface GeneratedSchedule {
   projectStart: string
   /** Status date for progressed (uploaded) schedules */
   dataDate?: string
+  /** Uploaded schedules: how out-of-sequence progress is scheduled, and the file's calculation options */
+  progressMode?: ProgressMode
+  options?: ScheduleOptions | null
   /** Owner-required completion; the backward pass anchors here so float can go negative */
   mustFinishBy?: string
   calendars: WorkCalendar[]
@@ -598,6 +711,11 @@ export interface GeneratedSchedule {
   qualifications?: { questionId: string; prompt: string; answer: string; note: string; activityIds: string[] }[]
   /** Owner/contract milestone targets from the interview, with the plan's forecast against each */
   milestoneTargets?: { key: string; label: string; target: string; activityId: string }[]
+  /**
+   * Uploaded schedules: the project the file's WBS hangs under, and the WBS itself (no nodes for spreadsheets and older
+   * uploads, whose activities have the path text at most). `fullCodes`: each code is already the whole path, as in MS Project.
+   */
+  sourceWbs?: { code: string; name: string | null; nodes: WbsNode[]; fullCodes?: boolean }
   /** Resources and assignments (activity ids are this schedule's); exports write them out (XER RSRC/TASKRSRC, MSP Resources/Assignments) */
   resources?: import('./resource-types').ResourceData | null
   cpm?: CpmResult
@@ -627,7 +745,16 @@ export interface AnalyzableActivity {
   baselineStart?: string | null
   baselineFinish?: string | null
   totalFloat?: number | null
-  constraint?: { type: ConstraintType | string; date?: string | null } | null
+  constraint?: { type: ConstraintType | string; date?: string | null; at?: string | null } | null
+  constraint2?: { type: ConstraintType | string; date?: string | null; at?: string | null } | null
+  /** Precise values of the source file (see CpmActivity) */
+  durationMinutes?: number | null
+  remainingMinutes?: number | null
+  actualStartAt?: string | null
+  actualFinishAt?: string | null
+  resumeDate?: string | null
+  externalEarlyStart?: string | null
+  externalLateFinish?: string | null
   /** Milestones: P6 start (TT_Mile) or finish (TT_FinMile) milestone, when the source says */
   milestoneKind?: MilestoneKind | null
   resourceCount?: number
@@ -643,6 +770,11 @@ export interface AnalyzableSchedule {
   defaultCalendarId?: string | null
   /** Required finish (P6 Must Finish By); a target for the finish milestone in CPLI */
   mustFinishBy?: string | null
+  /** The schedule's own progress mode and calculation options, so checks recalculate it as the main calculation does */
+  progressMode?: ProgressMode | null
+  options?: ScheduleOptions | null
+  /** Required date of the finish milestone entered in RunF9; it wins over every date in the file */
+  enteredRequired?: string | null
   /** Contract/finish milestone the scheduler designated (activity id or code) */
   finishMilestoneId?: string | null
   /**

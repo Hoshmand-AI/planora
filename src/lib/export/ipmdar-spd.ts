@@ -13,11 +13,14 @@
 // Left out on purpose: the two optional EVMS acceptance fields of DatasetMetadata (their exact
 // spelling could not be confirmed against the specification), and every field RunF9 has no data for.
 
-import { crc32 as zlibCrc32, deflateRawSync } from 'zlib'
+import { zipFiles } from './zip'
 import type { GeneratedSchedule, PlanActivity, WorkCalendar } from '@/lib/planning/types'
 import type { ResourceKind } from '@/lib/planning/resource-types'
-import { countWorkDaysInclusive, isValidDate, workDaysBetween } from '@/lib/planning/calendar'
-import { buildWbs, sourceWbsSplitter } from './wbs'
+import { countWorkDaysInclusive, isValidDate, toDayNumber, workDaysBetween } from '@/lib/planning/calendar'
+import { buildWbs, sourcePathOf } from './wbs'
+import { lagCalendarFor, lagOptionOf } from './exact'
+import { compileMinuteCalendar, MINUTES_PER_DAY } from '@/lib/planning/minute-calendar'
+import { fmtDate } from '@/lib/format'
 import type { WbsNode } from './wbs'
 
 /* ─── Names fixed by the specification ───────────────── */
@@ -194,6 +197,9 @@ const round6 = (n: number) => {
   const r = Math.round(n * 1e6) / 1e6
   return Number.isFinite(r) ? r + 0 : 0
 }
+/** Working hours of a calendar on one day (a day number). */
+const hoursOn = (c: WorkCalendar, n: number) => { const m = compileMinuteCalendar(c); return (m.worked((n + 1) * MINUTES_PER_DAY) - m.worked(n * MINUTES_PER_DAY)) / 60 }
+const A_SUNDAY = toDayNumber('2023-01-01')
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
 const day = (d: string | null | undefined): string | null => {
   const x = typeof d === 'string' ? d.slice(0, 10) : ''
@@ -237,6 +243,7 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
   const calId = new Map<string, string>()
   const calOf = new Map<string, WorkCalendar>()
   const allocCal = idAllocator()
+  const otherHours: string[] = []
   for (const c of s.calendars || []) {
     if (calOf.has(c.id)) { warnings.push(`Calendar "${c.name || c.id}" appears more than once in the schedule; only the first is written.`); continue }
     const { id, changed } = allocCal(c.id, `CAL-${calendars.length + 1}`)
@@ -277,8 +284,16 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
     for (const x of extra) rows.push({ CalendarID: id, ExceptionDate: x, WorkHours: round6(hours) })
     rows.sort((a, b) => a.ExceptionDate.localeCompare(b.ExceptionDate))
     exceptions.push(...rows)
+    // One number of hours is written for every work day: say where the calendar's own day differs from it (by a minute or more).
+    const other = [
+      ...WEEKDAY_FIELDS.filter((f, d) => Math.abs(hoursOn({ ...c, holidays: [], extraWorkDays: [], exceptions: [] }, A_SUNDAY + d) - shift[f]) >= 1 / 60).map(f => f.replace('WorkHours', '')),
+      ...[...new Set([...(c.extraWorkDays || []), ...(c.exceptions || []).map(e => e.date)].map(day))].filter((x): x is string => !!x).sort()
+        .filter(x => Math.abs(hoursOn(c, toDayNumber(x)) - (rows.find(e => e.ExceptionDate === x)?.WorkHours ?? shift[WEEKDAY_FIELDS[new Date(`${x}T00:00:00Z`).getUTCDay()]])) >= 1 / 60).map(x => fmtDate(x)),
+    ]
+    if (other.length) otherHours.push(`"${name}" (${sample(other)})`)
     if (bad) warnings.push(`Calendar "${name}": ${plural(bad, 'exception has', 'exceptions have')} no valid date and ${bad === 1 ? 'is' : 'are'} left out.`)
   }
+  if (otherHours.length) warnings.push(`${plural(otherHours.length, 'calendar has', 'calendars have')} days with their own hours, which are not written: the dataset gives every work day the calendar's usual hours. Correct these days in the receiving tool: ${sample(otherHours)}.`)
   const defaultCal: WorkCalendar | undefined = calOf.get(s.defaultCalendarId) || (s.calendars || [])[0]
   if (!defaultCal) warnings.push('The schedule has no calendar. TaskScheduleData.CalendarID is required, so no activities can be written.')
   else if (!calOf.has(s.defaultCalendarId)) warnings.push(`The schedule's default calendar is not among its calendars; "${defaultCal.name || defaultCal.id}" is used instead.`)
@@ -294,15 +309,15 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
   const taskCal = new Map<string, WorkCalendar>()    // RunF9 activity id -> calendar
   const rowOf = new Map<string, SpdTaskScheduleData>()
   const allocTask = idAllocator()
-  const driving = s.cpm?.longestPath ? new Set(s.cpm.longestPath) : null
+  const driving = s.cpm?.longestPath ? new Set(s.cpm.longestPathSet ?? s.cpm.longestPath) : null
   const seenActivity = new Set<string>()
   const noDates: string[] = [], renamed: string[] = [], unnamed: string[] = [], badCal: string[] = []
   const noActualStart: string[] = [], noActualFinish: string[] = [], partBaseline: string[] = [], loe: string[] = []
-  const badConstraint: string[] = []
+  const badConstraint: string[] = [], secondConstraint: string[] = []
   let planningLevelDefaulted = 0
 
-  const splitWbs = sourceWbsSplitter((s.activities || []).map(a => a.wbs))
-  const sourceWbsId = (a: PlanActivity) => (a.wbs ? spdStringId(splitWbs(a.wbs)?.code ?? '') : '')
+  const wbsPath = sourcePathOf({ ...s, activities: s.activities || [] })
+  const sourceWbsId = (a: PlanActivity) => spdStringId(wbsPath(a))
 
   for (const a of s.activities || []) {
     const label = spdString(a.code) || spdString(a.name) || a.id
@@ -394,6 +409,7 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
       else if (!date) badConstraint.push(`${id} (${c.type} has no valid date)`)
       else constraints.push({ TaskID: id, ConstraintTypeID: type, ConstraintDate: date })
     }
+    if (a.constraint2) secondConstraint.push(`${id} (${a.constraint2.type} ${fmtDate(a.constraint2.date)})`)
   }
 
   if (noDates.length) warnings.push(`${plural(noDates.length, 'activity has', 'activities have')} no calculated or actual start and finish dates (required in TaskScheduleData) and ${noDates.length === 1 ? 'is' : 'are'} left out, with ${noDates.length === 1 ? 'its' : 'their'} relationships, constraints and assignments: ${sample(noDates)}.`)
@@ -408,10 +424,12 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
   if (noActualFinish.length) warnings.push(`${plural(noActualFinish.length, 'completed activity has', 'completed activities have')} no actual finish date (required once a task has finished); ActualFinishDate is left out: ${sample(noActualFinish)}.`)
   if (partBaseline.length) warnings.push(`${plural(partBaseline.length, 'activity has', 'activities have')} only one of the two baseline dates; the SPD baseline fields must be all present or all absent, so they are left out: ${sample(partBaseline)}.`)
   if (badConstraint.length) warnings.push(`${plural(badConstraint.length, 'constraint was', 'constraints were')} left out of TaskConstraints: ${sample(badConstraint)}.`)
+  if (secondConstraint.length) warnings.push(`${plural(secondConstraint.length, 'activity has', 'activities have')} a second constraint, which is not written to TaskConstraints; add it in the receiving tool: ${sample(secondConstraint)}.`)
 
   /* Relationships */
   const relationships: SpdTaskRelationship[] = []
   const relKeys = new Set<string>()
+  const otherLag: string[] = []
   let relMissing = 0, relDup = 0, relSelf = 0, relType = 0
   for (const l of s.links || []) {
     const from = taskId.get(l.from), to = taskId.get(l.to)
@@ -425,10 +443,16 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
     const predCal = taskCal.get(l.from)!
     const lag = Number.isFinite(l.lag) ? l.lag : 0
     const row: SpdTaskRelationship = { PredecessorTaskID: from, SuccessorTaskID: to, RelationshipTypeID: type, LagDuration: dur(lag, predCal) }
-    // RunF9 (like P6) counts lag on the predecessor's calendar; the SPD default is the successor's.
-    if (lag !== 0) row.LagCalendarID = calId.get(predCal.id)!
+    // Written on the predecessor's calendar (the SPD default is the successor's), whichever calendar the
+    // schedule counts this lag on: a lag on another one is named in a warning.
+    if (lag !== 0) {
+      row.LagCalendarID = calId.get(predCal.id)!
+      const option = lagOptionOf(s, l), own = lagCalendarFor(option, predCal, taskCal.get(l.to)!, defaultCal!)
+      if (own.id !== predCal.id) otherLag.push(`${from} -> ${to} (${option === '24h' ? 'elapsed days' : `calendar "${spdString(own.name) || own.id}"`})`)
+    }
     relationships.push(row)
   }
+  if (otherLag.length) warnings.push(`${plural(otherLag.length, 'relationship has a lag', 'relationships have lags')} the schedule counts on another calendar than the predecessor's; ${otherLag.length === 1 ? 'it is' : 'they are'} written as work days on the predecessor's calendar, so the receiving tool can calculate other dates: ${sample(otherLag)}.`)
   if (relMissing) warnings.push(`${plural(relMissing, 'relationship was', 'relationships were')} left out because the predecessor or successor is not in the exported tasks.`)
   if (relSelf) warnings.push(`${plural(relSelf, 'relationship links', 'relationships link')} an activity to itself and ${relSelf === 1 ? 'was' : 'were'} left out.`)
   if (relType) warnings.push(`${plural(relType, 'relationship has', 'relationships have')} a type the SPD does not define and ${relType === 1 ? 'was' : 'were'} left out.`)
@@ -436,9 +460,9 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
 
   /* WBS outline: WBS nodes become SUMMARY tasks, activities their leaves. */
   const outline: SpdTaskOutline[] = []
-  const wantOutline = opts.outline ?? (s.activities || []).some(a => a.wbs)
+  const wantOutline = opts.outline ?? (s.activities || []).some(a => a.wbs || a.wbsId)
   if (wantOutline && tasks.length && defaultCal) {
-    const { root, nodes, rows } = buildWbs(s, opts.projectName || 'Project')
+    const { rows } = buildWbs(s, opts.projectName || 'Project')
     const activityTasks = tasks.length
     const summaryId = new Map<WbsNode, string>()
     const leaves = (n: WbsNode): PlanActivity[] => [...n.activities, ...n.children.flatMap(leaves)]
@@ -466,8 +490,7 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
       const n = r.node!
       const kids = leaves(n).filter(a => rowOf.has(a.id))
       if (!kids.length) continue // nothing exported under this node
-      const code = n.code.startsWith(`${root}.`) ? n.code.slice(root.length + 1) : n.code
-      const { id } = allocTask(`WBS-${code}`, `WBS-${summaryId.size + 1}`)
+      const { id } = allocTask(`WBS-${n.path}`, `WBS-${summaryId.size + 1}`)
       summaryId.set(n, id)
       tasks.push({ ID: id, Name: spdString(n.name) || id, TaskTypeID: 'SUMMARY' })
       scheduleData.push(summaryRow(id, kids.map(a => ({ row: rowOf.get(a.id)!, a, cal: taskCal.get(a.id)! }))))
@@ -663,23 +686,6 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
 
 /* ─── ZIP ─────────────────────────────────────────────── */
 
-let crcTable: Uint32Array | null = null
-function crc32(buf: Buffer): number {
-  // zlib.crc32 exists from Node 20.15 / 22.2; older runtimes use the table.
-  if (typeof zlibCrc32 === 'function') return zlibCrc32(buf) >>> 0
-  if (!crcTable) {
-    crcTable = new Uint32Array(256)
-    for (let n = 0; n < 256; n++) {
-      let c = n
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-      crcTable[n] = c >>> 0
-    }
-  }
-  let c = 0xffffffff
-  for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
-
 /**
  * Pack the SPD files into a ZIP: every entry DEFLATE-compressed, not encrypted, UTF-8 names (general
  * purpose bit 11), entries at the archive root in the FFS's order (FileType.txt first). The output is
@@ -688,53 +694,5 @@ function crc32(buf: Buffer): number {
 export function zipIpmdarSpd(files: Record<string, string>): Buffer {
   const order = new Map<string, number>(IPMDAR_SPD_FILE_NAMES.map((n, i) => [n, i]))
   const names = Object.keys(files).sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999) || (a < b ? -1 : a > b ? 1 : 0))
-  if (names.length > 0xffff) throw new Error('Too many files for a ZIP archive.')
-  const FLAGS = 0x0800, METHOD = 8, VERSION = 20, DOS_TIME = 0, DOS_DATE = 0x0021
-  const local: Buffer[] = [], central: Buffer[] = []
-  let offset = 0
-  for (const name of names) {
-    if (!name || /[\\\u0000]/.test(name) || name.startsWith('/')) throw new Error(`Invalid ZIP entry name: ${JSON.stringify(name)}`)
-    const nameBuf = Buffer.from(name, 'utf8')
-    const data = Buffer.from(files[name], 'utf8')
-    const comp = deflateRawSync(data)
-    const crc = crc32(data)
-    if (data.length > 0xfffffffe || comp.length > 0xfffffffe || offset > 0xfffffffe) throw new Error('The dataset is too large for a ZIP archive without ZIP64.')
-    const lh = Buffer.alloc(30)
-    lh.writeUInt32LE(0x04034b50, 0)
-    lh.writeUInt16LE(VERSION, 4)
-    lh.writeUInt16LE(FLAGS, 6)
-    lh.writeUInt16LE(METHOD, 8)
-    lh.writeUInt16LE(DOS_TIME, 10)
-    lh.writeUInt16LE(DOS_DATE, 12)
-    lh.writeUInt32LE(crc, 14)
-    lh.writeUInt32LE(comp.length, 18)
-    lh.writeUInt32LE(data.length, 22)
-    lh.writeUInt16LE(nameBuf.length, 26)
-    lh.writeUInt16LE(0, 28)
-    local.push(lh, nameBuf, comp)
-    const ch = Buffer.alloc(46)
-    ch.writeUInt32LE(0x02014b50, 0)
-    ch.writeUInt16LE(VERSION, 4)        // version made by (MS-DOS attribute compatibility)
-    ch.writeUInt16LE(VERSION, 6)        // version needed to extract
-    ch.writeUInt16LE(FLAGS, 8)
-    ch.writeUInt16LE(METHOD, 10)
-    ch.writeUInt16LE(DOS_TIME, 12)
-    ch.writeUInt16LE(DOS_DATE, 14)
-    ch.writeUInt32LE(crc, 16)
-    ch.writeUInt32LE(comp.length, 20)
-    ch.writeUInt32LE(data.length, 24)
-    ch.writeUInt16LE(nameBuf.length, 28)
-    // extra length, comment length, disk number, internal attributes, external attributes: all zero
-    ch.writeUInt32LE(offset, 42)
-    central.push(ch, nameBuf)
-    offset += 30 + nameBuf.length + comp.length
-  }
-  const centralBuf = Buffer.concat(central)
-  const end = Buffer.alloc(22)
-  end.writeUInt32LE(0x06054b50, 0)
-  end.writeUInt16LE(names.length, 8)
-  end.writeUInt16LE(names.length, 10)
-  end.writeUInt32LE(centralBuf.length, 12)
-  end.writeUInt32LE(offset, 16)
-  return Buffer.concat([...local, centralBuf, end])
+  return zipFiles(names.map(name => ({ name, data: files[name] })))
 }

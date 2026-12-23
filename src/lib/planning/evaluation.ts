@@ -6,6 +6,7 @@
 //   5. Expert review — sign-off recorded against the version reviewed
 //   6. Backtest — leave-one-out: re-predict each completed firm project and compare to its actual duration
 
+import { finishPath } from './finish-path'
 import type { Answer, AnalyzableSchedule, DcmaReport, GeneratedSchedule, ProjectType, WorkCalendar } from './types'
 import { PROJECT_TYPES } from './types'
 import { runCpm } from './cpm'
@@ -13,7 +14,7 @@ import { runDcma, type DcmaRules } from '@/lib/analysis/dcma'
 import { computeFirmHistory, historyForPlan, historyOptedOut, scaleForSize, type FirmHistory } from './history'
 import { committedActivities, hasDurationOverride, type SraResult } from './sra'
 import { questionBank, elicit, profileFrom } from './elicitation'
-import { generateSchedule } from './generator'
+import { generateSchedule, packageName } from './generator'
 import { checkPlanLogic } from './logic-check'
 import type { ExpertReview, HistoryRow } from '@/lib/db'
 
@@ -26,10 +27,12 @@ export function toAnalyzable(s: GeneratedSchedule): AnalyzableSchedule {
     calendars: s.calendars,
     defaultCalendarId: s.defaultCalendarId,
     mustFinishBy: s.mustFinishBy ?? null,
+    progressMode: s.progressMode ?? s.cpm?.progressMode ?? null,
+    options: s.options ?? null,
     links: s.links,
     activities: s.activities.map(a => ({
       id: a.id, code: a.code, name: a.name, type: a.type, duration: a.duration, calendarId: a.calendarId,
-      status: 'not_started', percentComplete: 0,
+      status: 'not_started', percentComplete: 0, milestoneKind: a.milestoneKind ?? null,
       earlyStart: t[a.id]?.earlyStart, earlyFinish: t[a.id]?.earlyFinish, lateStart: t[a.id]?.lateStart, lateFinish: t[a.id]?.lateFinish,
       totalFloat: t[a.id]?.totalFloat, constraint: a.constraint ? { type: a.constraint.type, date: a.constraint.date } : null,
     })),
@@ -143,10 +146,11 @@ export interface PublishBlocker {
 export function publishBlockers(s: GeneratedSchedule, answers: Record<string, Answer>): PublishBlocker[] {
   const out: PublishBlocker[] = []
   const t = s.cpm?.times || {}
-  const misses: { label: string; target: string; forecast: string; days: number }[] = []
+  const misses: { label: string; target: string; what?: string; forecast: string; days: number }[] = []
   const required = answers['project.required_finish']?.status === 'known' && typeof answers['project.required_finish'].value === 'string' ? String(answers['project.required_finish'].value) : s.mustFinishBy
   if (required && /^\d{4}-\d{2}-\d{2}$/.test(required) && s.cpm?.projectFinish) {
-    misses.push({ label: 'the required finish', target: required, forecast: s.cpm.projectFinish, days: days(required, s.cpm.projectFinish) })
+    // The required date is the project's, closeout included, so it is the last activity that must meet it.
+    misses.push({ label: 'the required finish', target: required, what: 'forecast for the last activity', forecast: s.cpm.projectFinish, days: days(required, s.cpm.projectFinish) })
   }
   for (const m of s.milestoneTargets || []) {
     const ef = t[m.activityId]?.earlyFinish
@@ -156,7 +160,7 @@ export function publishBlockers(s: GeneratedSchedule, answers: Record<string, An
   if (worst) {
     out.push({
       code: 'late', days: worst.days, maxGrade: worst.days > LATE_GRADE_D_DAYS ? 'D' : 'C',
-      text: `The forecast (${us(worst.forecast)}) misses ${worst.label} (${us(worst.target)}) by ${worst.days} calendar days — more than the ${LATE_THRESHOLD_DAYS}-day threshold. Recover the schedule (Evaluation tab) or confirm that you are publishing a baseline that does not meet the date.`,
+      text: `The ${worst.what ?? 'forecast'} (${us(worst.forecast)}) misses ${worst.label} (${us(worst.target)}) by ${worst.days} calendar days — more than the ${LATE_THRESHOLD_DAYS}-day threshold. Recover the schedule (Evaluation tab) or confirm that you are publishing a baseline that does not meet the date.`,
     })
   }
   const type = answers['project.type']
@@ -203,7 +207,7 @@ export function evaluatePlan(s: GeneratedSchedule, answers: Record<string, Answe
       const f = (x: number) => Math.round(profile.grossSqft && st.meanSqft ? scaleForSize(x, 100_000, profile.grossSqft) : x)
       const p20 = f(st.actualP20), med = f(st.actualMedian), p80 = f(st.actualP80)
       const verdict = total < p20 ? 'optimistic' : total > p80 * 1.25 ? 'conservative' : 'in_range'
-      rows.push({ activityId: base, code: a.code, name: a.name.replace(/ — (Level|Levels|Area|Sequence) .*$/, ''), planned: total, firmP20: p20, firmMedian: med, firmP80: p80, projects: st.projects, verdict })
+      rows.push({ activityId: base, code: a.code, name: a.id.includes('#') ? packageName(a.name) : a.name, planned: total, firmP20: p20, firmMedian: med, firmP80: p80, projects: st.projects, verdict })
     })
     const opt = rows.filter(r => r.verdict === 'optimistic')
     if (opt.length) findings.push(`${opt.length} activit${opt.length > 1 ? 'ies are' : 'y is'} shorter than 80% of your firm's actual outcomes: ${opt.slice(0, 5).map(r => `${r.code} ${r.name} (${r.planned}d vs typical ${r.firmMedian}d)`).join('; ')}.`)
@@ -252,7 +256,7 @@ export function evaluatePlan(s: GeneratedSchedule, answers: Record<string, Answe
   }
   // What drives the finish? Procurement or permitting on the critical path is the key insight to surface.
   const byId = new Map(s.activities.map(a => [a.id, a]))
-  const drivers = (s.cpm?.criticalPath || []).map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && (a.category === 'procurement' || a.category === 'submittals' || a.category.startsWith('permit')))
+  const drivers = finishPath(s.cpm).map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && (a.category === 'procurement' || a.category === 'submittals' || a.category.startsWith('permit')))
   if (drivers.length) {
     const field = s.activities.filter(a => a.calendarId !== 'cal-7d' && a.type === 'task' && a.phase !== 'design' && (s.cpm?.times[a.id]?.totalFloat ?? 0) > 20).length
     findings.push(`The critical path runs through ${drivers.map(d => `${d.code} ${d.name}`).slice(0, 3).join(' → ')}. ${field ? `${field} field activities have 20+ days of float waiting on it — ` : ''}expediting it (early release, alternate supplier, or temporary equipment) moves the finish; accelerating field work does not.`)

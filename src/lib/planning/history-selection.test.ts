@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { selectHistorySchedules, historyInclusionWarning, isAsBuilt, type HistoryCandidate } from './history-selection'
-import { decideHistory, inheritSeriesProfile, seriesDataDateWarning } from './upload-rules'
+import { automaticVersion, decideHistory, inheritSeriesProfile, openAfterUpload, seriesDataDateWarning } from './upload-rules'
 
 const c = (id: string, f: Partial<HistoryCandidate> = {}): HistoryCandidate => ({
   id, name: id, version: 'Baseline', projectKey: null, dataDate: '2025-06-30', uploadedAt: '2026-01-01T00:00:00Z',
@@ -79,6 +79,22 @@ describe('update series', () => {
     expect(inheritSeriesProfile(series, { projectType: null, region: null, grossSqft: null })).toEqual({ projectType: 'healthcare', region: 'CA', grossSqft: null, inherited: ['projectType', 'region'] })
     expect(inheritSeriesProfile(series, { projectType: 'lab_research', region: null, grossSqft: 5 })).toMatchObject({ projectType: 'lab_research', region: 'CA', grossSqft: 5, inherited: ['region'] })
     expect(inheritSeriesProfile([], { projectType: null, region: null, grossSqft: null }).inherited).toEqual([])
+  })
+  it('numbers updates, but never calls an older file the next one', () => {
+    expect(automaticVersion([], '2026-01-31')).toBe('Baseline')
+    expect(automaticVersion([], '2026-01-31', 'First upload')).toBe('First upload')
+    expect(automaticVersion(series, '2026-03-31')).toBe('Update 2')
+    expect(automaticVersion(series, null)).toBe('Update 2')
+    expect(automaticVersion(series, '2025-12-31')).toBe('Earlier update')
+    expect(automaticVersion([...series, m('c', 'Earlier update', '2025-12-31', '2026-03-02T00:00:00Z')], '2025-11-30')).toBe('Earlier update (11/30/2025)')
+    expect(seriesDataDateWarning(series, '2025-12-31', 'Earlier update')).toBe('This file\'s data date, 12/31/2025, is earlier than "Update 1" (02/28/2026), so it was added as an earlier update.')
+  })
+  it('keeps the newest update open when an older one of the same project is added', () => {
+    const open = { id: 'b', projectKey: 'tower', workspaceId: null, dataDate: '2026-12-23' }
+    expect(openAfterUpload(open, { ...open, id: 'c', dataDate: '2026-11-23' }).id).toBe('b')
+    expect(openAfterUpload(open, { ...open, id: 'c', dataDate: '2027-01-23' }).id).toBe('c')
+    expect(openAfterUpload(open, { ...open, id: 'c', projectKey: 'other', dataDate: '2026-11-23' }).id).toBe('c')
+    expect(openAfterUpload(null, { ...open, id: 'c' }).id).toBe('c')
   })
   it('warns on an out-of-order data date', () => {
     expect(seriesDataDateWarning(series, '2026-03-31', 'Update 2')).toBeNull()

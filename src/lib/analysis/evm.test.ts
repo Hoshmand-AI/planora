@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import path from 'path'
 import { parseXER } from '@/lib/parsers/xer-parser'
 import { parseMSProjectXML } from '@/lib/parsers/xml-parser'
-import { mspCostData, sheetCostData, xerCostData, parseMoney } from '@/lib/parsers/costs'
+import { costDataFromFile, mspCostData, sheetCostData, xerCostData, parseMoney } from '@/lib/parsers/costs'
 import { applyBaseline, resolveBaseline } from './baseline'
 import { computeEvm, evmMarkdown, evmSeries, type EvmInput } from './evm'
 import { baselineBudgetFor, costByCode, CostCache } from '@/lib/planning/evm-service'
@@ -86,6 +86,24 @@ describe('cost extraction', () => {
     expect(c.bySource['A2']).toMatchObject({ budget: 2500, actualCost: null })
     expect(parseMoney('USD 12,345')).toBe(12345)
     expect(sheetCostData([[['Activity ID', 'Activity Name', 'Duration'], ['A1', 'One', 5]]])).toBeNull()
+  })
+
+  it('reads amounts written with a decimal comma, and leaves thousands groups alone', async () => {
+    expect(['1234,50', '1.234,50', '(1.234,50)', '-1.234,5', '1.234,50 €', '1.234.567,89', '1234,50 kr.'].map(v => parseMoney(v))).toEqual([1234.5, 1234.5, -1234.5, -1234.5, 1234.5, 1234567.89, 1234.5])
+    expect(['1,234', '$1,234.50', '(1,000)', '1.234', '1,234,567'].map(v => parseMoney(v))).toEqual([1234, 1234.5, -1000, 1.234, 1234567])
+    // Beside a cell that proves the decimal comma, "1.234" is a thousands group too.
+    const csv = 'Activity ID;Activity Name;Duration;Budgeted Cost;Actual Cost\nA1;One;2,5;1234,50;1.234,50\nA2;Two;5;1.234;1,234\n'
+    const c = (await costDataFromFile('costs.csv', Buffer.from(csv)))!
+    expect(c.bySource['A1']).toMatchObject({ budget: 1234.5, actualCost: 1234.5 })
+    expect(c.bySource['A2']).toMatchObject({ budget: 1234, actualCost: 1234 })
+  })
+
+  it('finds costs in every file the importer reads: an XER under another name, one without its header, XML in UTF-16', async () => {
+    const xer = fx('evm-costs.xer'), want = xerCostData(xer)!.bySource
+    expect((await costDataFromFile('x.txt', Buffer.from(xer)))?.bySource).toEqual(want)
+    expect((await costDataFromFile('x.xer', Buffer.from(xer.slice(xer.indexOf('%T')))))?.bySource).toEqual(want)
+    const xml = fx('evm-costs-msp.xml')
+    expect((await costDataFromFile('x.xml', Buffer.from(xml, 'utf16le')))?.bySource).toEqual(mspCostData(xml)!.bySource)
   })
 })
 
@@ -175,6 +193,21 @@ describe('data-sufficiency gates', () => {
     expect(e.metrics).toMatchObject({ pv: 20000, ev: 16000, spi: 0.8, ac: null, cv: null, cpi: null, eacCpi: null, eacCpiSpi: null, vac: null, tcpiBac: null })
     expect(e.labels[0]).toMatch(/Partial/)
     expect(e.earnedSchedule?.spiT).toBe(0.762)
+  })
+
+  it('the earned schedule forecast uses the unrounded index', async () => {
+    // One task planned for 2,000 calendar days from 01/01/2020, 25.2% earned after 1,501: ES 504, forecast 2,000 x 1,501 / 504.
+    const parsed = parseMSProjectXML(fx('evm-costs-msp.xml'), 's1')
+    const input = await inputFrom(parsed, mspCostData(fx('evm-costs-msp.xml')))
+    const a = input.activities.find(x => x.activityId === 'A3')!
+    const cal = { ...input.calendars[0], id: 'every', workDays: [0, 1, 2, 3, 4, 5, 6], holidays: [], extraWorkDays: [] } as (typeof input.calendars)[number]
+    const e = computeEvm({
+      ...input, activities: [{ ...a, calendarId: 'every', percentComplete: 25.2, baselineStart: '2020-01-01', baselineFinish: '2025-06-22' }], calendars: [cal], defaultCalendarId: 'every', dataDate: '2024-02-10',
+      baseline: { ...input.baseline, starts: { [a.activityId]: '2020-01-01' }, finishes: { [a.activityId]: '2025-06-22' } } as never,
+      cost: { ...input.cost!, byCode: { A3: { ...input.cost!.byCode.A3, evPercent: 25.2 } } },
+    })
+    const es = e.earnedSchedule!
+    expect(es).toMatchObject({ pd: 2000, at: 1501, es: 504, spiT: 0.336, ieacT: 5956.3 })
   })
 
   it('treats all-zero actual costs on earned work as not recorded (partial)', async () => {

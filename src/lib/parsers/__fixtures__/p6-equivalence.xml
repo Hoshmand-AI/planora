@@ -72,16 +72,16 @@
         <WorkTime/>
       </StandardWorkHours>
     </StandardWorkWeek>
-    <HolidayExceptions>
-      <HolidayException>
+    <HolidayOrExceptions>
+      <HolidayOrException>
         <Date>2026-07-03T00:00:00</Date>
         <WorkTime/>
-      </HolidayException>
-      <HolidayException>
+      </HolidayOrException>
+      <HolidayOrException>
         <Date>2026-05-15T00:00:00</Date>
         <WorkTime/>
-      </HolidayException>
-      <HolidayException>
+      </HolidayOrException>
+      <HolidayOrException>
         <Date>2026-03-14T00:00:00</Date>
         <WorkTime>
           <Finish>11:59:00</Finish>
@@ -91,8 +91,8 @@
           <Finish>16:59:00</Finish>
           <Start>13:00:00</Start>
         </WorkTime>
-      </HolidayException>
-    </HolidayExceptions>
+      </HolidayOrException>
+    </HolidayOrExceptions>
   </Calendar>
   <Calendar>
     <BaseCalendarObjectId/>
@@ -180,8 +180,8 @@
         </WorkTime>
       </StandardWorkHours>
     </StandardWorkWeek>
-    <HolidayExceptions>
-    </HolidayExceptions>
+    <HolidayOrExceptions>
+    </HolidayOrExceptions>
   </Calendar>
   <Resource>
     <Id>EXC</Id>

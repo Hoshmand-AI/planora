@@ -3,12 +3,21 @@
 // Vercel Functions reject a request body over 4.5 MB before the app sees it (413
 // FUNCTION_PAYLOAD_TOO_LARGE, a plain-text platform page). So on Vercel the effective file limit is
 // a little under that (multipart framing and the other form fields share the body); self-hosted and
-// on-prem servers keep the app's own, larger limits.
+// on-prem servers keep the app's own, larger limits. Text schedules (XER, XML, CSV) are compressed in the
+// browser before they are sent, about 10 times smaller, so in practice they reach the app's own limit;
+// files imported from connected cloud storage never pass through the request body and always do.
 
 /** Largest request body Vercel Functions accept. */
 export const VERCEL_BODY_LIMIT_BYTES = 4.5 * 1024 * 1024
 /** Room left for multipart boundaries and the other form fields. */
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+/** Largest schedule file RunF9 reads. */
+export const MAX_SCHEDULE_BYTES = 25 * 1024 * 1024
+/** Form field that says the file was compressed by the browser, and its one value. */
+export const FILE_ENCODING_FIELD = 'fileEncoding'
+/** Schedule files that are plain text, so compressing them is worth it. */
+export const isCompressible = (fileName: string) => /\.(xer|xml|pmxml|csv)$/i.test(fileName)
 
 /** The file size an upload can really have here: `appLimit`, capped below the platform's body limit on Vercel. */
 export function effectiveUploadLimit(appLimit: number, env: Record<string, string | undefined> = process.env): number {

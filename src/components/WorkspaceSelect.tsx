@@ -19,7 +19,7 @@ export function WorkspaceSelect({ className = '', labelClassName = '' }: { class
       <span className={labelClassName || 'block text-caption font-semibold text-warm-600 mb-1.5'}>Workspace</span>
       <select name="workspaceId" defaultValue={data.restricted ? data.workspaces[0].id : ''} className={className || 'w-full bg-warm-100 border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700'}>
         {!data.restricted && <option value="">Organization-wide</option>}
-        {data.workspaces.map(w => <option key={w.id} value={w.id}>{w.name}{w.walled ? ' (walled)' : ''}</option>)}
+        {data.workspaces.map(w => <option key={w.id} value={w.id}>{w.name}{w.walled ? ' (restricted)' : ''}</option>)}
       </select>
     </label>
   )

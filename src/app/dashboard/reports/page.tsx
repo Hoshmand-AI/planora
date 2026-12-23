@@ -2,16 +2,17 @@
 
 import { useEffect, useId, useRef, useState } from 'react'
 import { useApp } from '../layout'
-import { BarChart3, Activity, FileText, CheckCircle, Download, X, Loader2 } from 'lucide-react'
+import { BarChart3, Activity, FileText, CheckCircle, X, Loader2 } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
 import { fmtDateTime } from '@/lib/format'
 import { Markdown } from '@/components/Markdown'
+import { ReportDownloads } from '@/components/ReportDownloads'
 
 const REPORT_TYPES = [
   { id: 'executive_summary', icon: BarChart3,   title: 'Executive Schedule Summary',    desc: 'High-level narrative with status, variance, key findings, and recommendations.' },
   { id: 'critical_path',     icon: Activity,    title: 'Critical & Near-Critical Paths', desc: 'Driving activities, float consumption, path sequences, and near-critical analysis.' },
   { id: 'variance',          icon: FileText,    title: 'Baseline vs Current Variance',   desc: 'Milestone-by-milestone comparison with variance breakdown and cause categories.' },
-  { id: 'qa_qc',             icon: CheckCircle, title: 'Schedule QA/QC Audit',           desc: 'DCMA 14-point compliance check with logic issues and specific fixes.' },
+  { id: 'qa_qc',             icon: CheckCircle, title: 'Schedule QA/QC Audit',           desc: 'DCMA 14-point check with logic issues and specific fixes.' },
 ]
 
 type AiMode = 'cloud' | 'local' | 'offline'
@@ -25,15 +26,13 @@ function reportMethod(llm: { mode: AiMode; error?: string } | null): string {
 }
 
 export default function ReportsPage() {
-  const { selectedSchedule, openUpload, can } = useApp()
-  const [llm, setLlm] = useState<{ mode: AiMode; error?: string } | null>(null)
-  useEffect(() => { fetch('/api/system').then(r => r.json()).then(d => setLlm(d.llm || null)).catch(() => {}) }, [])
+  const { selectedSchedule, openUpload, can, llm } = useApp()
   const [generating, setGenerating] = useState<string | null>(null)
   const [useDocs, setUseDocs] = useState(false)
   const [withUnreviewed, setWithUnreviewed] = useState(false)
   const docsId = useId()
   const unrevId = useId()
-  const [report, setReport] = useState<{ type: string; content: string; scheduleName: string; generatedAt: string } | null>(null)
+  const [report, setReport] = useState<{ type: string; content: string; seal: string; scheduleName: string; generatedAt: string } | null>(null)
 
   const [error, setError] = useState('')
   const canGenerate = can('ai.use')
@@ -58,23 +57,12 @@ export default function ReportsPage() {
       if (current.current !== sid) return
       // A failure is an error message, never a "report" that can be downloaded.
       if (!res.ok || !data.content) setError(data.error || 'The report was not generated. Try again.')
-      else setReport({ type: reportType, content: data.content, scheduleName: data.scheduleName, generatedAt: data.generatedAt })
+      else setReport({ type: reportType, content: data.content, seal: data.seal ?? '', scheduleName: data.scheduleName, generatedAt: data.generatedAt })
     } catch {
       if (current.current !== sid) return
       setError('Network error. Please try again.')
     }
     setGenerating(null)
-  }
-
-  const handleExport = () => {
-    if (!report) return
-    const blob = new Blob([report.content], { type: 'text/markdown' })
-    const url  = URL.createObjectURL(blob)
-    const a    = document.createElement('a')
-    a.href     = url
-    a.download = `${report.scheduleName || 'report'}-${report.type}.md`
-    a.click()
-    URL.revokeObjectURL(url)
   }
 
   if (!selectedSchedule) {
@@ -90,7 +78,7 @@ export default function ReportsPage() {
     const Icon = rt?.icon || FileText
     return (
       <div className="max-w-6xl mx-auto px-5 md:px-8 py-6">
-        <div className="flex items-center justify-between mb-5">
+        <div className="flex items-center justify-between mb-5 print:hidden">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 bg-navy-900 rounded-md flex items-center justify-center">
               <Icon size={14} className="text-accent-400" aria-hidden />
@@ -100,13 +88,11 @@ export default function ReportsPage() {
           <button onClick={() => setReport(null)} aria-label="Close report" className="text-warm-500 hover:text-warm-700"><X size={18} aria-hidden /></button>
         </div>
 
-        <div className="bg-warm-100 border border-warm-200 rounded-md p-3 mb-4 flex items-center justify-between">
+        <div className="bg-warm-100 border border-warm-200 rounded-md p-3 mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
           <div className="text-caption text-warm-500">
             {report.scheduleName} · Generated {report.generatedAt ? fmtDateTime(report.generatedAt) : ''}
           </div>
-          <button onClick={handleExport} className="flex items-center gap-1.5 text-accent-600 text-caption font-medium hover:underline">
-            <Download size={13} aria-hidden /> Download (.md)
-          </button>
+          <ReportDownloads scheduleId={selectedSchedule.id} reportType={report.type} content={report.content} seal={report.seal} />
         </div>
 
         <div className="bg-warm-50 border border-warm-200 rounded-lg p-6 md:p-8">

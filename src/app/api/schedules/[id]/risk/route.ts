@@ -2,16 +2,18 @@ import { NextResponse } from 'next/server'
 import { api, body as readBody } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
-import { getScheduleRiskInputs, saveScheduleRiskInputs } from '@/lib/db'
+import { getScheduleRiskInputs, saveScheduleRiskInputs, scheduleReadState } from '@/lib/db'
 import { basisFrom, basisWarning, loadFirmHistory, loadScheduleData, trackedMilestones } from '@/lib/planning/service'
-import { runSra, type SraResult } from '@/lib/planning/sra'
+import { runSraAsync, type SraResult } from '@/lib/planning/sra'
 import { uploadedToGenerated } from '@/lib/planning/uploaded'
+import { fingerprint, inFlight } from '@/lib/server/in-flight'
 import { editsFingerprint } from '@/lib/planning/uploaded-edits'
 import { describeRiskInputs, parseRiskInputs } from '@/lib/planning/risk-inputs'
 import type { ProjectType } from '@/lib/planning/types'
 
-// Results depend on the upload, the basis, its edits and its risk inputs, so recent ones are cached per instance.
+// Results depend on the upload, the basis, its edits, its risk inputs and the firm history the caller may see, so recent ones are cached per instance.
 const cache = new Map<string, SraResult>()
+const shared = inFlight<SraResult>()
 
 /**
  * Monte Carlo schedule risk analysis of an uploaded schedule (the contractor's own network as
@@ -28,22 +30,25 @@ const cache = new Map<string, SraResult>()
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (req, { params, auth }) => {
   requireFeature(auth.plan, entitlementsFor(auth.plan).sra, 'Monte Carlo schedule risk analysis')
   const basis = basisFrom(req.nextUrl.searchParams)
+  // Asked first: anything stored since then has a newer state, and with it another key.
+  const state = await scheduleReadState(params.id, auth.orgId)
   const data = await loadScheduleData(params.id, auth.orgId, { basis })
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!data.cpm) return NextResponse.json({ error: 'This schedule has no activity relationships, so a risk analysis of its network is not possible.' }, { status: 400 })
   const inputs = await getScheduleRiskInputs(data.schedule.id, auth.orgId)
   const milestones = trackedMilestones(data.activities, data.analysis)
-  const key = `${data.schedule.id}:${basis}:${data.analysis.progressMode}:${basis === 'scenario' ? editsFingerprint(data.edits) : ''}:${inputs.updatedAt ?? ''}:${milestones.map(m => `${m.id}@${m.required}`).join(',')}`
-  let result = cache.get(key)
-  if (!result) {
+  const history = await loadFirmHistory(auth.orgId, (data.schedule.projectType as ProjectType) || undefined)
+  const key = `${data.schedule.id}:${state}:${fingerprint(history)}:${basis}:${data.analysis.progressMode}:${data.schedule.dataDate ?? ''}:${JSON.stringify(data.schedule.options ?? null)}:${data.schedule.projectType ?? ''}:${basis === 'scenario' ? editsFingerprint(data.edits) : ''}:${inputs.updatedAt ?? ''}:${milestones.map(m => `${m.id}@${m.required}`).join(',')}`
+  // Simulated in slices, so other requests are answered meanwhile; people who ask for the same run share it.
+  const result = cache.get(key) ?? await shared(key, async () => {
     const g = uploadedToGenerated(data.schedule, data.activities, data.relationships, data.cpm, data.analysis, basis === 'scenario' ? data.edits : [], { assumeFinishOfCompleted: true })
-    const history = await loadFirmHistory(auth.orgId, (data.schedule.projectType as ProjectType) || undefined)
-    result = runSra(g, {}, history, { inputs: { ranges: inputs.ranges, events: inputs.events, commitments: inputs.commitments, milestones, nameRules: true } })
+    const run = await runSraAsync(g, {}, history, { inputs: { ranges: inputs.ranges, events: inputs.events, commitments: inputs.commitments, milestones, nameRules: true } })
     const note = basisWarning(basis, data.editsApplied)
-    if (note) result.warnings.unshift(note)
-    cache.set(key, result)
+    if (note) run.warnings.unshift(note)
+    cache.set(key, run)
     if (cache.size > 50) cache.delete(cache.keys().next().value!)
-  }
+    return run
+  })
   return NextResponse.json({
     ...result, basis, editsApplied: data.editsApplied,
     contract: result.milestones?.find(m => m.contract) ?? null,

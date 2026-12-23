@@ -1,11 +1,11 @@
 # On-premises and air-gapped installation
 
-_Last updated 10/06/2026._
+_Last updated 12/23/2026._
 
 This guide is for customers who run RunF9 inside their own network: federal and defense
 contractors handling Controlled Unclassified Information (CUI), firms that need EU or Canadian data
 residency, and enterprises that don't use the hosted service. It covers the container deliverable
-(`Dockerfile`, `docker-compose.yml`), every setting the application reads, TLS, backups, upgrades,
+(`Dockerfile`, `docker-compose.yml`), the settings an operator uses, TLS, backups, upgrades,
 hardening, and what support exists today.
 
 RunF9's commercial cloud service is not authorized for CUI (see
@@ -88,8 +88,9 @@ The first request creates the database schema (section 7). Then:
 
 ## 4. Configuration reference
 
-These are all the environment variables the application and its scripts read (collected from
-`process.env` in `src/`, `scripts/` and `next.config.js`).
+These are the environment variables an operator uses. Variables that only the tests use are in
+`.github/workflows/ci.yml`. Compose hands the app only the variables named under `app.environment` in
+`docker-compose.yml`: to use another setting from this section, add a line for it there.
 
 ### Required
 
@@ -129,6 +130,10 @@ These are all the environment variables the application and its scripts read (co
 | `RUNF9_APPROVED_MODELS` | list in [../ai/MODEL-REGISTRY.md](../ai/MODEL-REGISTRY.md) | Comma-separated registry; any other model is refused. |
 | `RUNF9_AI_DAILY_LIMIT` | 300 | Ceiling on each organization's AI requests per day. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `RUNF9_AI_PROVIDER` | — | Cloud mode only. Leave unset on CUI instances. |
+| `RUNF9_AI_FALLBACK` | on | Cloud mode with Anthropic only: `off` stops a request the model declined from being run again on a fallback model. |
+
+For a model in your own cloud account (Azure OpenAI, Amazon Bedrock or Google Vertex AI), the
+`AZURE_OPENAI_*`, `AWS_*`, `BEDROCK_*` and `VERTEX_*` settings are in [CLOUD-DEPLOY.md](CLOUD-DEPLOY.md).
 
 Organizations also have their own AI switch (off by default for new organizations) under
 Organization → Policies. Projects marked CUI or classified are never sent to a model outside your
@@ -139,7 +144,7 @@ network, whatever these settings say ([../security/CUI-HANDLING.md](../security/
 | Variable | Default | Purpose |
 |---|---|---|
 | `RUNF9_SIGNUP` | `invite_only` (private beta) | `invite_only`: after the first account, sign-up requires an invitation (SSO or SCIM into a verified domain still provisions members), and signing in requires beta access (accounts that existed when migration 18 ran keep it). `open`: anyone may create an organization and the sign-in gate is off. |
-| `RUNF9_PLATFORM_ADMINS` | — | Comma-separated operator emails. Operators always pass the beta gate and can invite new firms and revoke a person's beta access under **Beta access** (`/dashboard/platform`). |
+| `RUNF9_PLATFORM_ADMINS` | — | Comma-separated operator emails. Operators always pass the beta gate and can invite new firms and revoke a person's beta access under **Beta access** (`/dashboard/platform`). **Set it to read feedback:** what members send from Help and feedback is listed only there, and with no operator nobody can read it (the dialog says so). |
 | `RUNF9_ACCESS_REQUEST_EMAIL` | — | Address for the "Request access" links on the landing and sign-in pages (hidden when unset). |
 | `RUNF9_DEFAULT_PLAN` | `free` | Plan for organizations created from now on (`free`, `pro`, `enterprise`); see `src/lib/server/entitlements.ts`. Change an existing organization with `scripts/set-plan.mjs`. |
 | `NODE_EXTRA_CA_CERTS` | — | Standard Node.js setting: a PEM bundle of private CAs to trust for an on-prem OpenID Connect provider or model host over HTTPS. |
@@ -151,9 +156,23 @@ network, whatever these settings say ([../security/CUI-HANDLING.md](../security/
 |---|---|
 | `RESEND_API_KEY` / `POSTMARK_TOKEN` | Cloud email providers. **Never called in air-gapped mode** (refused even if a key is set). Without a provider nothing is emailed: invitation links are shown to the admin to pass on, and email verification is reported as unavailable instead of blocking anyone. There is no SMTP option today. |
 | `EMAIL_FROM` | Sender address when a provider is set. |
+| `EMAIL_REPLY_TO` | Where replies to RunF9's emails go. Default: `support@hoshmand.ai`. |
+| `RUNF9_SUPPORT_EMAIL` | Where Help and feedback messages are emailed. Unset, or in air-gapped mode, none is emailed: messages stay in the database and are listed under **Beta access** for `RUNF9_PLATFORM_ADMINS`. Needs an email provider above. Text left on a project marked CUI or classified is never emailed. |
 | `RUNF9_EMAIL_OUTBOX` | Tests only: writes emails as JSON files to a folder. |
 | `RUNF9_ALERT_WEBHOOK_URL` | Security alerts (lockouts, MFA turned off, role/SSO/ownership changes, organization exports, new API keys, failed audit verification). Outside air-gapped mode, webhook and alert destinations must be public HTTPS addresses (private and internal addresses are refused to prevent SSRF). In air-gapped mode the rule is inverted: only HTTPS receivers inside your network that are listed in `RUNF9_ALLOWED_HOSTS`. Unset, each alert is written to the application log as a `security alert` line that your log collector can forward. |
 | `RUNF9_ALLOW_INSECURE_WEBHOOKS` | Tests only: allows `http://` and private webhook destinations. Never set in production. |
+
+### Daily Brief, site captures and cloud storage
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `RUNF9_BRIEF_HOUR_UTC` | 11 | The hour (UTC, 0 to 23) from which the day's Daily Brief emails go out, Monday to Friday. |
+| `CRON_SECRET` | — | Optional. If you call `/api/cron/daily-brief` from a scheduler, the secret it must send as a bearer token. Without a scheduler the briefs still go out, during the hourly maintenance that people's use of the app starts; connected mailboxes are then read only when someone presses "Sync now". |
+| `RUNF9_SITE_IMAGERY` | USGS National Map | The aerial picture under a site plan: `off`, or the HTTPS address of another tile service with `{z}`, `{x}` and `{y}` in it. Always off in air-gapped mode. |
+| `RUNF9_SITE_IMAGERY_ATTRIBUTION`, `RUNF9_SITE_IMAGERY_MAX_ZOOM` | —, 19 | Credit line and closest zoom level of your own tile service. |
+| `RUNF9_SITE_CAPTURE` | on | **Build time only**, read by `next build`: `off` hides site captures and keeps the camera, microphone and location blocked in the browser. Setting it on a ready-made image changes nothing. |
+| `RUNF9_AZURE_CLIENT_ID` / `_SECRET`, `RUNF9_GOOGLE_CLIENT_ID` / `_SECRET`, `RUNF9_AWS_*` | — | Offer sign-in with Microsoft or Google, or an AWS role, instead of pasted keys when connecting cloud storage; the Microsoft one also offers project mailboxes. Described in `.env.example`. |
+| `RUNF9_STORAGE_CUSTOM_ENDPOINTS` | — | Not needed here: on-premises and air-gapped installs may always use their own S3 or Azure address. |
 
 ### Runtime and diagnostics
 
@@ -161,6 +180,8 @@ network, whatever these settings say ([../security/CUI-HANDLING.md](../security/
 |---|---|---|
 | `PORT` / `HOSTNAME` | 3000 / 0.0.0.0 | Listening port and address inside the container. |
 | `NODE_ENV` | `production` | Must be `production` (secure cookies, strict CSP, required secrets). |
+| `RUNF9_TRUSTED_PROXY_HOPS` | — | The number of proxies you run in front that **add** to `X-Forwarded-For` (section 5). Unset, the first address in the header is taken as the visitor's. |
+| `RUNF9_DATA_LOCATION` | "Your own deployment", or "Your servers (air-gapped)" | Label shown in the app for where this installation keeps its data. |
 | `RUNF9_RELEASE` | `local` | Release label shown by `/api/health`. Compose sets it to `RUNF9_VERSION`. |
 | `RUNF9_DEBUG` | — | Enables debug log lines. |
 | `RUNF9_STANDALONE` | — | Build time only: `1` makes `next build` produce the standalone server the image uses. The hosted (Vercel) build doesn't set it. |
@@ -210,6 +231,11 @@ server {
 
 Set `X-Forwarded-For` to the client address as above (don't append a client-supplied header), so a
 client can't spoof the address recorded in the audit log.
+
+A load balancer that adds to the header instead of replacing it, as an AWS Application Load Balancer
+does, leaves the first address to the client. There, set `RUNF9_TRUSTED_PROXY_HOPS` to the number of
+proxies you run in front: 1 for one load balancer, 2 with a CDN before it. RunF9 then uses the address
+those proxies recorded. Leave it unset behind the nginx example above.
 
 ## 6. Backups and restore
 
@@ -332,7 +358,8 @@ on-site assistance, escrow, licence terms and pricing.
 ## 11. Known limitations of the on-prem build
 
 - No SMTP email: invitations are passed on by the admin (section 4).
-- Webhooks and the alert channel can't target private addresses; use log forwarding for alerts.
+- Outside air-gapped mode, webhooks and the alert channel can't target private addresses (use log
+  forwarding for alerts). In air-gapped mode they go only to HTTPS hosts listed in `RUNF9_ALLOWED_HOSTS`.
 - The image build needs internet access (npm, fonts); build outside the enclave and transfer it.
 - No application-level encryption of schedule content at rest (use storage encryption).
 - Cryptography uses Node.js's bundled OpenSSL; it has not been validated or tested in FIPS mode

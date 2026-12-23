@@ -19,6 +19,7 @@ import { fmtDate } from '@/lib/format'
 import { detectInjection } from '@/lib/rag/injection'
 import { DocumentRejected } from '@/lib/rag/extract'
 import { emailSubject } from '@/lib/rag/correspondence-files'
+import { decodeText } from '@/lib/parsers/text-decode'
 import { auditTarget, projectClassification } from '@/lib/rag/scope'
 import { ingestDocument } from '@/lib/rag/store'
 import { refreshOAuthToken, signInOptions } from '@/lib/storage/cloud-auth'
@@ -133,7 +134,7 @@ export interface SyncResult { received: number; duplicates: number; skipped: num
 
 /**
  * Copies the folder's new messages into the project (one batch). Never throws: the outcome is in
- * `status`, which is also stored on the mailbox for the Documents tab.
+ * `status`, which is also stored on the mailbox for the Project records page.
  */
 export async function syncMailbox(orgId: string, id: string, env: Env = process.env): Promise<SyncResult> {
   await initSchema()
@@ -154,7 +155,14 @@ export async function syncMailbox(orgId: string, id: string, env: Env = process.
     let refreshToken: string
     try { refreshToken = String(JSON.parse(decrypt(String(row.secret))).refreshToken || '') } catch { refreshToken = '' }
     if (!refreshToken) return await finish('Stopped: the stored sign-in could not be read. Disconnect the mailbox and connect it again.')
-    const t = await refreshOAuthToken('azure', refreshToken, env, MAIL_SCOPE)
+    let t: Awaited<ReturnType<typeof refreshOAuthToken>>
+    try { t = await refreshOAuthToken('azure', refreshToken, env, MAIL_SCOPE) } catch (err) {
+      // The sign-in is shared with cloud storage, whose advice does not help a mailbox.
+      const code = err instanceof StorageError ? err.code : undefined
+      if (code === 'signin_expired') return await finish('Stopped: the Microsoft sign-in has expired or was revoked. Disconnect the mailbox and connect it again.')
+      if (code === 'signin_off') return await finish('Stopped: Microsoft sign-in is no longer set up on this RunF9.')
+      throw err
+    }
     // Microsoft rotates refresh tokens: keep the newest, or the next sync would be refused.
     if (t.refreshToken && t.refreshToken !== refreshToken) await query('UPDATE project_mailboxes SET secret=$3 WHERE id=$1 AND org_id=$2', [id, orgId, encrypt(JSON.stringify({ refreshToken: t.refreshToken }))])
 
@@ -177,7 +185,7 @@ export async function syncMailbox(orgId: string, id: string, env: Env = process.
       for (const m of messages) {
         const res = await graph(`${base}/v1.0/me/messages/${encodeURIComponent(m.id)}/$value`, t.accessToken, env, 'text/plain, message/rfc822, */*')
         const raw = Buffer.from(await res.arrayBuffer())
-        const text = raw.toString('utf8')
+        const text = decodeText(raw)
         let title = emailSubject(text).slice(0, 160)
         if (!raw.length || raw.length > MAX_INBOUND_BYTES || hasControlMarkings(text) || hasControlMarkings(title)) {
           // Too large (attachments are not read), empty, or carrying CUI or classification markings: left in the mailbox.

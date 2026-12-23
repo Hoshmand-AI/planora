@@ -14,6 +14,7 @@ import { projectClassification, auditTarget } from '@/lib/rag/scope'
 import { ingestDocument } from '@/lib/rag/store'
 import { DocumentRejected } from '@/lib/rag/extract'
 import { emailSubject } from '@/lib/rag/correspondence-files'
+import { decodeText } from '@/lib/parsers/text-decode'
 import { fmtDate } from '@/lib/format'
 import { parseRegisterKey } from '@/lib/server/register'
 import type { DocType } from '@/lib/rag/types'
@@ -77,7 +78,7 @@ export const POST = publicApi(async req => {
     content = Buffer.from(head.length ? `${head.join('\n')}\n\n${text}` : text, 'utf8')
   } else if (ctype.startsWith('message/rfc822')) {
     docType = 'email'; ext = 'eml'
-    title = title || emailSubject(raw.toString('utf8')).slice(0, 160)
+    title = title || emailSubject(decodeText(raw)).slice(0, 160)
   } else if (ctype.startsWith('text/vtt')) {
     docType = TYPES.has(asked as DocType) ? docType : 'meeting'; ext = 'vtt'
   } else if (ctype.startsWith('application/x-subrip')) {
@@ -86,7 +87,7 @@ export const POST = publicApi(async req => {
     throw new ApiError(415, 'Send message/rfc822 (a raw email), text/vtt, application/x-subrip, text/plain or application/json.', 'unsupported_media_type')
   }
   // A message that carries CUI or classification markings is not taken through an inbox (as for a marked project).
-  if (hasControlMarkings(content.toString('utf8')) || hasControlMarkings(title)) throw new ApiError(409, 'This message carries CUI or classification markings. Add it by hand on the Documents tab of a project marked for it.', 'classification')
+  if (hasControlMarkings(decodeText(content)) || hasControlMarkings(title)) throw new ApiError(409, 'This message carries CUI or classification markings. Add it by hand under Project records of a project marked for it.', 'classification')
   // The title is written into what a model reads; a subject that reads like instructions to an AI is not kept.
   if (title && detectInjection(title).length) title = ''
   title = title || `${LABEL[docType]} received ${fmtDate(new Date().toISOString().slice(0, 10))}`

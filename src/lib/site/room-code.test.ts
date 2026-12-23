@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { roomCodePath } from './plan'
-import { parseRoomCode, resolveRoomCode, roomCodeIsOurs } from './room-code'
+import { parseRoomCode, resolveRoomCode } from './room-code'
 
 describe('reading a room code back', () => {
   it('reads what RunF9 printed, with or without the site address in front', () => {
@@ -21,13 +21,13 @@ describe('reading a room code back', () => {
   })
   it('belongs to the project when it names this upload or a room on its drawings', () => {
     const plans = [{ level: 'Level 3', rooms: [{ id: 'a', name: 'Unit 302 kitchen', x: 0.5, y: 0.5 }] }]
-    expect(roomCodeIsOurs({ scheduleId: 's1', level: 'L9', room: 'Anything' }, 's1', [])).toBe(true)
+    expect(resolveRoomCode({ scheduleId: 's1', level: 'L9', room: 'Anything' }, 's1', [])).not.toBeNull()
     // Printed before a schedule update: another upload id, the same room on the drawing
-    expect(roomCodeIsOurs({ scheduleId: 'old', level: 'level 3', room: 'unit 302 KITCHEN' }, 's2', plans)).toBe(true)
-    expect(roomCodeIsOurs({ scheduleId: 'other', level: 'Level 3', room: 'Unit 999' }, 's2', plans)).toBe(false)
-    expect(roomCodeIsOurs({ scheduleId: null, level: 'Level 3', room: null }, 's2', plans)).toBe(false)
+    expect(resolveRoomCode({ scheduleId: 'old', level: 'level 3', room: 'unit 302 KITCHEN' }, 's2', plans)).not.toBeNull()
+    expect(resolveRoomCode({ scheduleId: 'other', level: 'Level 3', room: 'Unit 999' }, 's2', plans)).toBeNull()
+    expect(resolveRoomCode({ scheduleId: null, level: 'Level 3', room: null }, 's2', plans)).toBeNull()
     // Half a place is not what RunF9 prints, even with this upload's id
-    expect(roomCodeIsOurs({ scheduleId: 's1', level: 'Level 3', room: null }, 's1', plans)).toBe(false)
+    expect(resolveRoomCode({ scheduleId: 's1', level: 'Level 3', room: null }, 's1', plans)).toBeNull()
   })
   it('gives the place in the drawing\'s own spelling', () => {
     const plans = [{ level: 'Level 3', rooms: [{ id: 'a', name: 'Unit 302 kitchen', x: 0.5, y: 0.5 }] }]

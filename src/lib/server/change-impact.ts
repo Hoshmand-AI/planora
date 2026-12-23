@@ -1,23 +1,26 @@
 // What the recent changes made in RunF9 did to the schedule: which activities were changed in the last
 // few days, and which activities moved because of the edits (the schedule with the edits against the
-// file as submitted). The Schedule tab and the Daily Brief highlight these while the changes are recent.
+// file as submitted). The Gantt chart and the Daily Brief highlight these while the changes are recent.
 
+import { finishMove } from '@/lib/analysis/finish-position'
 import { loadScheduleData } from '@/lib/planning/service'
 import type { ScheduleEditChange } from '@/lib/planning/uploaded-edits'
 
 /** Changes stay highlighted for this many days. */
 export const HIGHLIGHT_DAYS = 7
-export const MAX_MOVED = 200
+/** The moved activities that carry their code and name. The rest carry only the days: the Gantt marks every one by its id. */
+export const MAX_NAMED = 200
 
 export interface ChangeImpact {
   windowDays: number
   /** Activities an edit touched directly in the window, newest first */
   changed: { id: string; code: string; name: string; what: string; before: string; after: string; by: string; at: string; reason: string }[]
-  /** Open activities whose dates differ from the schedule as submitted, largest move first */
-  moved: { id: string; code: string; name: string; startDays: number; finishDays: number }[]
+  /** Every open activity whose dates differ from the schedule as submitted, largest move first */
+  moved: { id: string; code?: string; name?: string; startDays: number; finishDays: number }[]
   movedCount: number
-  /** Project finish with the edits against the finish as submitted (calendar days; + is later) */
+  /** How far the edits move the finish the schedule as submitted is held against (finishMove; calendar days, + is later), and whose it is when there are two */
   finishMovedDays: number | null
+  finishOf: string | null
 }
 
 const day = (v: string | null | undefined) => (v ? v.slice(0, 10) : null)
@@ -27,7 +30,7 @@ const touched = (c: ScheduleEditChange): string[] => ('activityId' in c ? [c.act
 export async function loadChangeImpact(scheduleId: string, orgId: string, now = Date.now()): Promise<ChangeImpact | null> {
   const data = await loadScheduleData(scheduleId, orgId, { basis: 'scenario' })
   if (!data) return null
-  const empty: ChangeImpact = { windowDays: HIGHLIGHT_DAYS, changed: [], moved: [], movedCount: 0, finishMovedDays: null }
+  const empty: ChangeImpact = { windowDays: HIGHLIGHT_DAYS, changed: [], moved: [], movedCount: 0, finishMovedDays: null, finishOf: null }
   const since = now - HIGHLIGHT_DAYS * 86_400_000
   const recent = data.edits.filter(e => e.status === 'applied' && Date.parse(e.at) >= since).reverse()
   if (!recent.length) return empty
@@ -52,6 +55,6 @@ export async function loadChangeImpact(scheduleId: string, orgId: string, now = 
     if (startDays || finishDays) moved.push({ id: a.id, code: a.activityId, name: a.name, startDays, finishDays })
   }
   moved.sort((x, y) => Math.abs(y.finishDays) - Math.abs(x.finishDays) || Math.abs(y.startDays) - Math.abs(x.startDays))
-  const f0 = day(submitted.analysis.forecastFinish), f1 = day(data.analysis.forecastFinish)
-  return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.slice(0, MAX_MOVED), movedCount: moved.length, finishMovedDays: f0 && f1 ? diff(f0, f1) : null }
+  const move = finishMove(submitted.analysis, data.analysis, data.activities)
+  return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.map(({ code, name, ...m }, i) => (i < MAX_NAMED ? { ...m, code, name } : m)), movedCount: moved.length, finishMovedDays: move?.days ?? null, finishOf: move?.who ?? null }
 }

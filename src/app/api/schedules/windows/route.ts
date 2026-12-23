@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { streamed, streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
@@ -10,8 +11,10 @@ import { exportCsv } from '@/lib/export/csv'
 import { exportWindowsXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
 import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
-import { isRestrictedClassification, mostRestrictive, scheduleClassification } from '@/lib/server/classification'
+import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { fmtDate } from '@/lib/format'
+import { attachment } from '@/lib/content-disposition'
+import { projectIdOf } from '@/lib/project-id'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -49,24 +52,23 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   const w = analyzeWindows(updates.map((d): WindowUpdate => ({ schedule: d.schedule, activities: d.activities, relationships: d.relationships, analysis: d.analysis })), { includeReissues })
   if (truncated) w.notes.unshift(`The series has ${total} uploads; the latest ${MAX_WINDOW_UPDATES} are analyzed.`)
   w.notes.unshift(...updates.map(d => basisWarning(basis, d.editsApplied, d.schedule.version)).filter((x): x is string => !!x))
+  // CUI markings apply when any upload of the project is CUI or classified (most restrictive wins).
+  const classification = format === 'json' ? null : await projectClassification(schedule.id, auth.orgId)
+  // A CSV cannot carry CUI markings: refused before the audit entry, which records what was sent.
+  if (format === 'csv' && isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
   await audit({ action: 'schedule.windows', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, updates: updates.length, format, basis } })
 
-  const slug = `${schedule.name}-windows`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'windows'
-  // CUI markings apply when any update in the series is CUI or classified (most restrictive wins).
-  const classification = format === 'json' ? null
-    : mostRestrictive(...await Promise.all(updates.map(d => scheduleClassification(d.schedule.id, auth.orgId).catch(() => 'classified' as const))))
+  const slug = `${projectIdOf(schedule)}-windows`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'windows'
   if (format === 'csv') {
-    // A CSV cannot carry CUI markings.
-    if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
     const rows = windowsTableRows(w).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, WINDOWS_COLUMNS.find(c => c.key === k)?.date && typeof v === 'string' ? fmtDate(v) : v])))
-    return new NextResponse(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
+    return streamed(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}.csv`) } })
   }
   if (format === 'xlsx') {
     const prov = await loadProvenance(auth.orgId, updates.map(d => ({ role: `${d.schedule.version}`, schedule: d.schedule, analysis: d.analysis, editsApplied: basis === 'scenario' ? d.editsApplied : 0 })), auth.settings.quality)
     const buf = await exportWindowsXlsx(w, prov, schedule.name, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
-    return new NextResponse(buf as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
   const superseded = new Set(w.series.flatMap(p => p.superseded.map(x => x.id)))
   const perDate = new Map(w.series.map(p => [p.dataDate, p.uploads]))
-  return NextResponse.json({ basis, windows: w, series: updates.map(d => ({ id: d.schedule.id, version: d.schedule.version, dataDate: d.schedule.dataDate, superseded: superseded.has(d.schedule.id), uploadsWithDataDate: perDate.get(d.schedule.dataDate) ?? 1 })) })
+  return streamedJson({ basis, windows: w, series: updates.map(d => ({ id: d.schedule.id, version: d.schedule.version, dataDate: d.schedule.dataDate, superseded: superseded.has(d.schedule.id), uploadsWithDataDate: perDate.get(d.schedule.dataDate) ?? 1 })) })
 })

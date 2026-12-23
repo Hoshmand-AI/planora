@@ -7,11 +7,9 @@
 // Checks that cannot be evaluated (missing baselines, data date, etc.) are 'n/a' and are excluded
 // from `applicable`; score = round(100 * passed / applicable), 0 when nothing is applicable.
 
-import { CONSTRAINT_TYPES } from '@/lib/planning/types'
 import type {
   AnalyzableActivity,
   AnalyzableSchedule,
-  ConstraintType,
   CpmActivity,
   CpmInput,
   CpmResult,
@@ -20,8 +18,11 @@ import type {
   WorkCalendar,
 } from '@/lib/planning/types'
 import { runCpm } from '@/lib/planning/cpm'
-import { defaultCalendar, isValidDate, toDayNumber, workDaysBetween } from '@/lib/planning/calendar'
+import { buildCpmInput, CONSTRAINT_NAMES, HARD_CONSTRAINTS, isMinutePrecise, lengthened, normalizeConstraintType } from '@/lib/planning/cpm-input'
+import { workMinutesPerDay } from '@/lib/planning/minute-calendar'
+import { countWorkDaysInclusive, defaultCalendar, isValidDate, toDayNumber, workDaysBetween } from '@/lib/planning/calendar'
 import { pickFinishCandidate } from '@/lib/analysis/finish-milestone'
+import { finishLimitOf } from '@/lib/planning/contract-target'
 import { fmtDate } from '@/lib/format'
 
 export const HIGH_FLOAT_DAYS = 44
@@ -57,11 +58,6 @@ export function normalizeDcmaRules(raw: unknown): DcmaRules {
     return Number.isFinite(v) && v !== 0 ? Math.min(hi, Math.max(lo, Math.round(v / step) / Math.round(1 / step))) : DEFAULT_DCMA_RULES[k]
   }
   return { maxPct: n('maxPct', 1, 25), minFsPct: n('minFsPct', 50, 100), highFloatDays: n('highFloatDays', 10, 260), highDurationDays: n('highDurationDays', 5, 260), indexTarget: n('indexTarget', 0.8, 1, 0.01) }
-}
-const HARD_CONSTRAINTS = new Set(['MSO', 'MFO', 'SO', 'FO', 'SNLT', 'FNLT'])
-const CONSTRAINT_LABEL: Record<string, string> = {
-  SNET: 'Start On or After', SNLT: 'Start On or Before', FNET: 'Finish On or After', FNLT: 'Finish On or Before',
-  SO: 'Start On', FO: 'Finish On', MSO: 'Mandatory Start', MFO: 'Mandatory Finish',
 }
 
 /**
@@ -99,57 +95,19 @@ function isScheduled(a: AnalyzableActivity): boolean {
   return a.type !== 'summary' && a.type !== 'loe'
 }
 
-/** Normalise constraint strings like "Must Start On" / "CS_MSO" to a ConstraintType. */
-export function normalizeConstraintType(t: string | null | undefined): ConstraintType | null {
-  if (!t) return null
-  const raw = t.toUpperCase().trim()
-  // P6 XER codes: CS_MSO / CS_MEO are "Start On" / "Finish On", not the mandatory types.
-  if (raw === 'CS_MSO') return 'SO'
-  if (raw === 'CS_MEO') return 'FO'
-  const u = raw.replace(/^CS_/, '')
-  if ((CONSTRAINT_TYPES as readonly string[]).includes(u)) return u as ConstraintType
-  const words: Record<string, ConstraintType> = {
-    // Primavera P6 XER codes (CS_ prefix stripped)
-    MANDSTART: 'MSO', MANDFIN: 'MFO', MANDFINISH: 'MFO', MEOA: 'FNET', MEOB: 'FNLT', MSOA: 'SNET', MSOB: 'SNLT', MEO: 'FO',
-    'START ON': 'SO', 'FINISH ON': 'FO', 'MANDATORY START': 'MSO', 'MANDATORY FINISH': 'MFO',
-    'START ON OR AFTER': 'SNET', 'START ON OR BEFORE': 'SNLT', 'FINISH ON OR AFTER': 'FNET', 'FINISH ON OR BEFORE': 'FNLT',
-    'MUST START ON': 'MSO', 'MUST FINISH ON': 'MFO', 'START NO EARLIER THAN': 'SNET', 'START NO LATER THAN': 'SNLT',
-    'FINISH NO EARLIER THAN': 'FNET', 'FINISH NO LATER THAN': 'FNLT',
-  }
-  return words[u] ?? null
-}
+export { normalizeConstraintType }
 
-/** Build a CPM input from an analyzable schedule (summary and LOE activities are dropped). */
+/**
+ * The CPM input of an analyzable schedule (summary and LOE activities are dropped), on the schedule's own
+ * progress mode and calculation options. The required finish is left out; CPLI adds it where it needs it.
+ */
 export function scheduleToCpmInput(s: AnalyzableSchedule): CpmInput | null {
   const projectStart = s.projectStart || s.dataDate
   if (!isValidDate(projectStart)) return null
-  const activities: CpmActivity[] = []
-  const ids = new Set<string>()
-  for (const a of s.activities) {
-    if (!isScheduled(a)) continue
-    ids.add(a.id)
-    const ct = normalizeConstraintType(a.constraint?.type)
-    activities.push({
-      id: a.id,
-      code: a.code,
-      name: a.name,
-      duration: a.duration,
-      remaining: a.remaining,
-      calendarId: a.calendarId ?? undefined,
-      type: a.type === 'milestone' ? 'milestone' : 'task',
-      constraint: ct && isValidDate(a.constraint?.date) ? { type: ct, date: a.constraint!.date! } : undefined,
-      actualStart: a.actualStart ?? null,
-      actualFinish: a.actualFinish ?? null,
-    })
-  }
-  return {
-    projectStart,
-    dataDate: isValidDate(s.dataDate) ? s.dataDate : undefined,
-    activities,
-    links: s.links.filter((l) => ids.has(l.from) && ids.has(l.to)),
-    calendars: s.calendars,
-    defaultCalendarId: s.defaultCalendarId ?? undefined,
-  }
+  return buildCpmInput({
+    projectStart, dataDate: isValidDate(s.dataDate) ? s.dataDate : null, progressMode: s.progressMode, options: s.options,
+    activities: s.activities, links: s.links, calendars: s.calendars, defaultCalendarId: s.defaultCalendarId,
+  })
 }
 
 function pct(n: number, d: number): string {
@@ -304,10 +262,11 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
 
   /* 5. Hard constraints */
   {
-    const hard = pop.filter((a) => {
-      const t = normalizeConstraintType(a.constraint?.type)
+    // The secondary constraint counts too: P6 pairs a Start On or After with a hard Finish On or Before.
+    const hard = pop.filter((a) => [a.constraint, a.constraint2].some((k) => {
+      const t = normalizeConstraintType(k?.type)
       return !!t && HARD_CONSTRAINTS.has(t)
-    })
+    }))
     if (!pop.length) add(na(5, 'Hard constraints', `≤ ${R.maxPct}%`, 'There are no open activities to test for constraints.'))
     else {
       const ok = hard.length / pop.length <= R.maxPct / 100
@@ -316,7 +275,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
         offenders: cap(hard.map((a) => a.code)),
         explanation: ok
           ? 'Few activities are pinned by hard constraints, so dates are driven by logic rather than typed in.'
-          : `${plural(hard.length, 'activity', 'activities')} ${hard.length === 1 ? 'uses' : 'use'} a hard constraint (MSO/MFO/SNLT/FNLT) that overrides logic and can mask real float.`,
+          : `${plural(hard.length, 'activity', 'activities')} ${hard.length === 1 ? 'uses' : 'use'} a hard constraint (MSO/MFO/SO/FO/SNLT/FNLT) that overrides logic and can mask real float.`,
       })
     }
   }
@@ -450,6 +409,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     // runs of two weeks or more, e.g. no paving December-March) are taken out. A calendar with no such
     // runs never earns that allowance (or the explanation that goes with it).
     const raw = scheduleToCpmInput(s)
+    const minute = isMinutePrecise(s.options)
     const rawBase = cpm()
     const thr = `finish moves ${CP_TEST_DAYS}d`
     const tol = Math.max(2, Math.round(CP_TEST_DAYS * 0.02))
@@ -496,10 +456,10 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     // Other constraints the driving path runs through or starts at (a note, not a failure).
     const traceNotes = (() => {
       const acts = new Map((inp?.activities ?? []).map((a) => [a.id, a]))
-      const held = (base?.drivingTrace?.constraints ?? []).filter((c) => c.id !== pathStartPin?.id).map((c) => `${acts.get(c.id)?.code ?? c.id} (${CONSTRAINT_LABEL[c.type] ?? c.type} ${fmtDate(c.date)}, holding it ${c.effect} than logic)`)
+      const held = (base?.drivingTrace?.constraints ?? []).filter((c) => c.id !== pathStartPin?.id).map((c) => `${acts.get(c.id)?.code ?? c.id} (${CONSTRAINT_NAMES[c.type] ?? c.type} ${fmtDate(c.date)}, holding it ${c.effect} than logic)`)
       const first = (base?.longestPath ?? []).map((id) => acts.get(id)).find((a) => a && !a.actualFinish)
       const startK = first && first.constraint && first.id !== pathStartPin?.id && !(first.actualStart && ['SNET', 'SNLT', 'SO', 'MSO'].includes(first.constraint.type))
-        ? `The longest path starts at ${first.code}, which carries a ${CONSTRAINT_LABEL[first.constraint.type] ?? first.constraint.type} constraint ${fmtDate(first.constraint.date)}, so a typed date may be driving it.` : ''
+        ? `The longest path starts at ${first.code}, which carries a ${CONSTRAINT_NAMES[first.constraint.type] ?? first.constraint.type} constraint ${fmtDate(first.constraint.date)}, so a typed date may be driving it.` : ''
       return [startK, held.length ? `The driving path runs through ${held.slice(0, 3).join(', ')}.` : ''].filter(Boolean).join(' ')
     })()
     let result: DcmaCheck | null = null
@@ -509,14 +469,11 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
       const targetId = path.find((id) => openIds.has(id))
       if (targetId) {
         const target = inp.activities.find((a) => a.id === targetId)!
-        const bumped: CpmInput = {
-          ...inp,
-          activities: inp.activities.map((a) =>
-            a.id === targetId
-              ? { ...a, duration: a.duration + CP_TEST_DAYS, remaining: a.remaining === undefined ? undefined : a.remaining + CP_TEST_DAYS }
-              : a,
-          ),
-        }
+        // To the minute, a day of the test is one shift of the calendar, which is what the finish is then counted in.
+        const targetCal = inp.calendars.find((c) => c.id === (target.calendarId || inp.defaultCalendarId)) ?? defaultCal
+        const labelled = (targetCal.hoursPerDay || 8) * 60
+        const longer = lengthened(target, minute ? (CP_TEST_DAYS * workMinutesPerDay(targetCal)) / labelled : CP_TEST_DAYS, labelled)
+        const bumped: CpmInput = { ...inp, activities: inp.activities.map((a) => (a.id === targetId ? longer : a)) }
         try {
           const after = runCpm(bumped)
           // Counted on the calendars the test ran with (seasonal nonwork lifted).
@@ -557,7 +514,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
           const stopAct = stopId ? inp.activities.find((x) => x.id === stopId) : undefined
           const stopText = stopAct
             ? stopAct.constraint
-              ? `the delay stops at ${stopAct.code}, held by its ${CONSTRAINT_LABEL[stopAct.constraint.type] ?? stopAct.constraint.type} constraint ${fmtDate(stopAct.constraint.date)}`
+              ? `the delay stops at ${stopAct.code}, held by its ${CONSTRAINT_NAMES[stopAct.constraint.type] ?? stopAct.constraint.type} constraint ${fmtDate(stopAct.constraint.date)}`
               : `the delay stops at ${stopAct.code}, so the path is broken there by missing logic, a lag or a relationship type`
             : null
           const why = pinnedAny.length
@@ -593,7 +550,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
   /* 13. CPLI */
   {
     // CPLI = (critical path length remaining + finish milestone total float) / critical path length
-    // remaining, measured at the contract (finish) milestone. The float is the milestone's OWN total
+    // remaining (the data date is its first work day), measured at the contract (finish) milestone. The float is the milestone's OWN total
     // float, the value shown on the activity, in work days of its own calendar (its finish
     // constraint and the required finish reach it through the backward pass, together with anything
     // tighter downstream); the remaining length is counted on the same calendar. When a mandatory
@@ -601,26 +558,34 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     // logic-driven date: the float shrinks by the work days the constraint hides. Negative float on
     // the milestone fails the check whatever the ratio. With no target (finish constraint, required
     // finish or baseline) the float would be a meaningless 0 (index 1.00), so the check is n/a.
-    const thr = `≥ ${R.indexTarget.toFixed(2)}`
+    // Negative float failing whatever the ratio is RunF9's own rule, on top of the published ratio.
+    const thr = `≥ ${R.indexTarget.toFixed(2)} and no negative float`
     const res = cpm()
     const picked = pickFinishCandidate(
       all.map((a) => ({
         id: a.id, code: a.code, name: a.name, isMilestone: a.type === 'milestone', milestoneKind: a.milestoneKind ?? null,
-        constraintType: normalizeConstraintType(a.constraint?.type) ?? null, hasSuccessor: hasSucc.has(a.id), finish: a.actualFinish ?? efOf(a), a,
+        constraintType: normalizeConstraintType(a.constraint?.type) ?? null, constraint2Type: normalizeConstraintType(a.constraint2?.type) ?? null, hasSuccessor: hasSucc.has(a.id), finish: a.actualFinish ?? efOf(a), a,
       })),
-      s.finishMilestoneId,
+      s.finishMilestoneId, links,
     )
     const fm = picked?.pick.a ?? null
     const scheduled = fm ? efOf(fm) : null
     const logicLater = fm ? res?.logicTimes?.[fm.id]?.earlyFinish ?? res?.violations.find((v) => v.id === fm.id)?.logicFinish ?? null : null
     const forecast = logicLater && (!scheduled || logicLater > scheduled) ? logicLater : scheduled
     const fmCal = (fm?.calendarId && calById.get(fm.calendarId)) || defaultCal
-    const ct = normalizeConstraintType(fm?.constraint?.type)
-    const contract = !!fm && !!ct && (ct === 'MFO' || ct === 'FO' || ct === 'FNLT') && isValidDate(fm.constraint?.date)
-    const target = contract
-      ? { date: fm!.constraint!.date!, basis: `its ${ct} constraint date ${fmtDate(fm!.constraint!.date)}` }
+    // Its own finish date, the second constraint's when that is the one (the same reading as contract-target.ts).
+    const limit = fm ? finishLimitOf({
+      constraintType: normalizeConstraintType(fm.constraint?.type) ?? null, constraintDate: isValidDate(fm.constraint?.date) ? fm.constraint!.date! : null,
+      constraint2Type: normalizeConstraintType(fm.constraint2?.type) ?? null, constraint2Date: isValidDate(fm.constraint2?.date) ? fm.constraint2!.date! : null,
+    }) : null
+    const entered = !!fm && isValidDate(s.enteredRequired)
+    const target = entered
+      ? { date: s.enteredRequired!, basis: `the required finish ${fmtDate(s.enteredRequired)} entered in RunF9` }
+      : limit
+      ? { date: limit.date, basis: `its ${limit.type} constraint date ${fmtDate(limit.date)}` }
       : isValidDate(s.mustFinishBy)
-        ? { date: s.mustFinishBy, basis: `the required finish ${fmtDate(s.mustFinishBy)}` }
+        // The project's date: it reaches this milestone through the work that follows it, so the float is not the gap to it.
+        ? { date: s.mustFinishBy, basis: fm && hasSucc.has(fm.id) ? `the project's required finish ${fmtDate(s.mustFinishBy)} (Must Finish By), after the work that follows it` : `the required finish ${fmtDate(s.mustFinishBy)}` }
         : fm && isValidDate(fm.baselineFinish)
           ? { date: fm.baselineFinish, basis: `its baseline finish ${fmtDate(fm.baselineFinish)}` }
           : null
@@ -634,7 +599,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
       try { return inp ? runCpm({ ...inp, mustFinishBy: s.mustFinishBy! }).times[fm.id]?.totalFloat ?? null : null } catch { return null }
     })()
     const label = fm ? `${fm.code} ${fm.name}` : ''
-    const cpl = dataDate && forecast && isValidDate(forecast) ? workDaysBetween(dataDate, forecast, fmCal) : 0
+    const cpl = dataDate && forecast && isValidDate(forecast) ? countWorkDaysInclusive(dataDate, forecast, fmCal) : 0
     if (!fm) add(na(13, 'CPLI', thr, 'No finish milestone could be identified, so the critical path length index cannot be computed.'))
     else if (isCompleteActivity(fm)) add(na(13, 'CPLI', thr, `${label}, the finish milestone, is already complete, so there is no remaining critical path to measure.`))
     else if (!target) add(na(13, 'CPLI', thr, `${label}, the finish milestone, has no finish constraint, required finish or baseline date, so there is no target to measure its float against (CPLI would read a meaningless 1.00).`))
@@ -642,14 +607,18 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     else {
       // A baseline is not a float anchor: with only a baseline target the gap to it stands in, unless
       // the milestone's own float is already negative.
-      const baseTf = target.basis.startsWith('its baseline') && (ownTf == null || ownTf >= 0) ? workDaysBetween(scheduled ?? forecast!, target.date, fmCal) : ownTf ?? workDaysBetween(scheduled ?? forecast!, target.date, fmCal)
+      // A date entered in RunF9 is not in the network either, so it is always measured by the gap.
+      const byGap = entered || (target.basis.startsWith('its baseline') && (ownTf == null || ownTf >= 0))
+      const baseTf = byGap ? workDaysBetween(scheduled ?? forecast!, target.date, fmCal) : ownTf ?? workDaysBetween(scheduled ?? forecast!, target.date, fmCal)
       const hidden = forecast && scheduled && forecast > scheduled ? workDaysBetween(scheduled, forecast, fmCal) : 0
       const tf = baseTf - hidden
-      const cpli = (cpl + tf) / cpl
+      // To the minute, float is shown in the calendar's labelled days; the path length counts shifts, so convert.
+      const shifts = isMinutePrecise(s.options) && fmCal.hoursPerDay > 0 ? (fmCal.hoursPerDay * 60) / workMinutesPerDay(fmCal) : 1
+      const cpli = (cpl + tf * shifts) / cpl
       const ok = cpli >= R.indexTarget && tf >= 0
       const shown = indexText(cpli, cpli >= R.indexTarget, R.indexTarget)
       const units = `work days on the ${fmCal.name} calendar`
-      const floatText = target.basis.startsWith('its baseline') && (ownTf == null || ownTf >= 0)
+      const floatText = byGap
         ? `${tf} ${units} of float to ${target.basis}`
         : `total float of ${tf} ${units} (${hidden ? `its own float ${baseTf} less the ${hidden} work days a mandatory constraint hides` : 'its own float, as shown on the activity'}; target ${target.basis})`
       const held = hidden ? ` by logic (${fmtDate(scheduled)} as scheduled, held by a mandatory constraint)` : ''

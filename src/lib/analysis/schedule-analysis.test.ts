@@ -9,12 +9,12 @@ const cal = defaultCalendar()
 const act = (code: string, fields: Partial<Activity> = {}) => makeActivity('s1', { activityId: code, name: code, calendarId: cal.id, ...fields })
 const link = (p: Activity, s: Activity): Relationship => ({ id: `${p.id}-${s.id}`, scheduleId: 's1', predecessorId: p.id, successorId: s.id, type: 'FS', lag: 0 })
 
-function run(activities: Activity[], rels: Relationship[], header: { finish?: string | null; mustFinishBy?: string | null; dataDate?: string } = {}) {
+function run(activities: Activity[], rels: Relationship[], header: { finish?: string | null; mustFinishBy?: string | null; enteredRequired?: string; dataDate?: string } = {}) {
   const done = completeSchedule({
     activities, relationships: rels, calendars: [cal], defaultCalendarId: cal.id, projectStart: '2026-03-02',
     projectFinish: header.finish ?? null, dataDate: header.dataDate ?? '2026-03-02', mustFinishBy: header.mustFinishBy ?? null,
   })
-  return { done, analysis: analyzeSchedule({ activities: done.activities, links: rels.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm, reportedFinish: header.finish ?? null, mustFinishBy: header.mustFinishBy ?? null, fileValues: done.fileValues }) }
+  return { done, analysis: analyzeSchedule({ activities: done.activities, links: rels.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm, reportedFinish: header.finish ?? null, mustFinishBy: header.mustFinishBy ?? null, enteredRequired: header.enteredRequired ?? null, fileValues: done.fileValues }) }
 }
 
 describe('analyzeSchedule', () => {
@@ -94,12 +94,16 @@ describe('analyzeSchedule: pilot findings (finish milestone, variance basis, sta
     expect(analyzeSchedule({ ...base, finishMilestoneId: 'm9100' }).finishMilestone).toMatchObject({ code: 'M9100', designated: true })
   })
 
-  it('a required completion equal to the Substantial Completion forecast is not a conflict', () => {
+  it('a required completion entered for the milestone and equal to its forecast is not a conflict; a Must Finish By is measured on the last activity', () => {
     const p = project({ scConstraint: true })
-    expect(run(p.acts, p.rels, { mustFinishBy: '2026-03-27' }).analysis.statusReasons.join(' ')).not.toMatch(/required finish/)
+    expect(run(p.acts, p.rels, { enteredRequired: '2026-03-27' }).analysis.statusReasons.join(' ')).not.toMatch(/required finish/)
     const q = project({ scConstraint: true })
-    expect(run(q.acts, q.rels, { mustFinishBy: '2026-03-26' }).analysis.statusReasons.join(' '))
+    expect(run(q.acts, q.rels, { enteredRequired: '2026-03-26' }).analysis.statusReasons.join(' '))
       .toMatch(/M9000 Substantial Completion is forecast for 03\/27\/2026, after the required finish 03\/26\/2026/)
+    // This expected the file's own date to be met by Substantial Completion while the closeout after it had negative float.
+    const f = project({ scConstraint: true })
+    expect(run(f.acts, f.rels, { mustFinishBy: '2026-03-27' }).analysis.statusReasons.join(' '))
+      .toMatch(/M9100 Final Completion, the last activity, is forecast for .* calendar days? after the required finish 03\/27\/2026 \(Must Finish By\)/)
   })
 
   it('measures variance against the series Baseline upload, not the moving P6 target date', () => {
@@ -146,5 +150,11 @@ describe('analyzeSchedule: pilot findings (finish milestone, variance basis, sta
     expect(analysis.varianceBasis).toMatch(/^No work has started, so the file's baseline \(target\) dates are planned dates.*no slip is reported\. M9000 Substantial Completion: forecast \d\d\/\d\d\/2026 vs baseline 03\/31\/2026 \(calendar days\): \d+ calendar days later/)
     // No statused baseline and no required finish: nothing to be on track against (never a green "On track").
     expect(analysis.status).toBe('no_baseline')
+  })
+
+  it('a schedule without activities needs attention: it is never complete', () => {
+    const { analysis } = run([], [])
+    expect(analysis.status).toBe('attention')
+    expect(analysis.statusReasons).toEqual(['This upload has no activities.'])
   })
 })

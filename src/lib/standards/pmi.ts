@@ -13,8 +13,7 @@
 
 import { isValidDate } from '@/lib/planning/calendar'
 import { fmtDate } from '@/lib/format'
-import { normalizeConstraintType } from '@/lib/analysis/dcma'
-import { plural, shareText, sharePct, uniq } from './network'
+import { constraintsOf, plural, shareText, sharePct, uniq } from './network'
 import { notAssessable, threshold, type RuleDef } from './rule'
 import { codes, hasProgress, linkText, linksIntoOpen, openEnds, openFloats, outOfSequence, screeningThreshold, summaryLinks } from './shared'
 import type { RuleMeta } from './types'
@@ -66,8 +65,8 @@ export const PMI_RULES: RuleDef[] = [
     evaluate: ({ net }) => {
       if (!net.open.length) return notAssessable(NO_OPEN)
       const off = net.open.flatMap(a => {
-        const t = normalizeConstraintType(a.constraint?.type)
-        return t ? [`${a.code} (${t}${isValidDate(a.constraint?.date) ? ` ${fmtDate(a.constraint!.date)}` : ''})`] : []
+        const text = constraintsOf(a).map(k => `${k.type}${isValidDate(k.date) ? ` ${fmtDate(k.date)}` : ''}`)
+        return text.length ? [`${a.code} (${text.join(', ')})`] : []
       })
       const hard = net.open.filter(a => net.hardConstraint(a)).length
       return {
@@ -173,7 +172,7 @@ export const PMI_RULES: RuleDef[] = [
         metric: `${plural(off.length, 'relationship')} progressed out of sequence`,
         evidence: uniq(off),
         recommendation: off.length ? 'Revise the logic to match how the work is really proceeding, then reschedule.' : 'No action needed.',
-        reason: 'Finish-to-start and start-to-start relationships are tested, from actual dates.',
+        reason: 'Finish-to-start, start-to-start and finish-to-finish relationships are tested with their lags, from actual dates.',
       }
     },
   }),

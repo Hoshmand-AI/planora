@@ -6,6 +6,7 @@
 // Parsed resource data is cached in memory per schedule and file SHA-256.
 
 import type { Activity, Schedule } from '@/lib/db'
+import type { ParsedSchedule } from '@/lib/parsers/types'
 import { bindAssignments, type ResourceData } from './resource-types'
 import type { AppliedEdit } from './uploaded-edits'
 import { applyScheduleEdits } from './uploaded-edits'
@@ -20,6 +21,22 @@ const CACHE_MAX = 32
 const cache = new Map<string, ResourceData | null>()
 const RESOURCE_SOURCES = new Set(['p6_xer', 'p6_xml', 'ms_xml', 'excel', 'csv', 'word', 'powerpoint'])
 
+/**
+ * The stored file read again for the project that was imported from it. A P6 file can hold several, and the series an
+ * upload is filed under need not carry that project's ID (it was kept separate, or added to another project), so the
+ * project is recognised by its activities.
+ */
+async function parseImported(parse: typeof import('@/lib/parsers').parseScheduleFile, f: { fileName: string; content: Buffer }, schedule: Schedule, activities: Activity[]): Promise<ParsedSchedule> {
+  const read = (projectId: string | null) => parse(f.fileName, f.content, schedule.id, { projectId, allowIncomplete: true })
+  const first = await read(null)
+  const others = first.projectsInFile?.filter(p => !p.imported) ?? []
+  const ids = new Set(activities.map(a => a.sourceId).filter(Boolean))
+  const isIt = (p: ParsedSchedule) => p.activities.some(a => a.sourceId && ids.has(a.sourceId))
+  if (!others.length || !ids.size || isIt(first)) return first
+  for (const p of others) { const again = await read(p.id).catch(() => null); if (again && isIt(again)) return again }
+  return first
+}
+
 /** Resources of an uploaded schedule, read from its stored file and bound to `activities`; null when there are none. */
 export async function loadScheduleResources(schedule: Schedule, orgId: string, activities: Activity[]): Promise<ResourceData | null> {
   if (!RESOURCE_SOURCES.has(schedule.sourceType)) return null
@@ -33,8 +50,7 @@ export async function loadScheduleResources(schedule: Schedule, orgId: string, a
     if (!f) return null
     const { parseScheduleFile } = await import('@/lib/parsers')
     try {
-      const parsed = await parseScheduleFile(f.fileName, f.content, schedule.id, { projectId: schedule.sourceType === 'p6_xer' || schedule.sourceType === 'p6_xml' ? schedule.projectKey ?? null : null })
-      data = parsed.resources ?? null
+      data = (await parseImported(parseScheduleFile, f, schedule, activities)).resources ?? null
     } catch {
       data = null
     }
@@ -58,7 +74,8 @@ export async function scheduleResourceCounts(schedule: Schedule, orgId: string, 
     const { decodeXer } = await import('@/lib/parsers/xer-codec')
     const text = decodeXer(f.content).text
     if (schedule.sourceType === 'p6_xer') return (await import('@/lib/parsers/xer-parser')).xerResourceCounts(text)
-    return (await import('@/lib/parsers/p6-xml-parser')).p6XmlResourceCounts(text, { projectId: schedule.projectKey ?? null })
+    const { parseScheduleFile } = await import('@/lib/parsers')
+    return (await parseImported(parseScheduleFile, f, schedule, activities).catch(() => null))?.resourceCounts ?? null
   }
   return assignmentCounts(await loadScheduleResources(schedule, orgId, activities).catch(() => null), activities)
 }
@@ -112,7 +129,7 @@ export function levelingNetworkOf(data: Loaded, resources: ResourceData | null):
   // The finish milestone is reported even without a required date.
   if (target?.milestoneId && !milestones.some(m => m.id === target.milestoneId) && byId.has(target.milestoneId)) {
     const a = byId.get(target.milestoneId)!
-    milestones.unshift({ id: a.id, code: a.activityId, name: a.name, required: target.date })
+    milestones.unshift({ id: a.id, code: a.activityId, name: a.name, required: target.project ? null : target.date })
   }
   return uploadedLevelingNetwork(net, resources, milestones)
 }

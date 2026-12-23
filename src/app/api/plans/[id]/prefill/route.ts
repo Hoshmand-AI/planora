@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { hasControlMarkings, mostRestrictive } from '@/lib/server/classification'
+import { hasControlMarkings, mostRestrictive, planClassification } from '@/lib/server/classification'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { can } from '@/lib/server/permissions'
@@ -39,7 +39,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.write' }, async (req
   const bytes = Buffer.from(await file.arrayBuffer())
 
   const cls = plan.answers['security.classification']
-  const classification = cls?.status === 'withheld' ? 'classified' : typeof cls?.value === 'string' ? cls.value : null
+  const classification = await planClassification(plan.id, auth.orgId).catch(() => 'classified' as const)
   // Until the classification question is answered, nobody has said this material may leave: no page is sent to a model.
   const vision = cls ? visionAllowed({ canUseAi: can(auth.role, 'ai.use'), classification }) : { ok: false, reason: 'the security classification question in the interview is not answered yet' }
   let pages

@@ -27,6 +27,14 @@ export interface ProductUpdate {
 
 /** Newest first. Shown on hoshmand.ai under "What's new"; the latest few are enough. */
 export const UPDATES: ProductUpdate[] = [
+  { date: '2026-12-23', title: 'P6 and MS Project schedules are calculated to the hour, on each calendar\'s real working times, with the file\'s own lag calendar, second constraints and definition of critical' },
+  { date: '2026-12-23', title: 'Gantt chart: the WBS as a tree, every predecessor and successor with its lag and float, a trace of what drives any activity, look-ahead windows, and columns you choose' },
+  { date: '2026-12-23', title: 'Reports, the Basis of Schedule and time impact analyses download as finished PDF and Word documents, with a monthly update package in one file' },
+  { date: '2026-12-23', title: 'One named finish everywhere: pick the contract milestone and its required date once, and every page, brief and report measures against it' },
+  { date: '2026-12-23', title: 'Add an update from inside a project and it joins that project; RunF9 asks when a file could belong to more than one' },
+  { date: '2026-12-23', title: 'Excel, PDF, Word and PowerPoint schedules read more reliably, with a plain account of anything that could not be read' },
+  { date: '2026-12-23', title: 'Float paths, a full risk curve, and a PDF Gantt chart for uploaded schedules' },
+  { date: '2026-12-23', title: 'Help and feedback on every page, a guide to how RunF9 calculates, and a sample project with a baseline and three monthly updates' },
   { date: '2026-12-11', title: 'The Projects table scrolls sideways from a bar above the headings, project names stay on one line, and the letters of the RunF9 logo stand on one line' },
   { date: '2026-12-11', title: 'A calmer look: a new typeface, larger text, a soft grey page with white cards, and smoother colour changes as you move around' },
   { date: '2026-11-20', title: 'Projects in one table: move the columns where you want them, see open items per project, and tick projects to build a master schedule from them' },

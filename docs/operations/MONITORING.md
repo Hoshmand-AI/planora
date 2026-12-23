@@ -15,4 +15,4 @@
 - p95 API latency under 1.5 s, excluding uploads, exports and AI.
 - Under 0.5% 5xx responses.
 
-**Tracing a problem:** every error response carries a `requestId` (also in the `x-request-id` header). Search the logs for it to see the full request and its outcome.
+**Tracing a problem:** every response carries its request id in the `x-request-id` header; many error bodies also include it as `requestId`. Search the logs for it to see the full request and its outcome.

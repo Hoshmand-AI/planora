@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, CircleSlash, Loader2, Scale, XCircle } from 'lucide-react'
+import { ActivityTable, type FoundActivity } from '@/components/ActivityTable'
 import { Disclosure } from '@/components/Disclosure'
 import { fmtDateTime } from '@/lib/format'
 import {
@@ -58,7 +59,7 @@ const metricLabel = (key: string) => METRIC_LABEL[key] ?? (key.split('.').pop() 
 const SOURCE_LABEL = { published: 'published value', runf9_default: 'RunF9 screening default', org_configured: 'set by your organization' } as const
 
 /** Standards view: pick framework(s), see results by characteristic with evidence and sources, record a run. */
-export function StandardsPanel({ endpoint, canRecord }: { endpoint: string; canRecord: boolean }) {
+export function StandardsPanel({ endpoint, canRecord, scheduleId = null }: { endpoint: string; canRecord: boolean; /** The uploaded schedule whose activities the evidence names; without one the IDs are not links */ scheduleId?: string | null }) {
   const [choice, setChoice] = useState<Choice | null>(null)
   const [multi, setMulti] = useState<Framework[]>(['GAO_SCHEDULE_GUIDE', 'DCMA_14'])
   const [result, setResult] = useState<StandardsRunOutput | null>(null)
@@ -66,28 +67,33 @@ export function StandardsPanel({ endpoint, canRecord }: { endpoint: string; canR
   const [viewing, setViewing] = useState<StoredRun | null>(null)
   const [loading, setLoading] = useState(false)
   const [recording, setRecording] = useState(false)
+  const [found, setFound] = useState<Found>({ scheduleId, details: {} })
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const fromDefaults = useRef(false)
 
   const frameworks: Framework[] | null = choice === null ? null : choice === 'multiple' ? multi : [choice]
 
+  // Only the newest request may land: a slow answer for one framework must never show under another's name.
+  const seq = useRef(0)
   const load = useCallback(async (fws: Framework[] | null) => {
+    const mine = ++seq.current
     setLoading(true); setError('')
     const q = fws ? `?frameworks=${encodeURIComponent(fws.join(','))}` : ''
     const res = await fetch(`${endpoint}${q}`).catch(() => null)
     const d = res ? await res.json().catch(() => ({})) : {}
+    if (mine !== seq.current) return
     setLoading(false)
     if (!res) { setError('Network error. Check your connection and try again.'); return }
     if (!res.ok) { setError(d.error || 'Could not run the standards check.'); return }
-    setResult(d.result); setRuns(d.runs || [])
+    setResult(d.result); setRuns(d.runs || []); setFound({ scheduleId, details: d.activities ?? {} })
     if (!fws && Array.isArray(d.defaults)) {
       const def = d.defaults as Framework[]
       fromDefaults.current = true
       if (def.length === 1 && SINGLE.includes(def[0])) setChoice(def[0] as Choice)
       else { setMulti(def); setChoice('multiple') }
     }
-  }, [endpoint])
+  }, [endpoint, scheduleId])
 
   // First load uses the organization's default framework(s); later loads follow the picker.
   useEffect(() => { if (choice === null) load(null) }, [choice, load])
@@ -101,17 +107,20 @@ export function StandardsPanel({ endpoint, canRecord }: { endpoint: string; canR
 
   const record = async () => {
     if (!frameworks?.length || recording) return
+    const mine = ++seq.current
     setStatus(''); setError(''); setRecording(true)
     const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ frameworks }) }).catch(() => null)
     const d = res ? await res.json().catch(() => ({})) : {}
     setRecording(false)
     if (!res) { setError('Network error. The assessment was not recorded.'); return }
     if (!res.ok) { setError(d.error || 'Could not record the assessment.'); return }
-    setResult(d.result); setRuns(r => [d.saved, ...r]); setStatus(`Assessment recorded (rules version ${d.saved.rulesVersion}).`)
+    if (mine === seq.current) setResult(d.result) // the picker may have moved on while it was being recorded
+    setRuns(r => [d.saved, ...r]); setStatus(`Assessment recorded (rules version ${d.saved.rulesVersion}).`)
   }
   const view = async (id: string) => {
-    const res = await fetch(`${endpoint}?run=${encodeURIComponent(id)}`)
-    const d = await res.json().catch(() => ({}))
+    const res = await fetch(`${endpoint}?run=${encodeURIComponent(id)}`).catch(() => null)
+    const d = res ? await res.json().catch(() => ({})) : {}
+    if (!res) { setError('Network error. Check your connection and try again.'); return }
     if (!res.ok) { setError(d.error || 'Could not open that run.'); return }
     setViewing(d.run)
   }
@@ -164,7 +173,7 @@ export function StandardsPanel({ endpoint, canRecord }: { endpoint: string; canR
           <p role="note" className="text-caption text-warm-700 border-l-2 border-warm-300 pl-3">
             <Scale size={14} className="inline mr-1.5 -mt-0.5 text-warm-600" aria-hidden />{shown.disclaimer}
           </p>
-          {shown.frameworks.map(f => <FrameworkView key={f.framework} f={f} />)}
+          {shown.frameworks.map(f => <FrameworkView key={f.framework} f={f} found={found} />)}
           <p className="text-caption text-warm-600">Engine {shown.engineVersion} · rules version {shown.rulesVersion}</p>
         </>
       )}
@@ -195,7 +204,7 @@ function Counts({ c }: { c: Record<RuleResultStatus, number> }) {
   return <span className="text-caption text-warm-600">{parts.join(' · ')}</span>
 }
 
-function FrameworkView({ f }: { f: FrameworkResult }) {
+function FrameworkView({ f, found }: { f: FrameworkResult; found: Found }) {
   const hint = CHOICES.find(c => c.value === f.framework)?.hint
   return (
     <section aria-label={f.label} className="bg-white border border-warm-200 rounded-[14px] p-5 md:p-6">
@@ -225,11 +234,11 @@ function FrameworkView({ f }: { f: FrameworkResult }) {
                 <span className="text-caption text-warm-600">{g.score === null ? 'not assessable' : `score ${g.score}`} · <Counts c={g.counts} /></span>
               </div>
               {open.length > 0
-                ? <ul className="divide-y divide-warm-200 border-t border-warm-200">{open.map(r => <RuleRow key={r.ruleId} r={r} />)}</ul>
+                ? <ul className="divide-y divide-warm-200 border-t border-warm-200">{open.map(r => <RuleRow key={r.ruleId} r={r} found={found} />)}</ul>
                 : <p className="text-body text-warm-600 border-t border-warm-200 pt-2">Nothing to fix here.</p>}
               {passing.length > 0 && (
                 <Disclosure title={`${passing.length} passing`}>
-                  <ul className="divide-y divide-warm-200">{passing.map(r => <RuleRow key={r.ruleId} r={r} />)}</ul>
+                  <ul className="divide-y divide-warm-200">{passing.map(r => <RuleRow key={r.ruleId} r={r} found={found} />)}</ul>
                 </Disclosure>
               )}
             </div>
@@ -260,7 +269,10 @@ function FrameworkView({ f }: { f: FrameworkResult }) {
   )
 }
 
-function RuleRow({ r }: { r: RuleResult }) {
+/** The activities the evidence names, with where to open them. */
+interface Found { scheduleId: string | null; details: Record<string, FoundActivity> }
+
+function RuleRow({ r, found }: { r: RuleResult; found: Found }) {
   const ui = RESULT_UI[r.result]
   return (
     <li>
@@ -277,7 +289,9 @@ function RuleRow({ r }: { r: RuleResult }) {
           <p>{r.message}</p>
           {r.reason && <p><span className="font-semibold text-ink">{r.result === 'not_assessable' ? 'Why not assessable: ' : 'Detail: '}</span>{r.reason}</p>}
           {r.threshold && <p><span className="font-semibold text-ink">Threshold: </span>{r.threshold.display} ({SOURCE_LABEL[r.threshold.source]}){r.parameters.map(p => `; ${metricLabel(p.metricKey).toLowerCase()} ${p.display} (${SOURCE_LABEL[p.source]})`).join('')}</p>}
-          {r.evidence.length > 0 && <p><span className="font-semibold text-ink">Evidence: </span><span className="font-mono text-caption">{r.evidence.slice(0, 25).join(', ')}</span>{r.evidenceTotal > 25 ? ` and ${r.evidenceTotal - 25} more` : ''}</p>}
+          {r.evidence.some(e => found.details[e])
+            ? <ActivityTable scheduleId={found.scheduleId} codes={r.evidence} total={r.evidenceTotal} details={found.details} label={`Evidence for ${r.title}`} />
+            : r.evidence.length > 0 && <p><span className="font-semibold text-ink">Evidence: </span>{r.evidence.join(', ')}{r.evidenceTotal > r.evidence.length ? ` and ${r.evidenceTotal - r.evidence.length} more` : ''}</p>}
           {r.recommendation && r.result !== 'pass' && <p><span className="font-semibold text-ink">Recommendation: </span>{r.recommendation}</p>}
           <p className="text-caption text-warm-600"><span className="font-mono">{r.ruleId}</span> · Source: {r.sourceReference} · {RULE_KIND_LABELS[r.kind]} · {FRAMEWORK_LABELS[r.framework]} · rule v{r.version} · {r.calculation}</p>
         </div>

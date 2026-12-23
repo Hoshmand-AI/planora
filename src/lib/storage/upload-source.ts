@@ -1,11 +1,14 @@
 // Where an upload comes from and where its original file is kept, for schedule and document
 // uploads. Form fields (multipart):
-//   file                         a file from the user's computer, or
+//   file                         a file from the user's computer (fileEncoding=gzip when compressed), or
 //   sourceConnectionId + sourceKey   a file in a connected cloud storage (Organization > Cloud storage)
 //   keepIn                       'runf9' (default) or a connection id: keep the original file there
 // The bytes are read and checked the same way whichever source they came from.
 
+import { promisify } from 'util'
+import { gunzip } from 'zlib'
 import { ApiError } from '@/lib/server/api'
+import { effectiveUploadLimit, FILE_ENCODING_FIELD, tooLargeMessage } from '@/lib/upload-limit'
 import { openStorageConnection } from './store'
 import { objectKeyFor, StorageError } from './providers'
 
@@ -25,12 +28,28 @@ const asApiError = (e: unknown): never => {
 /** True when an object key lies inside the connection's folder (any key when the connection has no folder). */
 export const keyInsidePrefix = (key: string, prefix: string | undefined | null): boolean => !prefix || (key.startsWith(prefix) && key.length > prefix.length)
 
-/** The uploaded bytes: from the computer, or imported from a connected storage. */
-export async function readUploadSource(form: FormData, orgId: string, maxBytes: number, tooLarge: string): Promise<UploadSource | null> {
+const gunzipAsync = promisify(gunzip)
+/** The original bytes of a file the browser compressed; never more than `maxBytes` of them. */
+async function unpack(packed: Buffer, maxBytes: number, tooLarge: string): Promise<Buffer> {
+  try { return await gunzipAsync(packed, { maxOutputLength: maxBytes }) } catch (e) {
+    if ((e as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') throw new ApiError(413, tooLarge, 'too_large')
+    throw new ApiError(400, 'The file did not arrive complete. Upload it again.', 'damaged_upload')
+  }
+}
+
+/**
+ * The uploaded bytes: from the computer, or imported from a connected storage. `maxBytes` is the app's own limit; what
+ * passes through the request body is also held to the platform's (upload-limit.ts). A file sent with
+ * fileEncoding=gzip is unpacked first, so its name, size and fingerprint are always those of the original.
+ */
+export async function readUploadSource(form: FormData, orgId: string, kind: 'schedule' | 'document', maxBytes: number): Promise<UploadSource | null> {
   const file = form.get('file')
+  const tooLarge = tooLargeMessage(kind, maxBytes)
   if (file && typeof file !== 'string') {
-    if (file.size > maxBytes) throw new ApiError(413, tooLarge, 'too_large')
-    return { fileName: file.name || 'file', bytes: Buffer.from(await file.arrayBuffer()), from: null }
+    const bodyLimit = effectiveUploadLimit(maxBytes)
+    if (file.size > bodyLimit) throw new ApiError(413, tooLargeMessage(kind, bodyLimit), 'too_large')
+    const sent = Buffer.from(await file.arrayBuffer())
+    return { fileName: file.name || 'file', bytes: form.get(FILE_ENCODING_FIELD) === 'gzip' ? await unpack(sent, maxBytes, tooLarge) : sent, from: null }
   }
   const connectionId = String(form.get('sourceConnectionId') || '').trim()
   const key = String(form.get('sourceKey') || '').trim()

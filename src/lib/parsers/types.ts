@@ -1,7 +1,7 @@
 // Shared result type for all schedule-file parsers, plus small helpers the parsers share.
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ConstraintType, ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import type { ConstraintType, ProgressMode, ScheduleOptions, WbsNode, WorkCalendar } from '@/lib/planning/types'
 import type { EmbeddedBaseline } from '@/lib/analysis/baseline'
 import type { ResourceData } from '@/lib/planning/resource-types'
 import type { ExceptionReport } from './exceptions'
@@ -9,9 +9,38 @@ import { randomUUID as uuid } from 'crypto'
 
 export type ParsedSourceType = 'p6_xer' | 'p6_xml' | 'ms_xml' | 'pdf' | 'excel' | 'csv' | 'word' | 'powerpoint'
 
+export interface ParseOptions {
+  /** P6 files with several projects: the project to import (its id or short name) */
+  projectId?: string | null
+  /** Read a P6 XER whose end marker is missing (refused by default: it is usually cut off) */
+  allowIncomplete?: boolean
+}
+
+/** A project a P6 file carries, for choosing which one to import (ParseOptions.projectId takes `id`). */
+export interface ProjectInFile {
+  id: string
+  /** The project ID P6 shows */
+  code: string
+  name: string
+  activityCount: number
+  dataDate: string | null
+  /** A baseline copy of another project in the file */
+  baseline: boolean
+  /** The one that was imported */
+  imported: boolean
+}
+
+/** The file's own calculated dates of one activity with their time of day, and its float in days (null = not in the file), to compare a precise recalculation with. */
+export interface FileTimes { earlyStart: string | null; earlyFinish: string | null; lateStart: string | null; lateFinish: string | null; totalFloat: number | null }
+
 export interface ParsedSchedule {
   projectName: string
   dataDate: string | null
+  /**
+   * The file shows progress but states no data date (spreadsheets, Word, PDF). Until the user gives one, the
+   * remaining work of started activities is scheduled from their actual start and the forecast is too early.
+   */
+  needsDataDate?: boolean
   projectStart: string | null
   /** Finish date the file reports (P6 scheduled finish / MSP finish); RunF9 recalculates its own */
   projectFinish: string | null
@@ -36,10 +65,25 @@ export interface ParsedSchedule {
   resourceCounts?: Record<string, number>
   /** Resources and assignments (XER RSRC/TASKRSRC, MSP Resources/Assignments, spreadsheet resource columns); null when the file has none */
   resources?: ResourceData | null
-  /** P6 only: every table present in the file */
-  sourceTables?: string[]
   /** P6 only: the file's out-of-sequence progress option (SCHEDOPTIONS); null when absent or "Actual Dates" */
   progressMode?: ProgressMode | null
+  /**
+   * How the schedule is to be calculated: timeUnit 'minute' when the activities carry minutes and the
+   * calendars their working periods, the file's lag calendar and critical definition, and the exact data date.
+   */
+  options?: ScheduleOptions | null
+  /** MS Project: the activity IDs RunF9 made from row numbers, for tasks without a code of their own */
+  rowIds?: string[]
+  /** The file's work breakdown structure (Activity.wbsId names a node) */
+  wbsNodes?: WbsNode[]
+  /** P6: the project the WBS sits under, by its project ID and name */
+  wbsProject?: { code: string; name: string } | null
+  /** P6 only: every project in the file */
+  projectsInFile?: ProjectInFile[]
+  /** The file is cut off and was read all the same (ParseOptions.allowIncomplete) */
+  incomplete?: boolean
+  /** The file's calculated dates with their times, by Activity.id; only used to compare the recalculation with the file */
+  fileTimes?: Record<string, FileTimes>
   /** The file was written by RunF9's own exporter (a re-import of RunF9 output, not a project record) */
   runf9Export?: boolean
   /** P6 only: the project baseline exported in the same file (per-activity baseline by activity id) */
@@ -48,12 +92,12 @@ export interface ParsedSchedule {
 
 /* ─── helpers shared by the parsers (not part of the public contract) ─── */
 
-/** Build an Activity with sensible defaults. */
 /** No real activity runs longer than this many work days (about 140 years); a larger number in a file is a typing error. */
 export const MAX_DURATION_DAYS = 36500
 /** A duration as the engine can use it: a finite number of work days from 0 to MAX_DURATION_DAYS. */
 export const saneDuration = (v: unknown): number => { const n = Number(v); return Number.isFinite(n) ? Math.min(MAX_DURATION_DAYS, Math.max(0, n)) : 0 }
 
+/** Build an Activity with sensible defaults. */
 export function makeActivity(scheduleId: string, fields: Partial<Activity>): Activity {
   const a: Activity = {
     id: uuid(),

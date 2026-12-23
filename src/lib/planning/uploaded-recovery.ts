@@ -8,7 +8,8 @@
 // try — crash a driving field activity, overlap two driving field activities (FS → SS with a lag),
 // expedite a driving fabrication/delivery item — each recalculated with RunF9's CPM on the real
 // network (all calendars, lags, constraints and progress), showing the new milestone date, whether it
-// meets the milestone's own constraint date (FNLT / FO / MFO, else Must Finish By) and the float effect.
+// meets the milestone's own constraint date (FNLT / FO / MFO) and the float effect. When the date is the project's Must
+// Finish By, the last activity is measured instead: in P6 all the work must be in by then.
 //
 // Domain rules: work by others (utility relocations by the utility owner, owner-furnished items),
 // fixed-duration work (cure, biological seeding / acclimation, regulatory review / permit /
@@ -20,10 +21,11 @@
 // Shares the labor premium ranges with recovery.ts so the trade-offs read the same way.
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ProgressMode, WorkCalendar } from './types'
-import type { ContractTarget } from './contract-target'
+import type { ProgressMode, ScheduleOptions, WorkCalendar } from './types'
+import { MUST_FINISH, type ContractTarget } from './contract-target'
 import { completeSchedule } from './complete-schedule'
 import { applyScheduleEdits, remainingOf, type ScheduleEditChange } from './uploaded-edits'
+import { dayDelta } from './cpm-input'
 import { NOT_CRASHABLE, workKind, type WorkKind } from './work-kind'
 import { PREMIUM } from './recovery'
 
@@ -36,6 +38,8 @@ export interface NetworkInput {
   dataDate: string | null
   mustFinishBy: string | null
   progressMode: ProgressMode
+  /** The schedule's calculation options (Schedule.options) */
+  options?: ScheduleOptions | null
   /** The contract milestone and the date it must meet (service.contractTarget); none = the project finish */
   contract?: ContractTarget | null
   /** Facility type (wording of overlap options) */
@@ -49,6 +53,8 @@ export interface NetworkOutcome {
   /** Lowest total float on open work (work days); null without logic */
   minFloat: number | null
   longestPath: string[]
+  /** Every activity on a driving path (tied branches included) */
+  longestPathSet: string[]
   /** Early finish per activity id */
   earlyFinish: Record<string, string>
 }
@@ -69,7 +75,7 @@ export interface UploadedRecoveryOption {
   daysSaved: number
   minFloatBefore: number | null
   minFloatAfter: number | null
-  /** null when there is no required date to meet */
+  /** The date is met and no work is left with negative float; null when there is no required date to meet */
   meetsDate: boolean | null
 }
 
@@ -119,21 +125,24 @@ function finishOf(done: ReturnType<typeof completeSchedule>, id: string): string
   return logic && early ? (logic > early ? logic : early) : logic ?? early
 }
 
+/** What a what-if is measured on: the contract milestone, or the project finish when the date to meet is the project's (Must Finish By). */
+const measuredId = (net: NetworkInput): string | null => (net.contract?.project ? null : net.contract?.milestoneId ?? null)
+
 /** Recalculate the network with these changes applied (nothing is stored); `measureId` = the contract milestone. */
-export function evaluateNetwork(net: NetworkInput, changes: ScheduleEditChange[] = [], measureId: string | null = net.contract?.milestoneId ?? null): NetworkOutcome {
+export function evaluateNetwork(net: NetworkInput, changes: ScheduleEditChange[] = [], measureId: string | null = measuredId(net)): NetworkOutcome {
   const edited = changes.length
     ? applyScheduleEdits(net.activities, net.relationships, changes.map((change, i) => ({ id: `whatif-${i}`, change, reason: 'what-if', by: 'runf9', at: '' })))
     : { activities: net.activities, relationships: net.relationships }
   const done = completeSchedule({
     activities: edited.activities, relationships: edited.relationships, calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
-    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode,
+    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, options: net.options,
   })
-  if (!done.cpm) return { finish: done.projectFinish, measured: done.projectFinish, minFloat: null, longestPath: [], earlyFinish: {} }
+  if (!done.cpm) return { finish: done.projectFinish, measured: done.projectFinish, minFloat: null, longestPath: [], longestPathSet: [], earlyFinish: {} }
   const open = done.activities.filter(a => a.activityType !== 'summary' && a.activityType !== 'loe' && a.status !== 'complete' && !a.actualFinish && done.cpm!.times[a.id])
   const minFloat = open.length ? Math.min(...open.map(a => done.cpm!.times[a.id].totalFloat)) : null
   const finish = done.projectFinish ?? done.cpm.logicFinish
   const measured = measureId ? finishOf(done, measureId) ?? finish : finish
-  return { finish, measured, minFloat, longestPath: done.cpm.longestPath, earlyFinish: Object.fromEntries(Object.entries(done.cpm.times).map(([id, t]) => [id, t.earlyFinish])) }
+  return { finish, measured, minFloat, longestPath: done.cpm.longestPath, longestPathSet: done.cpm.longestPathSet ?? done.cpm.longestPath, earlyFinish: Object.fromEntries(Object.entries(done.cpm.times).map(([id, t]) => [id, t.earlyFinish])) }
 }
 
 /** Walk back from `to` through the logic: at each step the open predecessor that finishes latest. */
@@ -153,8 +162,9 @@ function chainTo(net: NetworkInput, to: string, earlyFinish: Record<string, stri
 
 export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: number } = {}): UploadedRecoveryPlan | null {
   const byId = new Map(net.activities.map(a => [a.id, a]))
-  // The contract milestone, unless it is missing from the network or already complete.
-  const ms = net.contract?.milestoneId ? byId.get(net.contract.milestoneId) : undefined
+  // The contract milestone, unless it is missing from the network or already complete, or the date to meet is the
+  // project's: then the last activity is what must come in, along the whole longest path.
+  const want = measuredId(net), ms = want ? byId.get(want) : undefined
   const target = ms && ms.status !== 'complete' && !ms.actualFinish ? ms : undefined
   const measureId = target?.id ?? null
   const base = evaluateNetwork(net, [], measureId)
@@ -176,9 +186,12 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
     if (!path.length) path = chainTo(net, base.longestPath[base.longestPath.length - 1], base.earlyFinish, byId).map(id => byId.get(id)).filter(openTask)
   }
   // The date to meet: the contract milestone's own date (else Must Finish By); the project's required finish without one.
-  const required = target ? net.contract?.date ?? null : net.contract && !net.contract.milestoneId ? net.contract.date : net.mustFinishBy || null
-  const requiredSource = required ? (target ? net.contract?.dateSource ?? null : 'Must Finish By') : null
+  const required = target ? net.contract?.date ?? null : net.contract && (net.contract.project || !net.contract.milestoneId) ? net.contract.date : net.mustFinishBy || null
+  const requiredSource = required ? (target ? net.contract?.dateSource ?? null : MUST_FINISH) : null
   const current = base.measured
+  // A Must Finish By is met when all the work is in, and a file's date is not met while work it holds still has negative float.
+  const meets = (r: NetworkOutcome) => (!required ? null
+    : r.measured! <= required && (requiredSource !== MUST_FINISH || !r.finish || r.finish <= required) && (!!net.contract?.entered || (r.minFloat ?? 0) >= 0))
   const gapDays = required && current > required ? calDays(required, current) : 0
   const split = overlapSplit(net.projectType)
 
@@ -186,7 +199,7 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
   const add = (o: Omit<UploadedRecoveryOption, 'newFinish' | 'newProjectFinish' | 'daysSaved' | 'minFloatBefore' | 'minFloatAfter' | 'meetsDate'>) => {
     const r = evaluateNetwork(net, o.changes, measureId)
     if (!r.measured) return
-    options.push({ ...o, newFinish: r.measured, newProjectFinish: r.finish, daysSaved: calDays(r.measured, current), minFloatBefore: base.minFloat, minFloatAfter: r.minFloat, meetsDate: required ? r.measured <= required : null })
+    options.push({ ...o, newFinish: r.measured, newProjectFinish: r.finish, daysSaved: calDays(r.measured, current), minFloatBefore: base.minFloat, minFloatAfter: r.minFloat, meetsDate: meets(r) })
   }
   // Only field work is crashed or overlapped; procurement is only expedited; the rest is never touched.
   const isField = (a: Activity) => kindOf(a) === 'field'
@@ -196,9 +209,9 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
   const longestField = [...field].sort((a, b) => remainingOf(b) - remainingOf(a)).slice(0, 3)
   for (const a of longestField) {
     const rem = remainingOf(a)
-    const to = Math.max(1, Math.min(rem - 1, Math.round(rem * 0.8)))
+    const to = Math.max(1, Math.min(dayDelta(1, rem), Math.round(rem * 0.8)))
     add({
-      id: `crash-${a.id}`, title: `Crash ${a.activityId} ${a.name}: ${rem} → ${to} work days (−${rem - to})`,
+      id: `crash-${a.id}`, title: `Crash ${a.activityId} ${a.name}: ${rem} → ${to} work days (−${dayDelta(to, rem)})`,
       description: 'Add a crew or a second shift to this driving activity. Only the remaining duration changes.',
       tradeoff: `Labor premium of about ${Math.round(PREMIUM.crash.low * 100)}–${Math.round(PREMIUM.crash.high * 100)}% on this work from congestion and supervision; check crew and laydown space.`,
       changes: [{ kind: 'duration', activityId: a.id, remaining: to }],
@@ -223,7 +236,7 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
     .filter(x => x.p.status !== 'in_progress' && remainingOf(x.p) >= 4 && remainingOf(x.s) >= 2 && isField(x.p) && isField(x.s))
     .sort((a, b) => remainingOf(b.p) - remainingOf(a.p)).slice(0, 3)
   for (const { r, p, s } of fsOnPath) {
-    const lag = Math.max(1, Math.ceil(remainingOf(p) / 2) + Math.max(0, r.lag))
+    const lag = Math.max(1, dayDelta(-Math.ceil(remainingOf(p) / 2), Math.max(0, r.lag)))
     add({
       id: `overlap-${r.predecessorId}-${r.successorId}`, title: `Overlap ${p.activityId} → ${s.activityId}: FS → SS +${lag}d`,
       description: `Start ${s.activityId} ${s.name} when ${p.activityId} ${p.name} is about half done, instead of after it finishes (split the work ${split.by}).`,
@@ -253,7 +266,7 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
     .map(a => ({ id: a.id, code: a.activityId, name: a.name, remaining: remainingOf(a), kind: kindOf(a) }))
   const excluded = path.filter(a => !isField(a) && kindOf(a) !== 'procurement')
     .map(a => ({ id: a.id, code: a.activityId, name: a.name, kind: kindOf(a), why: NOT_CRASHABLE[kindOf(a)] ?? 'not crashable' }))
-  const what = target ? `${target.activityId} ${target.name} (${net.contract?.designated ? 'the designated contract milestone' : 'the contract milestone, picked automatically'})` : "RunF9's recalculated project finish"
+  const what = target ? `${target.activityId} ${target.name} (${net.contract?.designated ? 'the designated contract milestone' : 'the contract milestone, picked automatically'})` : net.contract?.last ? `${net.contract.last.code} ${net.contract.last.name}, the last activity,` : "RunF9's recalculated project finish"
   const after = target && base.finish > current ? `Work after ${target.activityId} (e.g. punch list, defects period, as-builts, close-out) runs to ${us(base.finish)}; it cannot move the contract milestone and is not part of these options.` : ''
   const explanation = [
     required
@@ -264,8 +277,8 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
     after,
     base.minFloat != null ? `The lowest total float on open work is ${base.minFloat} work days${base.minFloat < 0 ? ' (negative: the network cannot meet a date it has been given)' : ''}.` : '',
     drivers.length ? `The longest remaining driving activities are ${drivers.slice(0, 3).map(x => `${x.code} ${x.name} (${x.remaining}d, ${x.kind.replace('_', ' ')})`).join('; ')}. Time is recovered only by shortening or re-sequencing the driving path.` : '',
-    excluded.length ? `Never crashed or overlapped: ${excluded.slice(0, 4).map(x => `${x.code} ${x.name} (${x.why})`).join('; ')}${excluded.length > 4 ? '; …' : ''}.` : '',
-    useful.length ? 'Each option below was recalculated on this network; applying one records it as edits with your reason (the uploaded file is not changed).' : 'None of the modeled levers moves the milestone; the driving path is mostly fixed-duration work, work by others, procurement or constraints. Negotiate the date or re-plan the logic in P6.',
+    excluded.length ? `Never crashed or overlapped: ${excluded.slice(0, 4).map(x => `${x.code} ${x.name} (${x.why})`).join('; ')}${excluded.length > 4 ? `; and ${excluded.length - 4} more` : ''}.` : '',
+    useful.length ? 'Each option below was recalculated on this network; applying one records it as edits with your reason (the uploaded file is not changed).' : `None of the modeled levers moves ${target ? 'the milestone' : 'the project finish'}; the driving path is mostly fixed-duration work, work by others, procurement or constraints. Negotiate the date or re-plan the logic in P6.`,
   ].filter(Boolean)
   return {
     finish: current, projectFinish: base.finish,

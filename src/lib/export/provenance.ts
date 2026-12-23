@@ -6,12 +6,14 @@
 // CSV exports deliberately carry no provenance row (a comment row breaks re-import); provenance goes
 // in report headers and in XLSX workbook metadata plus a "Provenance" sheet.
 
+import { criticalRuleText, isMinutePrecise, lagCalendarText } from '@/lib/planning/cpm-input'
 import type ExcelJS from 'exceljs'
 import type { Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { ProgressMode } from '@/lib/planning/types'
 import { DEFAULT_DCMA_RULES, type DcmaRules } from '@/lib/analysis/dcma'
 import { fmtDate } from '@/lib/format'
+import { mdText } from '@/lib/md-text'
 import { neutralizeFormula } from './csv'
 import { exceptionRows, type ExceptionReport } from '@/lib/parsers/exceptions'
 
@@ -64,13 +66,16 @@ export function runf9Release(env: Record<string, string | undefined> = process.e
 const MODE_TEXT: Record<ProgressMode, string> = { retained: 'Retained logic', override: 'Progress override' }
 
 /** The calculation settings RunF9 applied to one schedule, in plain language. */
-export function calculationSettings(s: Pick<Schedule, 'calendars' | 'defaultCalendarId'>, analysis: Pick<ScheduleAnalysis, 'progressMode' | 'mustFinishBy' | 'finishMilestone'> | null, rules?: Partial<DcmaRules> | null): string[] {
+export function calculationSettings(s: Pick<Schedule, 'calendars' | 'defaultCalendarId' | 'options'>, analysis: Pick<ScheduleAnalysis, 'progressMode' | 'mustFinishBy' | 'finishMilestone'> | null, rules?: Partial<DcmaRules> | null): string[] {
   const cal = s.calendars?.find(c => c.id === s.defaultCalendarId) ?? s.calendars?.[0]
   const r = { ...DEFAULT_DCMA_RULES, ...(rules || {}) }
   const fm = analysis?.finishMilestone
   return [
     `CPM recalculation by RunF9 (dates and float from logic, durations, calendars and constraints, not from the file); out-of-sequence progress: ${MODE_TEXT[analysis?.progressMode ?? 'retained']}`,
-    'Total float: most critical of start and finish float, in work days of each activity\'s own calendar; relationship lag on the predecessor\'s calendar',
+    'Total float: most critical of start and finish float, in work days of each activity\'s own calendar; relationship lag on ' + lagCalendarText(s.options),
+    // Said only where the schedule sets them, so the statement of an older schedule does not change.
+    ...(isMinutePrecise(s.options) ? ['Durations and dates are calculated to the minute on each calendar\'s own working hours; days shown are hours ÷ the calendar\'s hours per day'] : []),
+    ...(s.options?.criticalRule || isMinutePrecise(s.options) ? [`Critical: ${criticalRuleText(s.options?.criticalRule)}`] : []),
     `Float anchor: ${analysis?.mustFinishBy ? `required finish ${fmtDate(analysis.mustFinishBy)} (Must Finish By)` : 'project early finish'}`,
     `Finish milestone: ${fm ? `${fm.code} ${fm.name} (${fm.designated ? 'designated by the scheduler' : 'picked automatically'})` : 'none (project forecast finish)'}`,
     `Default calendar: ${cal ? cal.name : 'standard 5-day'}`,
@@ -102,7 +107,7 @@ export const PROVENANCE_HEADING = '## Provenance'
 
 /** Markdown header block for reports. Pipes and line breaks in file names cannot break the table. */
 export function provenanceMarkdown(p: Provenance): string[] {
-  const cell = (v: string) => v.replace(/\|/g, '/').replace(/\s+/g, ' ')
+  const cell = (v: string) => mdText(v.replace(/\|/g, '/').replace(/\s+/g, ' '))
   return [PROVENANCE_HEADING, '', '| Item | Value |', '|---|---|', ...provenanceRows(p).map(([k, v]) => `| ${cell(k)} | ${cell(v)} |`), '']
 }
 
@@ -128,13 +133,14 @@ export function addProvenance(wb: ExcelJS.Workbook, p: Provenance, title: string
   for (const [k, v] of provenanceRows(p)) ws.addRow({ k: neutralizeFormula(k), v: neutralizeFormula(v) })
   ws.getRow(1).font = { bold: true }
   ws.getColumn(2).alignment = { wrapText: true, vertical: 'top' }
+  ws.pageSetup = { ...ws.pageSetup, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' }
   return ws
 }
 
 /** Builds the provenance of one or more loaded schedules (reads only the file name and hash, org-scoped). */
 export async function loadProvenance(
   orgId: string,
-  items: { role?: string; schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'fileName' | 'dataDate' | 'calendars' | 'defaultCalendarId'>; analysis: ScheduleAnalysis | null; editsApplied?: number }[],
+  items: { role?: string; schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'fileName' | 'dataDate' | 'calendars' | 'defaultCalendarId'> & { options?: Schedule['options'] }; analysis: ScheduleAnalysis | null; editsApplied?: number }[],
   rules?: Partial<DcmaRules> | null,
 ): Promise<Provenance> {
   const { getScheduleFileMeta } = await import('@/lib/db')
@@ -148,5 +154,9 @@ export async function loadProvenance(
     })
   }
   const first = items[0]
-  return { sources, release: runf9Release(), settings: first ? calculationSettings(first.schedule, first.analysis, rules) : [], generatedAt: new Date().toISOString() }
+  const settings = first ? calculationSettings(first.schedule, first.analysis, rules) : []
+  // The statement is the first schedule's; where another one is calculated differently, that is said too.
+  const basis = (x: (typeof items)[number]) => `relationship lag on ${lagCalendarText(x.schedule.options)}; critical: ${criticalRuleText(x.schedule.options?.criticalRule)}; ${isMinutePrecise(x.schedule.options) ? 'to the minute' : 'whole work days'}`
+  for (const it of items.slice(1)) if (basis(it) !== basis(first)) settings.push(`${it.role ?? it.schedule.version} is calculated with other settings: ${basis(it)}`)
+  return { sources, release: runf9Release(), settings, generatedAt: new Date().toISOString() }
 }

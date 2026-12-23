@@ -5,6 +5,8 @@ import { runCpm } from './cpm'
 import { analyzeResources, NO_RESOURCE_MESSAGE } from '@/lib/analysis/resources'
 import { levelResources, loadActivitiesOf, planLevelingNetwork, uploadedLevelingNetwork } from './leveling'
 import type { Activity, Relationship } from '@/lib/db'
+import { FIVE, TEN, xerOf } from '@/lib/parsers/__fixtures__/p6-corpus'
+import { parseXER } from '@/lib/parsers/xer-parser'
 
 // 2026-03-02 is a Monday.
 const CAL5: WorkCalendar = { id: 'c5', name: '5-day', workDays: [1, 2, 3, 4, 5], hoursPerDay: 8, holidays: ['2026-03-04'] }
@@ -145,7 +147,8 @@ describe('leveling', () => {
     expect(r.delays).toEqual([])
     expect(r.after.finish).toBe(r.before.finish)
     expect(r.remaining.length).toBeGreaterThan(0)
-    expect(r.unresolved[0].reason).toMatch(/within its float/)
+    // This read "can wait within its float", which is untrue of work that has float but not enough of it.
+    expect(r.unresolved[0].reason).toMatch(/can wait long enough within its own total float to clear it/)
     // Leveling without permission to extend behaves the same, and says how to resolve it.
     const lv = levelResources(planLevelingNetwork(g), { mode: 'level' })
     expect(lv.delays).toEqual([])
@@ -229,5 +232,62 @@ describe('uploaded schedules', () => {
     expect(r.delays.map(d => [d.code, d.fromStart, d.toStart])).toEqual([['B', '2026-03-03', '2026-03-10']])
     expect(r.changes[0]).toEqual({ kind: 'constraint', activityId: 'b', constraint: { type: 'SNET', date: '2026-03-10' } })
     expect(r.after.milestones[0].date).toBe(r.before.milestones[0].date)
+  })
+})
+
+describe('leveling a schedule that is late for its required finish', () => {
+  // As above, with the finish required on 03/11/2026: c is 3 days late, b has 4 days of float of its own and a has 2.
+  // Clearing the conflict takes 5 days of b or 3 of a, and either would be late: the 3 days the project is late are not float.
+  const late = (succ: PlanActivity[] = [], links: PlanLink[] = []) => plan([act('a', 5), act('b', 3), act('c', 10), act('end', 0), ...succ], [link('a', 'end'), link('b', 'end'), link('c', 'end'), ...links], data([asg('a', 40), asg('b', 24)]), { mustFinishBy: '2026-03-11' })
+  it.each(['smooth', 'level'] as const)('%s never delays an activity past its own total float', mode => {
+    const r = levelResources(planLevelingNetwork(late()), { mode })
+    expect(r.delays).toEqual([])
+    expect(r.changes).toEqual([])
+    expect(r.unresolved[0].reason).toMatch(/own total float/)
+  })
+  it('takes the float there is, and gives it before and after', () => {
+    const g = late(); g.activities.find(x => x.id === 'a')!.duration = 3; g.resources = data([asg('a', 24), asg('b', 24)])
+    const r = levelResources(planLevelingNetwork(g), { mode: 'smooth' })
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'B', workDays: 3, floatBefore: 4, floatAfter: 1, withinFloat: true })])
+  })
+  it('says so when the finish may extend and a delay goes past it; moves by logic are in work days', () => {
+    const r = levelResources(planLevelingNetwork(late([act('d', 1)], [link('b', 'd'), link('d', 'end')])), { mode: 'level', allowFinishExtension: true })
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'B', workDays: 5, floatBefore: 3, floatAfter: -2, withinFloat: false })])
+    expect(r.knockOn).toEqual([expect.objectContaining({ code: 'D', workDays: 5, calendarDays: 7 })])
+  })
+})
+
+describe('schedules calculated to the minute, whose calendar is not worked its hours per day', () => {
+  // X (first in line), Y and P (which drives the finish) tie to a finish milestone; X and Y share one crew.
+  const leveled = (calendar: Record<string, string | number>, hours: { X: number; Y: number; P: number }, allowFinishExtension: boolean) => {
+    const codes = ['X', 'Y', 'P', 'F'] as const
+    const p = parseXER(xerOf({
+      CALENDAR: [{ ...calendar, default_flag: 'Y' }],
+      PROJECT: [{ proj_id: 1, proj_short_name: 'P1', clndr_id: calendar.clndr_id, plan_start_date: '2026-01-05 00:00', last_recalc_date: '2026-01-05 00:00' }],
+      TASK: codes.map((c, i) => { const h = c === 'F' ? 0 : hours[c]; return { task_id: 10 + i, proj_id: 1, clndr_id: calendar.clndr_id, task_code: c, task_name: c, task_type: c === 'F' ? 'TT_FinMile' : 'TT_Task', status_code: 'TK_NotStart', target_drtn_hr_cnt: h, remain_drtn_hr_cnt: h } }),
+      TASKPRED: [0, 1, 2].map(i => ({ task_pred_id: i + 1, task_id: 13, pred_task_id: 10 + i, proj_id: 1, pred_proj_id: 1, pred_type: 'PR_FS', lag_hr_cnt: 0 })),
+    }), 's')
+    const id = (c: string) => p.activities.find(a => a.activityId === c)!.id
+    const net = uploadedLevelingNetwork({ ...p, mustFinishBy: null, progressMode: p.progressMode ?? 'retained' }, { source: 'plan', resources: [R(1)], assignments: [asg(id('X'), hours.X), asg(id('Y'), hours.Y)], notes: [] })
+    return levelResources(net, { mode: 'level', allowFinishExtension, availability: { r1: 10 } })
+  }
+
+  it('4x10 shown as 8 h: a delay past the float is not "within float"', () => {
+    // Y may slip 104 - 40 = 64 h = 6.4 shifts (shown as 8 days of 8 h); X needs the crew for 8 shifts.
+    const r = leveled(TEN, { X: 80, Y: 40, P: 104 }, true)
+    expect([r.before.finish, r.after.finish]).toEqual(['2026-01-21', '2026-01-22'])
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'Y', workDays: 8, floatBefore: 6.4, withinFloat: false })])
+  })
+  it('the same calendar: a delay that fits is taken, and is within float', () => {
+    const r = leveled(TEN, { X: 80, Y: 40, P: 120 }, false)
+    expect(r.finishChangeDays).toBe(0)
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'Y', workDays: 8, floatBefore: 8, withinFloat: true })])
+  })
+  it('8 h shifts shown as 10 h: a delay that fits is not skipped', () => {
+    // Y may slip 40 h = 5 shifts, shown as 4 days of 10 h; X needs the crew for 5 shifts.
+    const r = leveled({ ...FIVE, day_hr_cnt: 10 }, { X: 40, Y: 40, P: 80 }, false)
+    expect(r.finishChangeDays).toBe(0)
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'Y', workDays: 5, floatBefore: 5, withinFloat: true })])
+    expect(r.remaining).toEqual([])
   })
 })

@@ -23,10 +23,10 @@ export interface Entitlements {
 }
 
 const ALL_REPORTS = ['executive_summary', 'critical_path', 'variance', 'qa_qc']
-const ALL_EXPORTS = ['xer', 'xml', 'pdf', 'xlsx-p6', 'xlsx-import', 'lookahead-xlsx', 'csv', 'md', 'ipmdar']
+const ALL_EXPORTS = ['xer', 'xml', 'pdf', 'xlsx-p6', 'xlsx-import', 'lookahead-xlsx', 'csv', 'md', 'docx', 'bos-pdf', 'recalc-xlsx', 'package', 'ipmdar']
 
 export const PLANS: Record<PlanId, Entitlements> = {
-  free: { label: 'Free', maxUploadedSchedules: 3, aiPerDay: 10, reports: ['executive_summary'], exports: ['xer', 'xml', 'csv', 'md'], sso: false, integrations: false, sra: false },
+  free: { label: 'Free', maxUploadedSchedules: 3, aiPerDay: 10, reports: ['executive_summary'], exports: ['xer', 'xml', 'csv', 'md', 'docx', 'bos-pdf'], sso: false, integrations: false, sra: false },
   pro: { label: 'Pro', maxUploadedSchedules: null, aiPerDay: 1000, reports: ALL_REPORTS, exports: ALL_EXPORTS, sso: false, integrations: true, sra: true },
   enterprise: { label: 'Enterprise', maxUploadedSchedules: null, aiPerDay: 10_000, reports: ALL_REPORTS, exports: ALL_EXPORTS, sso: true, integrations: true, sra: true },
 }

@@ -13,18 +13,27 @@
 // Dates in rows are calendar days (unit 'cd'), durations and float work days ('wd'), with each
 // row's calendar by name; the latest-finishing activity is read from the same activity dates.
 
+import type { FinishDate, FinishPosition } from './finish-position'
 import type { Activity, Relationship, Schedule } from '@/lib/db'
-import type { CpmResult, WorkCalendar } from '@/lib/planning/types'
+import type { CpmResult, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
+import { lagIsElapsed, num2 } from '@/lib/figures'
 import { fmtDate } from '@/lib/format'
+import { comparableDays, dayDelta } from '@/lib/planning/cpm-input'
+import { constraintText, sameConstraints } from '@/lib/planning/uploaded-edits'
 import type { DriverChange, WindowRow } from '@/lib/analysis/windows'
+import { absorbedText } from '@/lib/analysis/windows'
+
+const finishesOf = (s: CompareSide): FinishDate[] => [s.finish?.lead, s.finish?.beside].filter((f): f is FinishDate => !!f).sort((x, y) => Number(x.last) - Number(y.last))
 
 export interface CompareSide {
   schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate'> & { forecastFinish: string | null; projectKey?: string | null }
   activities: Activity[]
   relationships: Relationship[]
-  /** Activity ids on the longest path */
+  /** Activity ids on the longest path: every driving branch (longestPathSet) where there are several */
   longestPath?: string[]
   finishMilestone?: { code: string; forecastFinish: string | null } | null
+  /** The update's finishes, each with its activity (finish-position.ts) */
+  finish?: Pick<FinishPosition, 'lead' | 'beside' | 'lastActivity'> | null
   /** The schedule's calendars; activity calendars are compared by calendar name, not by internal id */
   calendars?: WorkCalendar[]
   defaultCalendarId?: string | null
@@ -34,6 +43,13 @@ export interface CompareSide {
   logicLongestPath?: string[]
   /** The finish logic alone produces (CpmResult.logicFinish) */
   logicFinish?: string | null
+  /** The calendar the schedule counts lags on */
+  options?: ScheduleOptions | null
+  /**
+   * A P6 file: its activities' target finish is P6's planned date, which moves with every reschedule and is no baseline, so
+   * baseline changes are read from the project baseline the file carries (finish by activity code), when it carries one.
+   */
+  p6?: { baselineFinishes: Record<string, string> | null } | null
 }
 
 /** A change that can explain finish movement (attribution by cause, not a recalculation). */
@@ -81,8 +97,9 @@ export interface CalendarChange {
 }
 
 export interface ScheduleComparison {
-  before: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null }
-  after: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null }
+  /** `finishes`: the contract milestone's forecast, then the last activity's when it finishes on another day, each named */
+  before: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null; finishes?: FinishDate[] }
+  after: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null; finishes?: FinishDate[] }
   /**
    * Calendar days the forecast finish moved (+ = later), measured on the same finish activity in both
    * updates when there is one (finishActivity); otherwise on the project forecast finish.
@@ -112,9 +129,10 @@ export interface ScheduleComparison {
   matched: number
   added: { code: string; name: string }[]
   deleted: { code: string; name: string }[]
-  logicAdded: { pred: string; succ: string; type: string; lag: number }[]
-  logicDeleted: { pred: string; succ: string; type: string; lag: number }[]
-  lagChanged: { pred: string; succ: string; type: string; before: number; after: number }[]
+  /** `elapsed`: the lag runs on a 24-hour calendar, so it is elapsed days, not work days */
+  logicAdded: { pred: string; succ: string; type: string; lag: number; elapsed?: boolean }[]
+  logicDeleted: { pred: string; succ: string; type: string; lag: number; elapsed?: boolean }[]
+  lagChanged: { pred: string; succ: string; type: string; before: number; after: number; beforeElapsed?: boolean; elapsed?: boolean }[]
   changes: ActivityChange[]
   calendarChanges: CalendarChange[]
   /** Actual dates that changed after they were first reported (should not happen) */
@@ -203,15 +221,18 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   const UNIT: Partial<Record<ActivityChange['field'], 'wd' | 'cd'>> = { duration: 'wd', remaining: 'wd', float: 'wd', start: 'cd', finish: 'cd', actual_start: 'cd', actual_finish: 'cd', baseline_finish: 'cd' }
   const unitOf = (c: Omit<ActivityChange, 'unit'>): ActivityChange => ({ ...c, unit: UNIT[c.field] ?? null })
   const push = (c: Omit<ActivityChange, 'unit'>) => changes.push(unitOf(c))
+  const p6 = !!before.p6 || !!after.p6
+  const baselineOf = (side: CompareSide, x: Activity) => (p6 ? side.p6?.baselineFinishes?.[x.activityId] : x.baselineFinish)?.slice(0, 10) ?? null
   let matched = 0
   for (const a of aActs) {
     const b = bByCode.get(a.activityId)
     if (!b) continue
     matched++
     const base = { code: a.activityId, name: a.name, calendar: calName(after, a.calendarId) }
-    if (Math.round(b.duration) !== Math.round(a.duration)) push({ ...base, field: 'duration', before: b.duration, after: a.duration, delta: Math.round(a.duration - b.duration) })
-    if (a.status !== 'complete' && b.status !== 'complete' && Math.round(b.remainingDuration) !== Math.round(a.remainingDuration) && a.status === 'in_progress' && b.status === 'in_progress') {
-      push({ ...base, field: 'remaining', before: b.remainingDuration, after: a.remainingDuration, delta: Math.round(a.remainingDuration - b.remainingDuration) })
+    const days = comparableDays(b, a)
+    if (days(b.duration) !== days(a.duration)) push({ ...base, field: 'duration', before: b.duration, after: a.duration, delta: dayDelta(b.duration, a.duration) })
+    if (a.status !== 'complete' && b.status !== 'complete' && days(b.remainingDuration) !== days(a.remainingDuration) && a.status === 'in_progress' && b.status === 'in_progress') {
+      push({ ...base, field: 'remaining', before: b.remainingDuration, after: a.remainingDuration, delta: dayDelta(b.remainingDuration, a.remainingDuration) })
     }
     const bs = b.actualStart || b.earlyStart, as = a.actualStart || a.earlyStart
     const ds = calDays(bs, as)
@@ -220,38 +241,39 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     const df = calDays(bf, af)
     if (df) push({ ...base, field: 'finish', before: bf, after: af, delta: df })
     if (b.name !== a.name) push({ ...base, field: 'name', before: b.name, after: a.name, delta: null })
-    const bk = b.constraintType ? `${b.constraintType} ${b.constraintDate ?? ''}`.trim() : null
-    const ak = a.constraintType ? `${a.constraintType} ${a.constraintDate ?? ''}`.trim() : null
-    if (bk !== ak) push({ ...base, field: 'constraint', before: bk, after: ak, delta: null })
+    if (!sameConstraints(b, a)) push({ ...base, field: 'constraint', before: constraintText(b), after: constraintText(a), delta: null })
     const bc = calName(before, b.calendarId), ac = calName(after, a.calendarId)
     if ((bc === null ? null : calKey(bc)) !== (ac === null ? null : calKey(ac))) push({ ...base, field: 'calendar', before: bc, after: ac, delta: null })
-    if (b.baselineFinish && a.baselineFinish && b.baselineFinish !== a.baselineFinish) push({ ...base, field: 'baseline_finish', before: b.baselineFinish, after: a.baselineFinish, delta: calDays(b.baselineFinish, a.baselineFinish) })
+    const bb = baselineOf(before, b), ab = baselineOf(after, a)
+    if (bb && ab && bb !== ab) push({ ...base, field: 'baseline_finish', before: bb, after: ab, delta: calDays(bb, ab) })
     // Actuals already reported should not change in a later update.
     if (b.actualStart && b.actualStart !== a.actualStart) actualsRewritten.push(unitOf({ ...base, field: 'actual_start', before: b.actualStart, after: a.actualStart, delta: calDays(b.actualStart, a.actualStart) }))
     if (b.actualFinish && b.actualFinish !== a.actualFinish) actualsRewritten.push(unitOf({ ...base, field: 'actual_finish', before: b.actualFinish, after: a.actualFinish, delta: calDays(b.actualFinish, a.actualFinish) }))
     if (!b.actualStart && a.actualStart) started.push(a.activityId)
     if (!b.actualFinish && a.actualFinish) finished.push(a.activityId)
     if (a.status !== 'complete' && b.status !== 'complete' && a.totalFloat < b.totalFloat) {
-      floatErosion.push({ ...base, before: b.totalFloat, after: a.totalFloat, delta: a.totalFloat - b.totalFloat })
+      floatErosion.push({ ...base, before: b.totalFloat, after: a.totalFloat, delta: dayDelta(b.totalFloat, a.totalFloat) })
     }
   }
   // Most negative resulting float first (the work now driving a slip), then the largest drop.
   floatErosion.sort((x, y) => Math.min(0, x.after) - Math.min(0, y.after) || x.delta - y.delta)
   const calendarChanges = before.calendars && after.calendars ? compareCalendars(before.calendars, after.calendars) : []
 
-  const relMap = (rels: Relationship[], codeOf: Map<string, string>) => {
-    const m = new Map<string, { pred: string; succ: string; type: string; lag: number }>()
+  const relMap = (rels: Relationship[], codeOf: Map<string, string>, side: CompareSide) => {
+    const m = new Map<string, { pred: string; succ: string; type: string; lag: number; elapsed?: boolean }>()
     for (const r of rels) {
       const p = codeOf.get(r.predecessorId), s = codeOf.get(r.successorId)
-      if (p && s) m.set(relKey(p, s, r.type), { pred: p, succ: s, type: r.type, lag: r.lag })
+      if (p && s) m.set(relKey(p, s, r.type), { pred: p, succ: s, type: r.type, lag: r.lag, ...(r.lag && lagIsElapsed(r, side.options) ? { elapsed: true } : {}) })
     }
     return m
   }
-  const bRel = relMap(before.relationships, bCodeOf)
-  const aRel = relMap(after.relationships, aCodeOf)
+  const bRel = relMap(before.relationships, bCodeOf, before)
+  const aRel = relMap(after.relationships, aCodeOf, after)
   const logicAdded = [...aRel].filter(([k]) => !bRel.has(k)).map(([, v]) => v)
   const logicDeleted = [...bRel].filter(([k]) => !aRel.has(k)).map(([, v]) => v)
-  const lagChanged = [...aRel].filter(([k, v]) => bRel.has(k) && bRel.get(k)!.lag !== v.lag).map(([, v]) => ({ pred: v.pred, succ: v.succ, type: v.type, before: bRel.get(relKey(v.pred, v.succ, v.type))!.lag, after: v.lag }))
+  const lagChanged = [...aRel].filter(([k, v]) => bRel.has(k) && (bRel.get(k)!.lag !== v.lag || !!bRel.get(k)!.elapsed !== !!v.elapsed)).map(([k, v]) => ({
+    pred: v.pred, succ: v.succ, type: v.type, before: bRel.get(k)!.lag, after: v.lag, ...(bRel.get(k)!.elapsed ? { beforeElapsed: true } : {}), ...(v.elapsed ? { elapsed: true } : {}),
+  }))
 
   const pathCodes = (side: CompareSide, codeOf: Map<string, string>) => new Set((side.longestPath?.length ? side.longestPath : side.activities.filter(x => x.isCritical).map(x => x.id)).map(id => codeOf.get(id)).filter((c): c is string => !!c))
   const bPath = pathCodes(before, bCodeOf), aPath = pathCodes(after, aCodeOf)
@@ -263,16 +285,17 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   // Finish movement is measured on the same finish activity in both updates, so a different activity
   // becoming the last one does not read as a slip or a gain.
   // The latest-finishing activity on the activity dates themselves (the dates every row shows).
-  const latestOf = (acts: Activity[]) => {
+  const latestOf = (acts: Activity[], named: string | undefined) => {
     let best: { code: string; date: string } | null = null
     for (const x of acts) {
       if (x.activityType === 'loe') continue
       const d = x.actualFinish || x.earlyFinish
-      if (d && (!best || d.slice(0, 10) > best.date.slice(0, 10))) best = { code: x.activityId, date: d }
+      // On a tie, the activity every other page calls the last one.
+      if (d && (!best || d.slice(0, 10) > best.date.slice(0, 10) || (d.slice(0, 10) === best.date.slice(0, 10) && x.activityId === named))) best = { code: x.activityId, date: d }
     }
     return best
   }
-  const latestFinish = { before: latestOf(bActs), after: latestOf(aActs) }
+  const latestFinish = { before: latestOf(bActs, before.finish?.lastActivity?.code), after: latestOf(aActs, after.finish?.lastActivity?.code) }
   const projectFinishMovement = latestFinish.before && latestFinish.after
     ? calDays(latestFinish.before.date, latestFinish.after.date)
     : calDays(before.schedule.forecastFinish, after.schedule.forecastFinish)
@@ -326,7 +349,7 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
       const dur = d.changes.find(c => c.kind === 'duration' || c.kind === 'remaining')
       finishCauses.push({
         kind, code: d.code, days: d.days, workDays: d.workDays, hiddenBy: d.hiddenBy, ...(dur ? { delta: dur.delta ?? null } : {}),
-        detail: `${d.changes.length ? d.changes.map(c => c.detail).join('; ') : 'driving-path timing (no change recorded on the activity itself)'}${d.hiddenBy ? `; hidden as scheduled by the mandatory constraint on ${d.hiddenBy}` : ''}`,
+        detail: `${d.changes.length ? d.changes.map(c => c.detail).join('; ') : 'driving-path timing (no change recorded on the activity itself)'}${d.absorbed ? `; ${absorbedText(d.absorbed)}` : ''}${d.hiddenBy ? `; hidden as scheduled by the mandatory constraint on ${d.hiddenBy}` : ''}`,
       })
     }
     if (w.unattributed) finishCauses.push({ kind: 'unattributed', code: w.finishCode ?? '', days: w.unattributed, detail: 'not explained along the driving path to the finish' })
@@ -375,9 +398,9 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     }
   }
   const touches = (l: { pred: string; succ: string }) => !w && (drivingCodes.has(l.pred) || drivingCodes.has(l.succ))
-  for (const l of logicAdded.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship added ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${l.lag}` : ''}` })
-  for (const l of logicDeleted.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship deleted ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${l.lag}` : ''}` })
-  for (const l of lagChanged.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `lag ${l.pred} → ${l.succ} ${l.type} ${l.before} → ${l.after}` })
+  for (const l of logicAdded.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship added ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${num2(l.lag)}${l.elapsed ? 'ed' : ''}` : ''}` })
+  for (const l of logicDeleted.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship deleted ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${num2(l.lag)}${l.elapsed ? 'ed' : ''}` : ''}` })
+  for (const l of lagChanged.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `lag ${l.pred} → ${l.succ} ${l.type} ${num2(l.before)}${l.beforeElapsed ? 'ed' : ''} → ${num2(l.after)}${l.elapsed ? 'ed' : ''}` })
 
   // Is this a sensible pair?
   const warnings: string[] = []
@@ -406,6 +429,7 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   }
   if (finishHeldBy) summary.push(`The finish ${finishMovement === 0 ? 'did not move' : 'moved earlier'} only because a Mandatory Finish constraint on ${finishHeldBy.code} holds it at ${fmtDate(finishHeldBy.constraintDate)}; logic alone would finish it ${fmtDate(finishHeldBy.logicDate)}, ${n(finishHeldBy.days, 'work day')} later.`)
   if (finishBasis.after && !finishHeldBy) summary.push(`${finishBasis.after.code} is held by a ${finishBasis.after.type === 'MFO' ? 'Mandatory Finish' : 'Mandatory Start'} at ${fmtDate(finishBasis.after.constrainedFinish)}; the logic-driven finish is ${fmtDate(finishBasis.after.logicFinish)} (${n(finishBasis.after.days, 'work day')} later).`)
+  if (w?.precisionNote) summary.push(`Windows attribution for this pair: ${w.precisionNote}`)
   if (w && w.movement != null) {
     const sgn = (x: number) => (x > 0 ? `+${x}` : String(x))
     const items = finishCauses.filter(c => c.days != null && c.days !== 0)
@@ -452,8 +476,8 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   if (entered.length || left.length) summary.push(`Driving path: ${entered.length} joined, ${left.length} left${leftDeleted.length ? ` (${leftDeleted.join(', ')} deleted)` : ''}.`)
 
   return {
-    before: { id: before.schedule.id, name: before.schedule.name, version: before.schedule.version, dataDate: before.schedule.dataDate, forecastFinish: before.schedule.forecastFinish },
-    after: { id: after.schedule.id, name: after.schedule.name, version: after.schedule.version, dataDate: after.schedule.dataDate, forecastFinish: after.schedule.forecastFinish },
+    before: { id: before.schedule.id, name: before.schedule.name, version: before.schedule.version, dataDate: before.schedule.dataDate, forecastFinish: before.schedule.forecastFinish, finishes: finishesOf(before) },
+    after: { id: after.schedule.id, name: after.schedule.name, version: after.schedule.version, dataDate: after.schedule.dataDate, forecastFinish: after.schedule.forecastFinish, finishes: finishesOf(after) },
     finishMovement, projectFinishMovement, latestFinish, windowAttribution, finishActivity, milestoneMovement, finishHeldBy, finishCauses, finishBasis, matched, added, deleted, logicAdded, logicDeleted, lagChanged, changes, calendarChanges, actualsRewritten,
     floatErosion, criticalPath: { entered, left, leftDeleted }, progress: { started, finished }, warnings, summary,
   }

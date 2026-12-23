@@ -22,9 +22,3 @@ export async function setScheduleRoles(orgId: string, key: string, roles: Schedu
      ON CONFLICT (org_id, project_key) DO UPDATE SET baseline_schedule_id=$3, comparison_schedule_id=$4, updated_by=$5, updated_at=NOW()`,
     [orgId, key, roles.baselineScheduleId, roles.comparisonScheduleId, userId])
 }
-
-/** An upload that is deleted is no longer anyone's baseline or comparison schedule. */
-export async function forgetScheduleRole(orgId: string, scheduleId: string): Promise<void> {
-  await query('UPDATE project_schedule_roles SET baseline_schedule_id=NULL WHERE org_id=$1 AND baseline_schedule_id=$2', [orgId, scheduleId])
-  await query('UPDATE project_schedule_roles SET comparison_schedule_id=NULL WHERE org_id=$1 AND comparison_schedule_id=$2', [orgId, scheduleId])
-}

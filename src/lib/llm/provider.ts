@@ -13,8 +13,10 @@ export type { ChatAttachment, ChatMessage, ProviderName, CloudProvider, LlmAdapt
 // One place decides where model calls go (the AI gateway). Adapters in ./anthropic-adapter.ts and
 // ./openai-adapter.ts only translate a call to one provider's API; everything here is provider-agnostic.
 //
-//   RUNF9_AI_MODE   cloud | local | offline   (default: cloud if ANTHROPIC_API_KEY or OPENAI_API_KEY is set, else offline)
-//   RUNF9_AI_PROVIDER  anthropic | openai — the cloud provider (default: anthropic when ANTHROPIC_API_KEY is set,
+//   RUNF9_AI_MODE   cloud | local | offline   (default: cloud with an ANTHROPIC_API_KEY or OPENAI_API_KEY, or a customer-cloud
+//                     RUNF9_AI_PROVIDER; else local when LLM_BASE_URL is set; else offline. Air-gapped: local when
+//                     LLM_BASE_URL is set, else offline, never cloud)
+//   RUNF9_AI_PROVIDER  anthropic | openai | azure_openai | bedrock | vertex — the cloud provider (default: anthropic when ANTHROPIC_API_KEY is set,
 //                     otherwise openai when OPENAI_API_KEY is set). Cloud calls send request content to this provider.
 //   ANTHROPIC_API_KEY key for the Anthropic (Claude) API — the default cloud provider
 //   OPENAI_API_KEY    key for the OpenAI API — approved alternate cloud provider
@@ -239,7 +241,7 @@ async function adapterFor(cfg: Route): Promise<LlmAdapter> {
   return adapter
 }
 
-/** Free-text completion. Returns null when no model is available (callers must degrade gracefully). */
+/** A spend cap (the organization's daily or the person's per-minute AI limit) was reached; the message is written for users. */
 export class AiQuotaError extends Error {}
 
 async function enforceQuota() {

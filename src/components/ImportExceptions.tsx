@@ -22,14 +22,16 @@ const SEVERITY_LABEL: Record<ExceptionSeverity, string> = { loss: 'Data loss', w
 
 export function ImportExceptions({ report, title = 'Import exceptions', defaultOpen = false }: { report: ExceptionReport | null | undefined; title?: string; defaultOpen?: boolean }) {
   if (!report) return null
-  const sum = summarizeExceptions(report)
-  const records = report.records
+  // Fields RunF9 has no use for, kept in the original file, are not something to check: counted apart.
+  const unused = report.records.filter(r => r.disposition === 'preserved_in_raw' && r.severity === 'info')
+  const records = report.records.filter(r => !unused.includes(r))
+  const sum = summarizeExceptions({ ...report, records })
   return (
     <section aria-label={title} className="space-y-2">
       <div className="text-caption font-semibold text-warm-400">{title}</div>
-      {records.length === 0 ? (
-        <p className="text-caption text-warm-500">Everything in the file was mapped; nothing was dropped, converted or defaulted.</p>
-      ) : (
+      {records.length === 0 && <p className="text-caption text-warm-500">Nothing in the file was dropped, converted or defaulted.</p>}
+      {unused.length > 0 && <p className="text-caption text-warm-500">{unused.length} field{unused.length === 1 ? '' : 's'} RunF9 does not use, kept in your original file.</p>}
+      {records.length > 0 && (
         <>
           <p className="text-caption text-warm-600">
             {records.length} item{records.length === 1 ? '' : 's'} ({sum.total.toLocaleString()} occurrence{sum.total === 1 ? '' : 's'})

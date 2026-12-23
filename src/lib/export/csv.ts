@@ -3,6 +3,8 @@
 import type { GeneratedSchedule } from '@/lib/planning/types'
 import { fmtDate, fmtDates } from '@/lib/format'
 import type { ScheduleComparison } from '@/lib/analysis/compare'
+import { buildWbs, nodeNames, placeNodes } from './wbs'
+import { lagIsElapsed, lagText, num2 } from '@/lib/figures'
 
 function cellString(v: unknown): string {
   if (v === null || v === undefined) return ''
@@ -37,8 +39,6 @@ export function exportCsv(rows: Record<string, unknown>[], columns: { key: strin
   return lines.join('\r\n') + '\r\n'
 }
 
-const fmtLag = (lag: number) => (lag === 0 ? '' : `${lag > 0 ? '+' : ''}${lag}d`)
-
 export const SCHEDULE_CSV_COLUMNS = [
   { key: 'code', label: 'Activity ID' },
   { key: 'name', label: 'Name' },
@@ -70,39 +70,47 @@ export const PROGRESS_CSV_COLUMNS = [
 const STATUS_LABEL = { not_started: 'Not Started', in_progress: 'In Progress', complete: 'Completed' } as const
 
 /**
- * One row per activity; Predecessors are "CODE TYPE±lagd" joined by ", " (e.g. "A1000 FS, A1010 SS+2d").
+ * One row per activity; Predecessors are "CODE TYPE±lagd" joined by ", " (e.g. "A1000 FS, A1010 SS+2d"); a lag
+ * that runs around the clock is written in elapsed days ("A1010 FS+7ed"), as MS Project does.
  * Schedules that carry a source WBS or progress (uploads) also get the WBS and progress columns.
  */
 export function exportScheduleCsv(s: GeneratedSchedule): string {
   const progressed = !!s.dataDate || s.activities.some(a => a.wbs || a.status || a.actualStart || a.actualFinish || a.baselineStart !== undefined)
   const codeById = new Map(s.activities.map(a => [a.id, a.code]))
   const times = s.cpm?.times ?? {}
-  const rows = s.activities.map(a => {
+  const into = new Map<string, string[]>()
+  for (const l of s.links) {
+    if (!codeById.has(l.from)) continue
+    const text = `${codeById.get(l.from)} ${l.type}${lagText(l.lag, lagIsElapsed(l, s.options))}`, list = into.get(l.to)
+    if (list) list.push(text); else into.set(l.to, [text])
+  }
+  // The file's WBS in its own order, and the names of the levels above an activity, which its WBS code leaves out.
+  const placed = s.sourceWbs?.nodes.length ? placeNodes(s.sourceWbs.nodes, s.sourceWbs.fullCodes) : null
+  const activities = placed ? buildWbs(s, s.sourceWbs!.code).rows.flatMap(r => (r.activity ? [r.activity] : [])) : s.activities
+  const rows = activities.map(a => {
     const t = times[a.id]
-    const preds = s.links
-      .filter(l => l.to === a.id && codeById.has(l.from))
-      .map(l => `${codeById.get(l.from)} ${l.type}${fmtLag(l.lag)}`)
-      .join(', ')
+    const preds = (into.get(a.id) ?? []).join(', ')
     return {
       code: a.code,
       name: a.name,
       phase: a.phase,
       category: a.category,
-      duration: a.duration,
+      duration: num2(a.duration),
       // MM/DD/YYYY, as US schedulers read them (the spreadsheet importer understands this form).
       es: t?.earlyStart ? fmtDate(t.earlyStart) : '',
       ef: t?.earlyFinish ? fmtDate(t.earlyFinish) : '',
       ls: t?.lateStart ? fmtDate(t.lateStart) : '',
       lf: t?.lateFinish ? fmtDate(t.lateFinish) : '',
-      tf: t ? t.totalFloat : '',
+      tf: t ? num2(t.totalFloat) : '',
       critical: t ? t.critical : '',
       preds,
       rationale: fmtDates(a.rationale?.summary ?? ''),
       sources: (a.rationale?.sources ?? []).map(r => (r.detail ? `${r.label} (${r.detail})` : r.label)).join('; '),
       wbs: a.wbs ?? '',
+      wbsNames: placed && a.wbsId && placed.has(a.wbsId) ? nodeNames(placed.get(a.wbsId)!) : '',
       status: a.status ? STATUS_LABEL[a.status] : a.actualFinish ? STATUS_LABEL.complete : a.actualStart ? STATUS_LABEL.in_progress : STATUS_LABEL.not_started,
       pct: a.percentComplete ?? (a.actualFinish ? 100 : 0),
-      remaining: a.actualFinish || a.status === 'complete' ? 0 : (a.remaining ?? a.duration),
+      remaining: a.actualFinish || a.status === 'complete' ? 0 : num2(a.remaining ?? a.duration),
       as: a.actualStart ? fmtDate(a.actualStart) : '',
       af: a.actualFinish ? fmtDate(a.actualFinish) : '',
       bs: a.baselineStart ? fmtDate(a.baselineStart) : '',
@@ -112,12 +120,12 @@ export function exportScheduleCsv(s: GeneratedSchedule): string {
   if (!progressed) return exportCsv(rows, SCHEDULE_CSV_COLUMNS)
   // WBS right after the name; progress columns before the logic and provenance columns.
   const cols = [...SCHEDULE_CSV_COLUMNS]
-  cols.splice(2, 0, PROGRESS_CSV_COLUMNS[0])
+  cols.splice(2, 0, PROGRESS_CSV_COLUMNS[0], ...(placed ? [{ key: 'wbsNames', label: 'WBS Names' }] : []))
   cols.splice(cols.findIndex(c => c.key === 'preds'), 0, ...PROGRESS_CSV_COLUMNS.slice(1))
   return exportCsv(rows, cols)
 }
 
-const isoish = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : v)
+const shown = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : typeof v === 'number' ? num2(v) : v)
 
 /**
  * Activity-level differences between two updates (GET /api/schedules/compare?format=csv): one row per
@@ -127,16 +135,17 @@ const isoish = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.t
 export function exportComparisonCsv(c: ScheduleComparison): string {
   const rows: Record<string, unknown>[] = []
   const row = (category: string, code: string, name: string, field: string, before: unknown, after: unknown, delta: unknown) =>
-    rows.push({ category, code, name, field, before: isoish(before), after: isoish(after), delta })
+    rows.push({ category, code, name, field, before: shown(before), after: shown(after), delta: shown(delta) })
+  const lag = (n: number, elapsed?: boolean) => (elapsed && n ? `${num2(n)}ed` : num2(n))
   for (const w of c.warnings) row('Warning', '', w, '', '', '', '')
   for (const a of c.added) row('Added', a.code, a.name, '', '', '', '')
   for (const a of c.deleted) row('Deleted', a.code, a.name, '', '', '', '')
   for (const x of c.changes) row('Changed', x.code, x.name, x.field.replace(/_/g, ' '), x.before, x.after, x.delta)
   for (const x of c.actualsRewritten) row('Actual rewritten', x.code, x.name, x.field.replace(/_/g, ' '), x.before, x.after, x.delta)
   for (const f of c.floatErosion) row('Float erosion', f.code, f.name, 'total float', f.before, f.after, f.delta)
-  for (const l of c.logicAdded) row('Logic added', l.succ, '', `${l.pred} -> ${l.succ} ${l.type}`, '', l.lag, '')
-  for (const l of c.logicDeleted) row('Logic deleted', l.succ, '', `${l.pred} -> ${l.succ} ${l.type}`, l.lag, '', '')
-  for (const l of c.lagChanged) row('Lag changed', l.succ, '', `${l.pred} -> ${l.succ} ${l.type}`, l.before, l.after, l.after - l.before)
+  for (const l of c.logicAdded) row('Logic added', l.succ, '', `${l.pred} -> ${l.succ} ${l.type}`, '', lag(l.lag, l.elapsed), '')
+  for (const l of c.logicDeleted) row('Logic deleted', l.succ, '', `${l.pred} -> ${l.succ} ${l.type}`, lag(l.lag, l.elapsed), '', '')
+  for (const l of c.lagChanged) row('Lag changed', l.succ, '', `${l.pred} -> ${l.succ} ${l.type}`, lag(l.before, l.beforeElapsed), lag(l.after, l.elapsed), !!l.beforeElapsed === !!l.elapsed ? l.after - l.before : '')
   for (const k of c.calendarChanges) row('Calendar', '', k.calendar, k.field.replace(/_/g, ' '), k.before, k.after, '')
   for (const code of c.criticalPath.entered) row('Driving path', code, '', 'joined', '', '', '')
   for (const code of c.criticalPath.left) row('Driving path', code, '', c.criticalPath.leftDeleted.includes(code) ? 'left (deleted)' : 'left', '', '', '')

@@ -1,10 +1,12 @@
+import { finishMove, finishPosition, finishWho } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
+import { streamedJson } from '@/lib/server/stream-response'
 import { randomUUID as uuid } from 'crypto'
 import { api, body as readBody } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { addScheduleEdits, revertScheduleEdit } from '@/lib/db'
 import { loadScheduleData } from '@/lib/planning/service'
-import { applyScheduleEdits, reasonError, revertLoopError, validateEditChange, type ScheduleEdit } from '@/lib/planning/uploaded-edits'
+import { applyScheduleEdits, constraintText, reasonError, revertLoopError, validateEditChange, type ScheduleEdit } from '@/lib/planning/uploaded-edits'
 
 // Edits build the what-if scenario, so this route always works on it (validation against the edited
 // network, forecasts with the edits). The schedule as submitted is unchanged and stays the default
@@ -13,7 +15,7 @@ const SCENARIO = { basis: 'scenario' as const }
 
 /**
  * Edits made in RunF9 to an uploaded schedule (override layer; the imported file is not changed).
- *   GET                       → { edits (active, as applied), reverted, editedActivityIds, forecastFinish (scenario), submittedForecastFinish, minFloat }
+ *   GET                       → { edits (active, as applied), reverted, editedActivityIds, forecastFinish (scenario), forecastFinishOf (whose date it is), submittedForecastFinish (of the same activity), minFloat }
  *   POST { change | changes[], reason, source?: 'manual'|'recovery'|'instruction', optionId? }
  *        change: { kind: 'duration', activityId, remaining }
  *              | { kind: 'link_set', predecessorId, successorId, type: FS|SS|FF|SF, lag }
@@ -26,7 +28,7 @@ const SCENARIO = { basis: 'scenario' as const }
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (_req, { params, auth }) => {
   const data = await loadScheduleData(params.id, auth.orgId, SCENARIO)
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json(summary(data))
+  return streamedJson(summary(data))
 })
 
 export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth }) => {
@@ -65,7 +67,7 @@ export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async 
       reason, source, optionId, forecastBefore: data.analysis.forecastFinish, forecastAfter: after?.analysis.forecastFinish ?? null,
     } })
   }
-  return NextResponse.json({ success: true, added: edits.map(e => e.id), ...(after ? summary(after) : {}) })
+  return streamedJson({ success: true, added: edits.map(e => e.id), ...(after ? summary(after) : {}) })
 })
 
 export const DELETE = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth }) => {
@@ -94,21 +96,23 @@ export const DELETE = api<{ id: string }>({ permission: 'schedule.write' }, asyn
       originalReason: edit.reason, reason: reason.slice(0, 1000), forecastBefore: data.analysis.forecastFinish, forecastAfter: after?.analysis.forecastFinish ?? null,
     } })
   }
-  return NextResponse.json({ success: true, reverted: done.map(e => e.id), ...(after ? summary(after) : {}) })
+  return streamedJson({ success: true, reverted: done.map(e => e.id), ...(after ? summary(after) : {}) })
 })
 
 function summary(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>) {
+  // The two forecasts are of one activity (finishMove), so their difference is what the edits did.
+  const pos = finishPosition(data.analysis), move = data.submittedAnalysis ? finishMove(data.submittedAnalysis, data.analysis, data.activities) : null
   return {
     edits: data.edits, reverted: data.revertedEdits, editedActivityIds: data.editedActivityIds,
     basis: 'scenario' as const, scenarioName: data.editsApplied ? `With RunF9 edits (${data.editsApplied})` : null,
-    forecastFinish: data.analysis.forecastFinish, minFloat: data.analysis.minFloat,
+    forecastFinish: move?.to ?? pos.lead?.date ?? null, forecastFinishOf: move ? move.who : pos.beside && pos.lead ? finishWho(pos.lead) : null, minFloat: data.analysis.minFloat,
     // The stored headline is the schedule as submitted.
-    submittedForecastFinish: data.submittedForecastFinish,
+    submittedForecastFinish: move?.from ?? null,
     editable: data.schedule.sourceType !== 'generated',
     // Pick list for the edit form: open work activities with what an edit would change.
     activities: data.activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone').map(a => ({
       id: a.id, code: a.activityId, name: a.name, type: a.activityType, status: a.status,
-      remaining: a.status === 'in_progress' ? a.remainingDuration : a.duration, constraint: a.constraintType ? `${a.constraintType} ${a.constraintDate ?? ''}`.trim() : null,
+      remaining: a.status === 'in_progress' ? a.remainingDuration : a.duration, constraint: constraintText(a),
     })),
     relationships: data.relationships.map(r => ({ predecessorId: r.predecessorId, successorId: r.successorId, type: r.type, lag: r.lag })),
   }

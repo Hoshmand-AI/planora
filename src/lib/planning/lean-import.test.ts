@@ -107,7 +107,7 @@ describe('lean P6 import workbook (TASK + TASKPRED sheets)', async () => {
     // ...and a far-off required finish leaves positive float everywhere: 0 critical is explained
     expect(met.critical.count).toBe(0)
     expect(met.critical.label).toBe('none at zero float')
-    expect(met.critical.detail).toMatch(/required finish 12\/31\/2035 leaves every open activity at least \d+ work days of float/)
+    expect(met.critical.detail).toMatch(/required finish 12\/31\/2035 leaves every open activity at least [\d,]+ work days of float/)
     const missed = pipeline(parsed, { mustFinishBy: '2027-06-30' })
     expect(missed.analysis.status).toBe('at_risk')
   })
@@ -180,6 +180,17 @@ describe('criticalPathStatus', () => {
     // 1 is finished with no successor; 3 is open with no successor
     const links = [{ from: 's', to: '1' }, { from: 's', to: '2' }, { from: '2', to: 'f' }, { from: 's', to: '3' }]
     expect(criticalPathStatus({ activities: acts, links, calculated: true }).openEnds).toBe(1)
+  })
+  it('a count of 0 names the file’s own critical definition, not zero float', () => {
+    const none = { activities: [a('1'), a('2')], links: [{ from: '1', to: '2' }], calculated: true, mustFinishBy: '2026-04-30', minFloat: 39 }
+    expect(criticalPathStatus({ ...none, criticalRule: { kind: 'float', maxHours: 16 } })).toMatchObject({ count: 0, label: 'none with total float of 16 hours or less', detail: 'The required finish 04/30/2026 leaves every open activity at least 39 work days of float, so none has total float of 16 hours or less.' })
+    expect(criticalPathStatus({ ...none, minFloat: 1, criticalRule: { kind: 'float', maxHours: 1 } }).detail).toMatch(/at least 1 work day of float, so none has total float of 1 hour or less\./)
+    expect(criticalPathStatus({ ...none, criticalRule: { kind: 'longest_path' } })).toMatchObject({ label: 'none on the longest path', detail: 'No open activity is on the longest path to the project finish.' })
+    expect(criticalPathStatus(none)).toMatchObject({ label: 'none at zero float' })
+  })
+  it('large counts have a thousands separator', () => {
+    const acts = Array.from({ length: 2673 }, (_, i) => a(`${i}`, { isCritical: true }))
+    expect(criticalPathStatus({ activities: acts, links: [{ from: '0', to: '1' }], calculated: true })).toMatchObject({ label: 'of 2,673 open', detail: expect.stringMatching(/^2,\d{3} open activities are missing/) })
   })
   it('a completed schedule has no critical path to show and says so', () => {
     const s = criticalPathStatus({ activities: [a('1', { status: 'complete' })], links: [], calculated: false })

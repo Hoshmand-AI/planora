@@ -5,29 +5,37 @@
 // a person type a contractor date: a standard milestone is pointed at an activity of the contractor's schedule,
 // and the date is read from the newest upload. The owner's own view goes beside it as an "owner forecast".
 
+import { useUploadsUpdated } from '@/components/useBringUpToDate'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { rememberPlace } from '@/lib/last-place'
 import { ArrowDown, ArrowUp, Download, Loader2, Plus, Printer, Trash2, X } from 'lucide-react'
-import { digitsFont } from '@/app/fonts/digits'
 import { EmptyState } from '@/components/EmptyState'
-import { Alert, Button, Field, Hint, Section, buttonClass, inputClass, postJson } from '@/components/ui'
+import { useDownload } from '@/components/ExportMenu'
+import { Alert, Button, Field, Hint, Section, inputClass, postJson } from '@/components/ui'
 import { fmtDate } from '@/lib/format'
+import { nameWithId } from '@/lib/project-id'
 import {
   DATA_STATUS_LABEL, EXPIRED_AFTER_DAYS, NO_SECTOR, PARTY_SUGGESTIONS, STALE_AFTER_DAYS, daysBetween,
   type DataStatus, type DictMilestone, type LookAheadItem, type MappedRef, type MasterCell, type MasterReport, type MasterRow, type MasterSchedule as Master, type PartyRow,
 } from '@/lib/analysis/master-schedule'
 
 interface ProgramListItem { id: string; name: string; projects: number }
-interface Available { key: string; name: string; version: string; dataDate: string | null; scheduleId: string }
+interface Available { key: string; name: string; projectCode: string | null; version: string; dataDate: string | null; scheduleId: string }
+/** Why a project's dates are left out: being brought up to date, or marked classified on the cloud service */
+type Hold = 'updating' | 'not_processed' | null
 interface View {
   program: { id: string; name: string; dictionary: DictMilestone[] }
   master: Master
   lookAhead: LookAheadItem[]
-  projects: { id: string; key: string; scheduleId: string | null }[]
+  projects: { id: string; key: string; scheduleId: string | null; hold?: Hold }[]
+  marking: 'unclassified' | 'cui' | 'classified' | null
   available: Available[]
   canEdit: boolean
+  /** Names of projects an earlier version stored that are being brought up to date */
+  updating?: string[]
 }
 interface PickActivity { code: string; name: string; type: string; milestoneKind: 'start' | 'finish' | null; start: string | null; finish: string | null }
 
@@ -72,6 +80,7 @@ export function MasterSchedule() {
   const router = useRouter()
   const params = useSearchParams()
   const programId = params.get('program')
+  useEffect(() => { if (programId) rememberPlace({ from: `/dashboard/programs?program=${encodeURIComponent(programId)}` }) }, [programId])
   const [programs, setPrograms] = useState<ProgramListItem[] | null>(null)
   const [canCreate, setCanCreate] = useState(false)
   const [view, setView] = useState<View | null>(null)
@@ -80,6 +89,7 @@ export function MasterSchedule() {
   const [tab, setTab] = useState<TabId>('milestones')
   const [sector, setSector] = useState('')
   const [cell, setCell] = useState<{ row: MasterRow; index: number } | null>(null)
+  const download = useDownload()
 
   const loadList = useCallback(async () => {
     const res = await fetch('/api/programs').catch(() => null)
@@ -106,7 +116,10 @@ export function MasterSchedule() {
 
   const reload = useCallback(async () => { if (programId) await loadView(programId) }, [programId, loadView])
 
+  useUploadsUpdated(reload)
+
   const master = view?.master ?? null
+  const marked = view?.marking === 'cui' || view?.marking === 'classified'
   const sectorNames = useMemo(() => (master ? master.sectors.map(s => s.sector) : []), [master])
   const rows = useMemo(() => (master ? master.rows.filter(r => !sector || (r.sector ?? NO_SECTOR) === sector) : []), [master, sector])
 
@@ -148,13 +161,16 @@ export function MasterSchedule() {
             </label>
           )}
           {view && tab !== 'setup' && <>
-            <a href={`/api/programs/${view.program.id}/export?report=${report}`} className={buttonClass.secondary}><Download size={15} aria-hidden="true" />Download (CSV)</a>
+            {!marked && <Button variant="secondary" disabled={!!download.busy} onClick={() => download.save('csv', `/api/programs/${view.program.id}/export?report=${report}`)}><Download size={15} aria-hidden="true" />{download.busy ? 'Preparing…' : 'Download (CSV)'}</Button>}
             <Button variant="secondary" onClick={() => window.print()}><Printer size={15} aria-hidden="true" />Print</Button>
           </>}
         </div>
       </div>
 
+      {marked && tab !== 'setup' && <Alert tone="warning">This master schedule holds a project marked {view?.marking === 'cui' ? 'CUI' : 'classified'}. It is not offered as CSV, which cannot carry the marking. Mark a printed copy.</Alert>}
+      {view?.updating?.length ? <Alert tone="info">RunF9 is reading {view.updating.length === 1 ? view.updating[0] : `${view.updating.length} projects`} again with the current version. Their dates are left out here until that is done, usually within a minute.</Alert> : null}
       {error ? <Alert tone="error">{error}</Alert> : null}
+      {download.error ? <Alert tone="error">{download.error}</Alert> : null}
       {notice ? <Alert tone="success">{notice}</Alert> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -230,10 +246,10 @@ function projectLink(view: View, r: MasterRow) {
   return sid ? <Link href={`/dashboard/project?schedule=${sid}`} className="font-semibold text-ink hover:underline">{r.name}</Link> : <span className="font-semibold text-ink">{r.name}</span>
 }
 
-function CellText({ c }: { c: MasterCell }) {
+export function CellText({ c, hold }: { c: MasterCell; hold?: Hold }) {
   if (!c.mapped) return c.ownerForecast ? <span className="block text-caption text-status-attention">Owner: {d(c.ownerForecast.date)}</span> : <><span className="text-warm-400" aria-hidden="true">–</span><span className="sr-only">not mapped</span></>
   if (c.missing) return <span className="text-caption text-status-at-risk">Not in the newest upload</span>
-  if (!c.date) return <span className="text-caption text-warm-600">No date in the file</span>
+  if (!c.date) return <span className="text-caption text-warm-600">{hold === 'updating' ? 'Updating' : hold === 'not_processed' ? 'Not processed here' : 'No date in the file'}</span>
   return (
     <>
       <span className={`block whitespace-nowrap ${c.actual ? 'font-semibold text-bar-done' : 'text-ink'}`}>{d(c.date)}{c.actual ? <span className="font-normal text-caption text-warm-600"> actual</span> : null}</span>
@@ -244,6 +260,7 @@ function CellText({ c }: { c: MasterCell }) {
 }
 
 function Milestones({ master, rows, view, onCell }: { master: Master; rows: MasterRow[]; view: View; onCell: (row: MasterRow, index: number) => void }) {
+  const holdOf = (r: MasterRow) => view.projects.find(p => p.id === r.id)?.hold
   return (
     <>
       <div className={card} tabIndex={0} role="region" aria-label="Milestones by project">
@@ -271,11 +288,11 @@ function Milestones({ master, rows, view, onCell }: { master: Master; rows: Mast
                       {view.canEdit ? (
                         <button type="button" onClick={() => onCell(r, i)} className="block w-full text-left rounded-lg -mx-1 px-1 py-0.5 hover:bg-warm-100 print:hidden">
                           <span className="sr-only">{master.dictionary[i].name}, {r.name}: </span>
-                          <CellText c={c} />
+                          <CellText c={c} hold={holdOf(r)} />
                           <span className="sr-only">. Change</span>
                         </button>
                       ) : null}
-                      <div className={view.canEdit ? 'hidden print:block' : ''}><CellText c={c} /></div>
+                      <div className={view.canEdit ? 'hidden print:block' : ''}><CellText c={c} hold={holdOf(r)} /></div>
                     </td>
                   ))}
                 </tr>
@@ -589,7 +606,7 @@ function CellDialog({ view, row, index, onClose, onSaved }: { view: View; row: M
   }
 
   return createPortal(
-    <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start`} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-labelledby="cell-h" className="relative w-full max-w-2xl rounded-2xl bg-warm-50 border border-warm-200 p-5 md:p-6 space-y-4 shadow-[0_24px_60px_-20px_rgb(29_33_37/0.45)]">
         <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className="absolute right-3 top-3 inline-flex items-center justify-center w-10 h-10 rounded-lg text-ink hover:bg-warm-200"><X size={18} aria-hidden="true" /></button>
         <div className="pr-10">
@@ -737,7 +754,7 @@ function Setup({ view, onChanged, onError, onDeleted }: { view: View; onChanged:
         })()}
         {view.available.length === 0 ? <p className="mt-3 text-body text-warm-600">{master.rows.length ? 'Every project you can see is in this master schedule.' : 'Upload a schedule first; each uploaded project can then be added here.'}</p> : (
           <form onSubmit={e => { e.preventDefault(); run(() => send(`${base}/projects`, 'POST', add), 'Added. Milestones with matching names were pointed at their activities; check them in the Milestones view.').then(ok => { if (ok) setAdd(a => ({ ...a, scheduleId: '', location: '' })) }) }} className="mt-4 grid gap-3 md:grid-cols-5 items-end">
-            <div className="md:col-span-2"><Field label="Add a project">{p => <select {...p} required value={add.scheduleId} onChange={e => setAdd({ ...add, scheduleId: e.target.value })} className={inputClass}><option value="">Choose a project</option>{view.available.map(a => <option key={a.key} value={a.scheduleId}>{a.name} ({a.version})</option>)}</select>}</Field></div>
+            <div className="md:col-span-2"><Field label="Add a project">{p => <select {...p} required value={add.scheduleId} onChange={e => setAdd({ ...add, scheduleId: e.target.value })} className={inputClass}><option value="">Choose a project</option>{view.available.map(a => <option key={a.key} value={a.scheduleId}>{nameWithId(a)}, {a.version}</option>)}</select>}</Field></div>
             <Field label="Sector">{p => <input {...p} list={sectorList} value={add.sector} onChange={e => setAdd({ ...add, sector: e.target.value })} maxLength={60} placeholder="For example: Education" className={inputClass} />}</Field>
             <Field label="Contractor">{p => <input {...p} value={add.contractor} onChange={e => setAdd({ ...add, contractor: e.target.value })} maxLength={120} className={inputClass} />}</Field>
             <Button type="submit" disabled={busy || !add.scheduleId}><Plus size={15} aria-hidden="true" />Add</Button>

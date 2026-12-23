@@ -3,7 +3,7 @@ import { api, ApiError, body as readBody } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { appOrigin, emailConfigured, sendEmail } from '@/lib/server/email'
 import { hit } from '@/lib/server/rate-limit'
-import { isRestrictedClassification, scheduleClassification } from '@/lib/server/classification'
+import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { getScheduleById } from '@/lib/db'
 import { registerKey } from '@/lib/server/register'
 import { BRIEF_AUDIENCES, briefEmail, briefEmailSubject, getSubscription, subscribe, unsubscribe } from '@/lib/server/brief-digest'
@@ -16,12 +16,17 @@ import { loadDailyBrief } from '@/lib/server/brief-service'
  * what-if runs and signals from correspondence, plus a version for the PM, the field and the client.
  * Calculated (no AI call) on the living schedule: the upload with the edits made in RunF9.
  *   GET ?asOf=YYYY-MM-DD (default today) &tz=<minutes behind UTC> &whatIfActivity=<activity ID>&whatIfDays=<work days>
+ *       &view=alerts returns only { alerts }, much sooner (the count on the Overview tab)
  */
 /** Minutes the reader's clock is behind UTC (JavaScript's getTimezoneOffset), so "today" on site is the reader's today. */
 const tzOffset = (v: unknown): number => { const n = Number(v); return v !== null && v !== '' && Number.isInteger(n) && n >= -840 && n <= 720 ? n : 0 }
 
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (req, { params, auth }) => {
   const sp = req.nextUrl.searchParams
+  if (sp.get('view') === 'alerts') {
+    const light = await loadDailyBrief(params.id, auth.orgId, { asOf: sp.get('asOf'), tzOffsetMinutes: tzOffset(sp.get('tz')), alertsOnly: true })
+    return light ? NextResponse.json({ alerts: light.alerts }) : NextResponse.json({ error: 'Not found' }, { status: 404 })
+  }
   const act = (sp.get('whatIfActivity') || '').slice(0, 80), days = Number(sp.get('whatIfDays'))
   const out = await loadDailyBrief(params.id, auth.orgId, { asOf: sp.get('asOf'), tzOffsetMinutes: tzOffset(sp.get('tz')), whatIf: act && Number.isFinite(days) && days > 0 ? { activity: act, days } : null })
   if (!out) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -32,13 +37,13 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
 
 /**
  * POST { audience: 'pm' | 'field' | 'client', asOf? }: emails that version of the brief to the signed-in
- * member's own address. Never for a CUI or classified schedule (its content does not leave by email).
+ * member's own address. Never for a CUI or classified project, whichever of its uploads carries the marking (its content does not leave by email).
  */
 export const POST = api<{ id: string }>({ permission: 'read' }, async (req, { params, auth }) => {
   const b = await readBody(req)
   const audience = BRIEF_AUDIENCES.find(a => a === b.audience) ?? 'pm'
   if (!emailConfigured()) return NextResponse.json({ error: 'Email is not set up on this installation, so the brief cannot be sent. Use "Copy to send" instead.', code: 'email_unavailable' }, { status: 400 })
-  if (isRestrictedClassification(await scheduleClassification(params.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email. Read it here.', code: 'restricted' }, { status: 409 })
+  if (isRestrictedClassification(await projectClassification(params.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email. Read it here.', code: 'restricted' }, { status: 409 })
   const rl = await hit(`brief-email:${auth.userId}`, 12, 60 * 60)
   if (!rl.ok) throw new ApiError(429, 'Too many briefs emailed this hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   const out = await loadDailyBrief(params.id, auth.orgId, { asOf: typeof b.asOf === 'string' ? b.asOf : null, tzOffsetMinutes: tzOffset(b.tz) })
@@ -59,7 +64,7 @@ export const PUT = api<{ id: string }>({ permission: 'read' }, async (req, { par
   const b = await readBody(req)
   const audience = BRIEF_AUDIENCES.find(a => a === b.audience) ?? 'pm'
   if (!emailConfigured()) return NextResponse.json({ error: 'Email is not set up on this installation.', code: 'email_unavailable' }, { status: 400 })
-  if (isRestrictedClassification(await scheduleClassification(schedule.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email.', code: 'restricted' }, { status: 409 })
+  if (isRestrictedClassification(await projectClassification(schedule.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email.', code: 'restricted' }, { status: 409 })
   await subscribe(auth.orgId, auth.userId, registerKey(schedule), schedule.id, audience)
   await audit({ action: 'brief.subscribed', targetType: 'schedule', targetId: schedule.id, detail: { schedule: schedule.name, audience } })
   return NextResponse.json({ everyMorning: audience })
