@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { AnalyzableActivity, AnalyzableSchedule, CpmLink } from '@/lib/planning/types'
+import type { AnalyzableActivity, AnalyzableSchedule, CpmLink, WorkCalendar } from '@/lib/planning/types'
 import { runDcma, normalizeConstraintType, scheduleToCpmInput, baselineExecution } from '@/lib/analysis/dcma'
 import { addWorkDays, defaultCalendar, finishFromStart } from '@/lib/planning/calendar'
 
@@ -190,7 +190,21 @@ describe('runDcma: failing checks', () => {
     expect(check(r, 12).offenders).toEqual(['A', 'Z'])
     expect(check(r, 12).explanation).toMatch(/mandatory constraint on Z \(Mandatory Start 03\/16\/2026\)/)
   })
+  it('CPLI counts the data date as the first day of the remaining path', () => {
+    // One 20-day task from the data date: 20 remaining work days and 1 day over = 19/20, which meets 0.95 as a ratio.
+    const s: AnalyzableSchedule = {
+      projectStart: '2027-01-04', dataDate: '2027-01-04', projectFinish: '2027-01-29', mustFinishBy: '2027-01-28', calendars: [cal],
+      activities: [task('A', 20, { earlyStart: '2027-01-04', earlyFinish: '2027-01-29', totalFloat: -1 })], links: [],
+    }
+    const c = check(runDcma(s), 13)
+    expect(c.metric).toBe('0.95 (negative float)')
+    expect(c.explanation).toMatch(/against 20 remaining work days/)
+    // It still fails, and the threshold now says why.
+    expect(c.result).toBe('fail')
+    expect(c.threshold).toBe('≥ 0.95 and no negative float')
+  })
   it('13 CPLI with negative float at the finish', () => {
+    // Remaining path 03/09 to 04/03 = 20 work days (it was counted as 19, leaving out the data date): (20 - 20) / 20 = 0.00.
     const s: AnalyzableSchedule = {
       projectStart: '2026-03-02',
       dataDate: '2026-03-09',
@@ -205,7 +219,7 @@ describe('runDcma: failing checks', () => {
     }
     const r = runDcma(s)
     expect(check(r, 13).result).toBe('fail')
-    expect(check(r, 13).metric).toBe('-0.05') // (19 - 20) / 19
+    expect(check(r, 13).metric).toBe('0.00') // (19 - 20) / 19
     expect(check(r, 13).offenders).toEqual(['B'])
   })
 })
@@ -349,12 +363,13 @@ describe('runDcma: pilot findings (contract milestone, CPLI units, pinned paths,
   it('a failing CPLI is never shown rounded up to the threshold', () => {
     const ef = finishFromStart('2026-03-02', 200, cal)
     const s: AnalyzableSchedule = {
-      projectStart: '2026-03-02', dataDate: '2026-03-02', calendars: [cal], defaultCalendarId: cal.id, mustFinishBy: addWorkDays(ef, -10, cal),
+      projectStart: '2026-03-02', dataDate: '2026-03-02', calendars: [cal], defaultCalendarId: cal.id, mustFinishBy: addWorkDays(ef, -11, cal),
       activities: [ms('S', { actualStart: '2026-03-02', actualFinish: '2026-03-02' }), task('A', 200), ms('F', { name: 'Substantial Completion' })],
       links: [fs('S', 'A'), fs('A', 'F')],
     }
     const c = check(runDcma(s), 13)
-    // (199 - 10) / 199 = 0.9497: shown as 0.94, not 0.95, and it fails
+    // (200 - 11) / 200 = 0.945: shown as 0.94, not 0.95, and it fails. (The path was counted one day short, as 199,
+    // so this case used 10 days over; at 200 days that is exactly 0.95.)
     expect(c.result).toBe('fail')
     expect(c.metric).toBe('0.94')
   })
@@ -380,4 +395,34 @@ describe('runDcma: pilot findings (contract milestone, CPLI units, pinned paths,
     expect(c.result).toBe('fail')
     expect(c.offenders).toHaveLength(30)
   })
+})
+
+describe('a schedule calculated to the minute', () => {
+  // Four 10-hour shifts a week, labelled 8 hours per day: a day of the calendar is 10 hours of work.
+  const four: WorkCalendar = { id: '4x10', name: '4x10', workDays: [1, 2, 3, 4], hoursPerDay: 8, holidays: [], workTimes: [{ from: '07:00', to: '12:00' }, { from: '12:30', to: '17:30' }] }
+  const schedule = (x: Partial<AnalyzableSchedule> = {}): AnalyzableSchedule => ({
+    projectStart: '2026-03-02', dataDate: '2026-03-02', calendars: [four], defaultCalendarId: four.id, options: { timeUnit: 'minute' },
+    activities: [task('A', 10, { durationMinutes: 4800 }), task('B', 5, { durationMinutes: 2400 }), ms('F', { name: 'Substantial Completion', milestoneKind: 'finish' })],
+    links: [fs('A', 'B'), fs('B', 'F')], ...x,
+  })
+  it('12 the critical path test adds whole shifts, so an unbroken path passes', () => {
+    const c = check(runDcma(schedule()), 12)
+    expect(c.metric).toBe('Finish moves 600d when A slips 600d')
+    expect(c.result).toBe('pass')
+  })
+  it('13 CPLI compares float and path in the same unit', () => {
+    // 120 hours of work = 12 shifts; the required finish is one 10-hour shift short, shown as -1.25 days of 8 hours: 11/12.
+    const c = check(runDcma(schedule({ mustFinishBy: '2026-03-18' })), 13)
+    expect(c.explanation).toMatch(/total float of -1\.25 .* against 12 remaining work days/)
+    expect(c.metric).toBe('0.92')
+  })
+})
+
+it('5 a hard secondary constraint counts as a hard constraint', () => {
+  const s = goodSchedule()
+  const a = s.activities.find(x => x.type === 'task' && x.status !== 'complete')!
+  a.constraint = { type: 'SNET', date: '2026-03-02' }
+  const before = check(runDcma(s), 5).basis
+  a.constraint2 = { type: 'FNLT', date: '2026-12-31' }
+  expect(check(runDcma(s), 5).basis).not.toBe(before)
 })

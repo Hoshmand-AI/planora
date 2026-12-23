@@ -26,6 +26,7 @@ import { analyzeResources, buildLoading, demandOn, overOn, type LoadActivity, ty
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber } from './calendar'
 import { applyScheduleEdits } from './uploaded-edits'
 import { completeSchedule } from './complete-schedule'
+import { generatedCpmInput } from './cpm-input'
 import { runCpm } from './cpm'
 
 export const LEVELED_SCENARIO_LABEL = 'Leveled scenario'
@@ -323,7 +324,7 @@ export function uploadedLevelingNetwork(net: NetworkInput, data: ResourceData | 
 function runUploaded(activities: Activity[], relationships: Relationship[], net: NetworkInput, milestones: LevelingNetwork['milestones']): ScheduleRun | null {
   const done = completeSchedule({
     activities, relationships, calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
-    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode,
+    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, options: net.options,
   })
   if (!done.cpm) return null
   const cpm = done.cpm
@@ -347,14 +348,13 @@ export function planLevelingNetwork(g: GeneratedSchedule): LevelingNetwork {
   }).filter(m => g.activities.some(a => a.id === m.id))
   const run = (delays: ReadonlyMap<string, string>): ScheduleRun | null => {
     try {
-      const cpm = runCpm({
-        projectStart: g.projectStart, dataDate: g.dataDate, mustFinishBy: g.mustFinishBy, calendars: g.calendars, defaultCalendarId: g.defaultCalendarId,
+      const cpm = runCpm(generatedCpmInput(g, {
+        mustFinishBy: g.mustFinishBy,
         activities: g.activities.map(a => {
           const d = delays.get(a.id)
           return d ? { ...a, constraint: { type: 'SNET' as const, date: later(a.constraint?.type === 'SNET' ? a.constraint.date : null, d) } } : a
         }),
-        links: g.links.map(l => ({ from: l.from, to: l.to, type: l.type, lag: l.lag })),
-      })
+      }))
       const times: ScheduleRun['times'] = {}
       for (const [id, t] of Object.entries(cpm.times)) times[id] = { earlyStart: t.earlyStart, earlyFinish: t.earlyFinish, lateStart: t.lateStart, totalFloat: t.totalFloat }
       const milestoneDates: Record<string, string | null> = {}

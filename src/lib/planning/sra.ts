@@ -5,7 +5,7 @@
 // constraints), so merge bias and path switching are captured, not just the deterministic critical
 // path. Results: finish-date percentiles, probability of meeting the required date, a histogram,
 // each activity's criticality index (share of iterations in which it was on the driving path to the
-// project finish, i.e. that iteration's longest path; not TF <= 0, which a constraint or a required
+// project finish, any of its tied branches included; not TF <= 0, which a constraint or a required
 // date can produce off the driving path) and a sensitivity ranking (Spearman rank correlation
 // between an activity's sampled duration and the finish).
 //
@@ -29,6 +29,13 @@
 // lump buffer, so risk is not counted twice.
 // Sampling is seeded from the schedule, so the same schedule always gives the same result.
 //
+// Sampled durations and the calendar's unit: a schedule calculated to the minute is simulated in minutes.
+// One calculated in whole days needs whole-day samples, and rounding each to the nearest day would erase the
+// range of short tasks (a 2-day task sampled at 1.8 to 2.4 is always 2, so a chain of them shows no risk).
+// So a sample is rounded up or down at random in proportion to its fraction: 2.3 days is 2 days in 70% of
+// iterations and 3 in 30%, right on average. A task can come out at 0 days, which takes no time; the
+// rounding has its own random stream, so it does not disturb the duration draws.
+//
 // Uploaded schedules (opts.inputs): the scheduler's own per-activity three-point ranges (work days)
 // replace every rule-based range, and discrete risk events (probability × impact on one activity)
 // are sampled each iteration on top of the ranges. With inputs.nameRules, activities are classified
@@ -46,6 +53,7 @@ import type { GeneratedSchedule, PlanActivity, Answer } from './types'
 import { historyForPlan, type FirmHistory } from './history'
 import { runCpm } from './cpm'
 import { toDayNumber, fromDayNumber } from './calendar'
+import { generatedCpmInput, isMinutePrecise, lengthened } from './cpm-input'
 import { questionBank } from './elicitation'
 import { workKind } from './work-kind'
 
@@ -269,11 +277,37 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
   const budget = opts.iterations ?? Math.max(200, Math.min(1000, Math.floor(400_000 / Math.max(1, acts.length))))
   const seed = opts.seed ?? hashSeed(`${s.generatedAt}|${acts.length}|${s.links.length}`)
   const rand = mulberry32(seed)
+  const minute = isMinutePrecise(s.options)
+  const rounding = mulberry32(seed ^ 0x5bd1e995)
+  /** Working minutes the file's calendar shows as one day. */
+  const perDay = acts.map(a => { const c = s.calendars.find(x => x.id === (a.calendarId || s.defaultCalendarId)); return (c && c.hoursPerDay > 0 ? c.hoursPerDay : 8) * 60 })
+  /** An activity with its duration and remaining work multiplied by m, in the unit the CPM runs on (see the header). */
+  const sampled = (a: PlanActivity, i: number, m: number): PlanActivity => {
+    // Work not started is scheduled on its remaining duration when the file gives one, so that is the duration sampled.
+    const open = !a.actualStart
+    if (minute) {
+      const total = a.durationMinutes ?? a.duration * perDay[i]
+      const rem = a.remainingMinutes ?? (a.remaining != null ? a.remaining * perDay[i] : null)
+      if (open) return { ...a, durationMinutes: Math.round((rem || total) * m), remaining: undefined, remainingMinutes: undefined }
+      return { ...a, durationMinutes: Math.round(total * m), ...(rem != null ? { remainingMinutes: Math.round(rem * m) } : {}) }
+    }
+    const u = rounding()
+    const whole = (x: number) => Math.floor(x) + (u < x - Math.floor(x) ? 1 : 0)
+    if (open) return { ...a, duration: whole((a.remaining || a.duration) * m), remaining: undefined }
+    // Work in progress with nothing left to do stays at 0: no day is invented for it.
+    return { ...a, duration: whole(a.duration * m), remaining: a.remaining != null ? whole(a.remaining * m) : undefined }
+  }
+  /** `days` of delay added to an activity's work (a milestone becomes a step of that length for the iteration). */
+  const delayed = (a: PlanActivity, i: number, days: number): PlanActivity => {
+    if (a.type === 'milestone') return { ...a, type: 'task', duration: days, durationMinutes: undefined, remaining: undefined, remainingMinutes: undefined }
+    return lengthened(a, days, perDay[i])
+  }
 
   const finishes: number[] = []
   const samples: number[][] = acts.map(() => [])
   const critical = new Array<number>(acts.length).fill(0)
-  const base = { projectStart: s.projectStart, dataDate: s.dataDate, links: s.links, calendars: s.calendars, defaultCalendarId: s.defaultCalendarId }
+  // The same calculation as the schedule's own (progress mode, lag calendar, time unit), without the required finish.
+  const base = generatedCpmInput(s)
   const warnings: string[] = []
   // Relax mandatory constraints to their logic-driven form so the finish distribution reflects the
   // network, not a pinned date.
@@ -297,33 +331,27 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
   for (let it = 0; it < budget; it++) {
     const zg = normal(rand)
     const simActs = relaxed.map((a, i) => {
-      if (a.category === 'contingency') return { ...a, duration: 0, remaining: 0 }
+      if (a.category === 'contingency') return { ...a, duration: 0, remaining: 0, durationMinutes: undefined, remainingMinutes: undefined }
       const d = dists[i]
       if (!d) return a
       const zi = normal(rand)
       const z = field[i] ? Math.sqrt(FIELD_RHO) * zg + Math.sqrt(1 - FIELD_RHO) * zi : zi
       const m = triangular(phi(z), d)
       samples[i].push(m)
-      const dur = Math.max(1, Math.round(a.duration * m))
-      // Work in progress with nothing left to do stays at 0: no day is invented for it.
-      return { ...a, duration: dur, remaining: a.remaining != null ? (a.remaining > 0 ? Math.max(1, Math.round(a.remaining * m)) : 0) : undefined }
+      return sampled(a, i, m)
     })
     // Discrete risk events: each occurs with its probability and adds its impact to one activity.
     events.forEach(({ e, i }, k) => {
       const hit = rand() < e.probability
       eventHits[k].push(hit)
       if (!hit || e.impactDays <= 0) return
-      const a = simActs[i]
-      // On a milestone the event delays it: it becomes a step of `impact` work days for this iteration.
-      simActs[i] = a.type === 'milestone'
-        ? { ...a, type: 'task' as const, duration: Math.round(e.impactDays), remaining: undefined }
-        : { ...a, duration: a.duration + Math.round(e.impactDays), remaining: a.remaining != null ? a.remaining + Math.round(e.impactDays) : undefined }
+      simActs[i] = delayed(simActs[i], i, minute ? e.impactDays : Math.round(e.impactDays))
     })
     const r = runCpm({ ...base, activities: simActs })
     finishes.push(toDayNumber(r.projectFinish))
     tracked.forEach((m, k) => { const t = r.times[m.id]; msFinishes[k].push(toDayNumber(t ? t.earlyFinish : r.projectFinish)) })
-    // Critical in this iteration = on its driving path to the project finish.
-    const onPath = new Set(r.longestPath)
+    // Critical in this iteration = on a driving path to the project finish; tied parallel branches all are.
+    const onPath = new Set(r.longestPathSet ?? r.longestPath)
     acts.forEach((a, i) => { if (onPath.has(a.id)) critical[i]++ })
   }
 
@@ -404,7 +432,10 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
       events.length
         ? `${events.length} discrete risk event${events.length === 1 ? ' is' : 's are'} sampled each iteration (probability × impact on the named activity), on top of the duration ranges.`
         : 'Discrete risk events (e.g. a failed inspection) are not modeled separately; they are reflected only through the duration ranges.',
-      'Criticality index: the share of iterations in which the activity was on the driving (longest) path to the simulated project finish.',
+      'Criticality index: the share of iterations in which the activity was on a driving (longest) path to the simulated project finish. Parallel paths that tie all count, so the indexes of parallel work can add up to more than 100%.',
+      minute
+        ? 'Sampled durations are simulated to the minute on each calendar’s working hours.'
+        : 'The simulation schedules whole work days: a sampled 2.3-day duration is taken as 2 days in 70% of iterations and 3 in the other 30%, so short tasks keep their range and their average.',
     ],
     warnings,
     ...(opts.inputs ? { events: eventStats, inputsUsed: { ranges: userRanges.size, events: events.length, fixed, procurementByName, commitments: commitments.length } } : {}),

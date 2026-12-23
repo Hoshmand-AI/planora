@@ -38,14 +38,14 @@
 
 import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
-import type { ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import type { ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule, scheduledRemaining, type CompletionResult } from '@/lib/planning/complete-schedule'
 import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
 import { baselineExecution, roundIndex } from '@/lib/analysis/dcma'
 import { fmtDate } from '@/lib/format'
 
 export interface WindowUpdate {
-  schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate' | 'projectStart' | 'calendars' | 'defaultCalendarId'>
+  schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate' | 'projectStart' | 'calendars' | 'defaultCalendarId' | 'options'>
   activities: Activity[]
   relationships: Relationship[]
   analysis: Pick<ScheduleAnalysis, 'forecastFinish' | 'finishMilestone' | 'longestPath' | 'progressMode' | 'minFloat' | 'negativeFloatCount'>
@@ -267,6 +267,16 @@ function makePair(E: WindowUpdate, L: WindowUpdate, finishCode: string | null): 
   }
 }
 
+/**
+ * How a hybrid network is calculated: to the minute only when both updates were (an older upload has no
+ * minutes to give), with the data date's time from the progress side and the lag calendar from the logic side.
+ */
+function hybridOptions(e: ScheduleOptions | null | undefined, l: ScheduleOptions | null | undefined, progress: ScheduleOptions | null | undefined, logic: ScheduleOptions | null | undefined): ScheduleOptions | null {
+  const minute = e?.timeUnit === 'minute' && l?.timeUnit === 'minute'
+  if (!minute && !logic?.lagCalendar) return null
+  return { ...(minute ? { timeUnit: 'minute' as const, dataDateAt: progress?.dataDateAt } : {}), ...(logic?.lagCalendar ? { lagCalendar: logic.lagCalendar } : {}) }
+}
+
 /** Build the hybrid network for one step (see header), activities keyed by code. */
 function hybrid(P: Pair, o: Mix, basis: Basis) {
   const { E, L, eBy, lBy, eCode, lCode } = P
@@ -280,7 +290,7 @@ function hybrid(P: Pair, o: Mix, basis: Basis) {
   const onlyL = (c: string) => lBy.has(c) && !eBy.has(c)
   const onlyE = (c: string) => eBy.has(c) && !lBy.has(c)
   const bridges = new Set([...P.lBridge, ...P.eBridge])
-  const links: { p: string; s: string; type: Relationship['type']; lag: number }[] = []
+  const links: { p: string; s: string; type: Relationship['type']; lag: number; lagMinutes: Relationship['lagMinutes']; lagCalendar: Relationship['lagCalendar'] }[] = []
   const seen = new Set<string>()
   const addRels = (u: WindowUpdate, codeMap: Map<string, string>, keep: (p: string, s: string, k: string) => boolean) => {
     for (const r of u.relationships) {
@@ -289,7 +299,7 @@ function hybrid(P: Pair, o: Mix, basis: Basis) {
       const key = relKey(p, s, r.type)
       if (seen.has(key) || !keep(p, s, key)) continue
       seen.add(key)
-      links.push({ p, s, type: r.type, lag: r.lag })
+      links.push({ p, s, type: r.type, lag: r.lag, lagMinutes: r.lagMinutes, lagCalendar: r.lagCalendar })
     }
   }
   const scopeU = o.members === 'L' ? L : E, scopeMap = o.members === 'L' ? lCode : eCode
@@ -338,23 +348,28 @@ function hybrid(P: Pair, o: Mix, basis: Basis) {
     return {
       ...d, id: `c:${code}`, scheduleId: 'windows',
       actualStart: p.actualStart, actualFinish: p.actualFinish, status: p.status, percentComplete: p.percentComplete,
+      actualStartAt: p.actualStartAt, actualFinishAt: p.actualFinishAt, resumeDate: p.resumeDate,
       // Work not started carries its own remaining duration with the duration side: a planner who re-estimates
       // unstarted work in P6 changes the remaining duration and leaves the original (the main engine schedules on it too).
       // (Only when the duration side itself had not started: once started, its remaining is progress, not an estimate.)
       remainingDuration: p.status === 'in_progress' ? p.remainingDuration : d.status === 'not_started' && !d.actualStart ? d.remainingDuration : d.duration,
-      constraintType, constraintDate: k.constraintDate ?? null,
+      remainingMinutes: p.status === 'in_progress' ? p.remainingMinutes : d.status === 'not_started' && !d.actualStart ? d.remainingMinutes : d.durationMinutes,
+      constraintType, constraintDate: k.constraintDate ?? null, constraintAt: k.constraintAt,
+      constraint2Type: k.constraint2Type, constraint2Date: k.constraint2Date, constraint2At: k.constraint2At,
+      // Dates given by other projects travel with the constraints: both are typed limits, not this network's logic.
+      externalEarlyStart: k.externalEarlyStart, externalLateFinish: k.externalLateFinish,
       calendarId: calRef(c, cs),
       earlyStart: null, earlyFinish: null, lateStart: null, lateFinish: null, totalFloat: 0, freeFloat: 0, isCritical: false,
     }
   })
   const relationships: Relationship[] = links.filter(l => set.has(l.p) && set.has(l.s))
-    .map((l, i) => ({ id: `r${i}`, scheduleId: 'windows', predecessorId: `c:${l.p}`, successorId: `c:${l.s}`, type: l.type, lag: l.lag }))
+    .map((l, i) => ({ id: `r${i}`, scheduleId: 'windows', predecessorId: `c:${l.p}`, successorId: `c:${l.s}`, type: l.type, lag: l.lag, lagMinutes: l.lagMinutes, lagCalendar: l.lagCalendar }))
 
   const u = o.progress === 'L' ? L : E
   const starts = [E.schedule.projectStart, L.schedule.projectStart].filter((x): x is string => !!x).sort()
   return {
     activities, relationships, calendars: cals, defaultCalendarId: target.schedule.defaultCalendarId,
-    projectStart: starts[0] ?? u.schedule.dataDate, dataDate: u.schedule.dataDate, progressMode: o.mode,
+    projectStart: starts[0] ?? u.schedule.dataDate, dataDate: u.schedule.dataDate, progressMode: o.mode, options: hybridOptions(E.schedule.options, L.schedule.options, u.schedule.options, (o.logic === 'L' ? L : E).schedule.options),
   }
 }
 
@@ -364,7 +379,7 @@ function recalc(P: Pair, o: Mix, basis: Basis): Step {
   const h = hybrid(P, o, basis)
   const res = completeSchedule({
     activities: h.activities, relationships: h.relationships, calendars: h.calendars, defaultCalendarId: h.defaultCalendarId,
-    projectStart: h.projectStart, projectFinish: null, dataDate: h.dataDate, progressMode: h.progressMode,
+    projectStart: h.projectStart, projectFinish: null, dataDate: h.dataDate, progressMode: h.progressMode, options: h.options,
   })
   return { res, calendars: h.calendars, defaultCalendarId: h.defaultCalendarId }
 }

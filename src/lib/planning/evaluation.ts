@@ -26,10 +26,12 @@ export function toAnalyzable(s: GeneratedSchedule): AnalyzableSchedule {
     calendars: s.calendars,
     defaultCalendarId: s.defaultCalendarId,
     mustFinishBy: s.mustFinishBy ?? null,
+    progressMode: s.progressMode ?? s.cpm?.progressMode ?? null,
+    options: s.options ?? null,
     links: s.links,
     activities: s.activities.map(a => ({
       id: a.id, code: a.code, name: a.name, type: a.type, duration: a.duration, calendarId: a.calendarId,
-      status: 'not_started', percentComplete: 0,
+      status: 'not_started', percentComplete: 0, milestoneKind: a.milestoneKind ?? null,
       earlyStart: t[a.id]?.earlyStart, earlyFinish: t[a.id]?.earlyFinish, lateStart: t[a.id]?.lateStart, lateFinish: t[a.id]?.lateFinish,
       totalFloat: t[a.id]?.totalFloat, constraint: a.constraint ? { type: a.constraint.type, date: a.constraint.date } : null,
     })),

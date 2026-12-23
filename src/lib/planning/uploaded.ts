@@ -2,17 +2,15 @@
 // analysis and exports to P6 / MS Project / Excel. Activity IDs, the source WBS, progress, baseline
 // dates, calendars, constraints and the required finish are carried over unchanged.
 
-import { assumedFinishOf } from './complete-schedule'
 import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
-import { CONSTRAINT_TYPES, type CanonicalCategory, type ConstraintType, type CpmResult, type GeneratedSchedule, type Override, type PlanActivity, type PlanLink } from './types'
+import type { CanonicalCategory, CpmResult, GeneratedSchedule, Override, PlanActivity, PlanLink } from './types'
 import type { AppliedEdit } from './uploaded-edits'
 import { phaseOf } from '@/lib/semantic/taxonomy'
 import { defaultCalendar } from './calendar'
-import { scheduledRemaining } from './complete-schedule'
+import { cpmActivityOf, isMinutePrecise, networkActivityOf, networkLinkOf } from './cpm-input'
 import { bindAssignments, type ResourceData } from './resource-types'
 
-const CSTR = new Set<string>(CONSTRAINT_TYPES)
 const isoOf = (v: unknown): string => {
   const d = v instanceof Date ? v : new Date(String(v ?? ''))
   return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString()
@@ -45,6 +43,7 @@ export function editOverrides(edits: AppliedEdit[]): Map<string, Override[]> {
  */
 export function uploadedToGenerated(s: Schedule, activities: Activity[], relationships: Relationship[], cpm: CpmResult | null, analysis: ScheduleAnalysis | null, edits: AppliedEdit[] = [], opts: { includeLoe?: boolean; resources?: ResourceData | null; assumeFinishOfCompleted?: boolean } = {}): GeneratedSchedule {
   const overrides = editOverrides(edits)
+  const minute = isMinutePrecise(s.options)
   const calendars = s.calendars?.length ? s.calendars : [defaultCalendar()]
   const defaultCalendarId = s.defaultCalendarId && calendars.some(c => c.id === s.defaultCalendarId) ? s.defaultCalendarId : calendars[0].id
   const work = activities.filter(a => a.activityType !== 'summary' && (a.activityType !== 'loe' || opts.includeLoe))
@@ -52,18 +51,10 @@ export function uploadedToGenerated(s: Schedule, activities: Activity[], relatio
   const acts: PlanActivity[] = work.map(a => {
     const category = (a.category || 'other') as CanonicalCategory
     return {
-      id: a.id, code: a.activityId, name: a.name,
-      duration: a.activityType === 'milestone' ? 0 : Math.max(0, Math.round(a.duration)),
-      remaining: scheduledRemaining(a),
-      type: a.activityType === 'milestone' ? 'milestone' : 'task',
-      milestoneKind: a.activityType === 'milestone' && a.milestoneKind ? a.milestoneKind : undefined,
-      calendarId: a.calendarId && calendars.some(c => c.id === a.calendarId) ? a.calendarId : defaultCalendarId,
-      constraint: a.constraintType && CSTR.has(a.constraintType) && a.constraintDate ? { type: a.constraintType as ConstraintType, date: a.constraintDate } : undefined,
       // For analysis (risk simulation), work marked complete without an actual finish is done, as in the main
-      // calculation (complete-schedule.ts). Exports keep the file's own dates and invent none.
-      ...(opts.assumeFinishOfCompleted && a.status === 'complete' && !a.actualFinish
-        ? { actualStart: a.actualStart ?? assumedFinishOf(a, s.dataDate), actualFinish: assumedFinishOf(a, s.dataDate) }
-        : { actualStart: a.actualStart, actualFinish: a.actualFinish }),
+      // calculation. Exports keep the file's own dates and invent none.
+      ...cpmActivityOf(networkActivityOf(a), { minute, dataDate: s.dataDate, assumeFinish: !!opts.assumeFinishOfCompleted }),
+      calendarId: a.calendarId && calendars.some(c => c.id === a.calendarId) ? a.calendarId : defaultCalendarId,
       category, phase: phaseOf(category),
       rationale: { summary: `From the uploaded file ${s.fileName}`, sources: [{ kind: 'file', label: s.fileName }], confidence: 'medium' },
       wbs: a.wbs || undefined, status: a.status, percentComplete: a.percentComplete,
@@ -73,13 +64,16 @@ export function uploadedToGenerated(s: Schedule, activities: Activity[], relatio
     }
   })
   const links: PlanLink[] = relationships.filter(r => ids.has(r.predecessorId) && ids.has(r.successorId)).map(r => ({
-    id: r.id, from: r.predecessorId, to: r.successorId, type: r.type, lag: r.lag,
+    id: r.id, ...networkLinkOf(r),
     rationale: { summary: 'From the uploaded file', sources: [{ kind: 'file', label: s.fileName }], confidence: 'medium' },
   }))
   return {
     // Postgres returns timestamps as Date objects; exporters expect an ISO string.
     generatedAt: isoOf(s.uploadedAt), projectStart: s.projectStart || s.dataDate || work.map(a => a.actualStart || a.earlyStart).filter(Boolean).sort()[0] || new Date().toISOString().slice(0, 10),
     dataDate: s.dataDate || undefined,
+    // The same progress mode and options as the main calculation, or the simulation answers for another schedule.
+    progressMode: analysis?.progressMode ?? cpm?.progressMode ?? 'retained',
+    ...(s.options ? { options: s.options } : {}),
     mustFinishBy: analysis?.mustFinishBy || undefined,
     calendars, defaultCalendarId, activities: acts, links, assumptions: [], cpm: cpm || undefined,
     ...(opts.resources ? { resources: bindAssignments(opts.resources, acts) } : {}),

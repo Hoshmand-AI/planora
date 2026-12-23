@@ -4,7 +4,8 @@ import { orderSeries } from '@/lib/analysis/compare'
 import type { ScheduleAnalysis, SeriesBaseline } from '@/lib/analysis/schedule-analysis'
 import { computeFirmHistory, type FirmHistory } from './history'
 import { importNotes } from '@/lib/analysis/recalc-warning'
-import { CONSTRAINT_TYPES, type AnalyzableSchedule, type ConstraintType, type ProjectType } from './types'
+import type { AnalyzableSchedule, ProjectType } from './types'
+import { networkActivityOf, networkLinkOf } from './cpm-input'
 
 /** Firm history for grounding. Reads ONLY the caller's organization. */
 export async function loadFirmHistory(orgId: string, projectType?: ProjectType): Promise<FirmHistory | null> {
@@ -14,7 +15,6 @@ export async function loadFirmHistory(orgId: string, projectType?: ProjectType):
   return Object.keys(h.byCategory).length ? h : { ...h, byCategory: {} }
 }
 
-const CONSTRAINTS: readonly string[] = CONSTRAINT_TYPES
 export { contractTarget, FINISH_DATE_CONSTRAINTS, trackedMilestones, type ContractTarget } from './contract-target'
 import { contractTarget } from './contract-target'
 
@@ -65,14 +65,12 @@ export function analyzableFromDb(s: Schedule, activities: Activity[], rels: Rela
       : null,
     calendars: s.calendars || [],
     defaultCalendarId: s.defaultCalendarId,
-    links: rels.map(r => ({ from: r.predecessorId, to: r.successorId, type: r.type, lag: r.lag })),
+    progressMode: s.analysis?.progressMode ?? null,
+    options: s.options ?? null,
+    links: rels.map(networkLinkOf),
     activities: activities.map(a => ({
-      id: a.id, code: a.activityId, name: a.name, type: a.activityType, duration: a.duration, remaining: a.remainingDuration,
-      percentComplete: a.percentComplete, status: a.status, calendarId: a.calendarId ?? null,
-      earlyStart: a.earlyStart, earlyFinish: a.earlyFinish, lateStart: a.lateStart, lateFinish: a.lateFinish,
-      actualStart: a.actualStart, actualFinish: a.actualFinish, baselineStart: a.baselineStart, baselineFinish: a.baselineFinish,
-      totalFloat: a.totalFloat, milestoneKind: a.milestoneKind ?? null,
-      constraint: a.constraintType && CONSTRAINTS.includes(a.constraintType) ? { type: a.constraintType as ConstraintType, date: a.constraintDate } : null,
+      ...networkActivityOf(a), percentComplete: a.percentComplete,
+      earlyStart: a.earlyStart, lateStart: a.lateStart, lateFinish: a.lateFinish, baselineStart: a.baselineStart, totalFloat: a.totalFloat,
       ...(resourceCounts ? { resourceCount: (a.sourceId && resourceCounts[a.sourceId]) || 0 } : {}),
     })),
   }
@@ -165,7 +163,7 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   const done = completeSchedule({
     activities: rawActivities, relationships, calendars: schedule.calendars, defaultCalendarId: schedule.defaultCalendarId,
     projectStart: schedule.projectStart, projectFinish: reportedFinish, dataDate: schedule.dataDate,
-    mustFinishBy: prior?.mustFinishBy ?? null, progressMode: prior?.progressMode ?? 'retained',
+    mustFinishBy: prior?.mustFinishBy ?? null, progressMode: prior?.progressMode ?? 'retained', options: schedule.options ?? null,
   })
   const { analyzeSchedule } = await import('@/lib/analysis/schedule-analysis')
   // Activities with the resolved baseline's dates (the file's own targets stay in fileActivities for exports).
@@ -237,7 +235,7 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
 export function networkOf(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>) {
   return {
     activities: data.activities, relationships: data.relationships, calendars: data.schedule.calendars, defaultCalendarId: data.schedule.defaultCalendarId,
-    projectStart: data.schedule.projectStart, dataDate: data.schedule.dataDate, mustFinishBy: data.analysis.mustFinishBy ?? null, progressMode: data.analysis.progressMode ?? 'retained',
+    projectStart: data.schedule.projectStart, dataDate: data.schedule.dataDate, mustFinishBy: data.analysis.mustFinishBy ?? null, progressMode: data.analysis.progressMode ?? 'retained', options: data.schedule.options ?? null,
     contract: contractTarget(data.analysis),
   }
 }

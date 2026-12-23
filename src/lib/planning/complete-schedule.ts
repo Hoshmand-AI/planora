@@ -5,21 +5,12 @@
 // logic keep their listed dates and make no critical-path claims.
 
 import type { Activity, Relationship } from '@/lib/db'
-import { CONSTRAINT_TYPES, type ConstraintType, type CpmActivity, type CpmResult, type ProgressMode, type WorkCalendar } from './types'
+import type { CpmResult, ProgressMode, ScheduleOptions, WorkCalendar } from './types'
 import { runCpm } from './cpm'
-import { defaultCalendar } from './calendar'
+import { assumedFinishOf, buildCpmInput, isMinutePrecise, networkActivityOf, networkLinkOf, scheduledRemaining } from './cpm-input'
 import { fmtDate } from '@/lib/format'
 
-/**
- * The finish used for work the file marks complete but gives no actual finish (a spreadsheet with only
- * "100%"): the file's own finish when that is before the data date, else the day before the data date.
- */
-export function assumedFinishOf(a: Pick<Activity, 'earlyFinish' | 'baselineFinish'>, dataDate: string | null | undefined): string | null {
-  const dd = dataDate ? dataDate.slice(0, 10) : null
-  const own = (a.earlyFinish ?? a.baselineFinish ?? null)?.slice(0, 10) ?? null
-  if (!dd) return own
-  return own && own < dd ? own : new Date(Date.parse(dd + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10)
-}
+export { assumedFinishOf, scheduledRemaining }
 
 export interface CompletionResult {
   activities: Activity[]
@@ -43,21 +34,6 @@ export interface FileValues {
   totalFloat: number | null
 }
 
-/**
- * Remaining work days the CPM schedules an open activity on (undefined = its original duration): the
- * remaining duration when in progress, and, as P6 does, also for a not-started activity whose remaining
- * duration differs from its original. A remaining of 0 on not-started work is how files without a
- * remaining field arrive, so it means "not given".
- */
-export function scheduledRemaining(a: Pick<Activity, 'status' | 'activityType' | 'duration' | 'remainingDuration' | 'actualFinish'>): number | undefined {
-  if (a.activityType === 'milestone' || a.status === 'complete' || a.actualFinish) return undefined
-  if (a.status === 'in_progress') return Math.max(0, Math.round(a.remainingDuration))
-  const r = Number(a.remainingDuration)
-  return Number.isFinite(r) && r > 0 && Math.round(r) !== Math.round(a.duration) ? Math.round(r) : undefined
-}
-
-const CSTR = new Set<string>(CONSTRAINT_TYPES)
-
 /** True when the file arrived without usable calculated dates/float. */
 export function needsCompletion(activities: Activity[], projectFinish: string | null): boolean {
   const work = activities.filter(a => a.activityType !== 'summary')
@@ -78,6 +54,8 @@ export function completeSchedule(input: {
   /** Required finish from the file (P6 Must Finish By); float is measured against it */
   mustFinishBy?: string | null
   progressMode?: ProgressMode
+  /** The schedule's calculation options (time unit, lag calendar, critical definition); none = whole days */
+  options?: ScheduleOptions | null
 }): CompletionResult {
   const { relationships, calendars } = input
   // Level of effort and WBS summary activities are never critical (nor counted or listed as such),
@@ -102,33 +80,16 @@ export function completeSchedule(input: {
   // scheduled from today, and the note says so (the dates are not the contractor's).
   const undated = !input.projectStart && !earliest && !input.dataDate
   const projectStart = input.projectStart || earliest || input.dataDate || new Date().toISOString().slice(0, 10)
-  const cals = calendars.length ? calendars : [defaultCalendar()]
   const work = activities.filter(a => a.activityType !== 'summary' && a.activityType !== 'loe')
-  const ids = new Set(work.map(a => a.id))
   const fileValues = fileHadResults
     ? new Map<string, FileValues>(work.map(a => [a.id, { earlyStart: a.earlyStart, earlyFinish: a.earlyFinish, lateStart: a.lateStart, lateFinish: a.lateFinish, totalFloat: Number.isFinite(a.totalFloat) ? a.totalFloat : null }]))
     : null
-  // Work the file marks complete but gives no actual finish (a spreadsheet with only "100%") is done, not waiting:
-  // it takes the file's own finish when that is before the data date, else the day before the data date.
-  const assumedFinish = (a: Activity): string | null => assumedFinishOf(a, input.dataDate)
-  const cpmActs: CpmActivity[] = work.map(a => ({
-    id: a.id, code: a.activityId, name: a.name,
-    duration: a.activityType === 'milestone' ? 0 : Math.max(0, Math.round(a.duration)),
-    remaining: scheduledRemaining(a),
-    type: a.activityType === 'milestone' ? 'milestone' : 'task',
-    milestoneKind: a.activityType === 'milestone' && a.milestoneKind ? a.milestoneKind : undefined,
-    calendarId: a.calendarId || input.defaultCalendarId || cals[0].id,
-    constraint: a.constraintType && CSTR.has(a.constraintType) && a.constraintDate ? { type: a.constraintType as ConstraintType, date: a.constraintDate } : undefined,
-    actualStart: a.actualStart ?? (a.status === 'complete' && !a.actualFinish ? assumedFinish(a) : a.actualStart), actualFinish: a.actualFinish ?? (a.status === 'complete' ? assumedFinish(a) : a.actualFinish),
-  }))
   let res: CpmResult
   try {
-    res = runCpm({
-      projectStart, dataDate: input.dataDate || projectStart, activities: cpmActs,
-      links: relationships.filter(r => ids.has(r.predecessorId) && ids.has(r.successorId)).map(r => ({ from: r.predecessorId, to: r.successorId, type: r.type, lag: r.lag })),
-      calendars: cals, defaultCalendarId: input.defaultCalendarId || cals[0].id,
-      mustFinishBy: input.mustFinishBy || undefined, progressMode: input.progressMode ?? 'retained', linkFloat: true,
-    })
+    res = runCpm(buildCpmInput({
+      projectStart, dataDate: input.dataDate, mustFinishBy: input.mustFinishBy, progressMode: input.progressMode, options: input.options,
+      activities: work.map(networkActivityOf), links: relationships.map(networkLinkOf), calendars, defaultCalendarId: input.defaultCalendarId, linkFloat: true,
+    }))
   } catch {
     return { activities, projectStart: input.projectStart || earliest, projectFinish: input.projectFinish || latest, hasLogic, cpm: null, fileValues: null, note: 'RunF9 could not recalculate this schedule; dates are shown as listed in the file.' }
   }
@@ -145,7 +106,7 @@ export function completeSchedule(input: {
     a.isCritical = t.critical && a.status !== 'complete'
     filled++
   }
-  const mode = res.progressMode === 'retained' ? 'retained logic' : 'progress override'
+  const mode = (res.progressMode === 'retained' ? 'retained logic' : 'progress override') + (isMinutePrecise(input.options) ? ', to the minute on each calendar’s working hours' : '')
   const note = fileHadResults
     ? `RunF9 recalculated all ${filled} activities from their durations, logic, calendars and constraints (${mode}) instead of using the dates and float stored in the file; differences from the file are listed in the analysis.`
     : `The file did not include calculated dates or float, so RunF9 scheduled ${filled} activities from their durations, logic and calendars (${mode}; critical path and float are RunF9's calculation).`

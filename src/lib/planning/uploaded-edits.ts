@@ -15,7 +15,7 @@
 
 import type { Activity, Relationship } from '@/lib/db'
 import { CONSTRAINT_TYPES, type ConstraintType, type LinkType } from './types'
-import { scheduledRemaining } from './complete-schedule'
+import { scheduledRemaining, wholeDays } from './cpm-input'
 
 export type ScheduleEditChange =
   | { kind: 'duration'; activityId: string; remaining: number }
@@ -77,7 +77,13 @@ function linkIndex(rels: Relationship[], predecessorId: string, successorId: str
 }
 
 /** Remaining work days the CPM uses for an activity. */
-export const remainingOf = (a: Activity) => scheduledRemaining(a) ?? Math.max(0, Math.round(a.duration))
+export const remainingOf = (a: Activity) => scheduledRemaining(a) ?? (a.durationMinutes != null ? Math.max(0, a.duration) : wholeDays(a.duration))
+
+/** A schedule that carries minutes takes part-day durations and lags (0.5 d); any other works in whole days. */
+const daysOf = (activities: Activity[]) => {
+  const precise = activities.some(a => a.durationMinutes != null || a.remainingMinutes != null)
+  return (v: number) => (precise ? Math.round(v * 100) / 100 : Math.round(v))
+}
 
 /** Apply edits in order to copies of the imported activities and relationships. */
 export function applyScheduleEdits(activities: Activity[], relationships: Relationship[], edits: ScheduleEdit[]): {
@@ -86,6 +92,7 @@ export function applyScheduleEdits(activities: Activity[], relationships: Relati
   const acts = activities.map(a => ({ ...a }))
   let rels = relationships.map(r => ({ ...r }))
   const byId = new Map(acts.map(a => [a.id, a]))
+  const days = daysOf(activities)
   const name = (id: string) => { const a = byId.get(id); return a ? `${a.activityId} ${a.name}` : id }
   const edited = new Set<string>()
   const applied: AppliedEdit[] = []
@@ -99,9 +106,10 @@ export function applyScheduleEdits(activities: Activity[], relationships: Relati
       if (a.status === 'complete' || a.actualFinish) { skip(label, 'The activity is complete.'); continue }
       if (a.activityType === 'milestone') { skip(label, 'Milestones have no duration.'); continue }
       const before = remainingOf(a)
-      const v = Math.max(0, Math.round(c.remaining))
-      if (a.status === 'in_progress') a.remainingDuration = v
-      else { a.duration = v; a.remainingDuration = v }
+      const v = Math.max(0, days(c.remaining))
+      // The edit is in days; the file's minutes no longer hold (the calculation then uses the days × hours per day).
+      a.remainingDuration = v; a.remainingMinutes = null
+      if (a.status !== 'in_progress') { a.duration = v; a.durationMinutes = null }
       edited.add(a.id)
       applied.push({ ...e, label, before: `${before}d`, after: `${v}d`, status: 'applied' })
     } else if (c.kind === 'link_set') {
@@ -112,7 +120,7 @@ export function applyScheduleEdits(activities: Activity[], relationships: Relati
       // A new relationship that would close a loop is left out (it was valid when made; an earlier edit it relied on was reverted).
       if (i < 0 && reaches(rels, c.successorId, c.predecessorId)) { skip(label, LOOP_NOTE); continue }
       const before = i >= 0 ? linkText(rels[i].type, rels[i].lag) : 'no relationship'
-      if (i >= 0) rels[i] = { ...rels[i], type: c.type, lag: c.lag }
+      if (i >= 0) rels[i] = { ...rels[i], type: c.type, lag: c.lag, ...(c.lag === rels[i].lag ? {} : { lagMinutes: null }) }
       else rels.push({ id: `edit-${e.id}`, scheduleId: p.scheduleId, predecessorId: c.predecessorId, successorId: c.successorId, type: c.type, lag: c.lag })
       edited.add(p.id); edited.add(s.id)
       applied.push({ ...e, label, before, after: linkText(c.type, c.lag), status: 'applied' })
@@ -130,6 +138,7 @@ export function applyScheduleEdits(activities: Activity[], relationships: Relati
       const before = cstrText(a.constraintType, a.constraintDate)
       a.constraintType = c.constraint?.type ?? null
       a.constraintDate = c.constraint?.date ?? null
+      a.constraintAt = null
       edited.add(a.id)
       applied.push({ ...e, label, before, after: cstrText(a.constraintType, a.constraintDate), status: 'applied' })
     } else if (c.kind === 'progress') {
@@ -139,7 +148,7 @@ export function applyScheduleEdits(activities: Activity[], relationships: Relati
       if (a.status === 'complete' || a.actualFinish) { skip(label, 'The activity is already complete in the uploaded schedule.'); continue }
       const before = a.actualStart ? `started ${a.actualStart.slice(0, 10)}` : 'not started'
       a.actualStart = a.actualStart ?? c.actualStart
-      if (c.actualFinish) { a.actualFinish = c.actualFinish; a.status = 'complete'; a.remainingDuration = 0; a.percentComplete = 100 }
+      if (c.actualFinish) { a.actualFinish = c.actualFinish; a.status = 'complete'; a.remainingDuration = 0; a.remainingMinutes = a.remainingMinutes == null ? a.remainingMinutes : 0; a.percentComplete = 100 }
       else a.status = 'in_progress'
       edited.add(a.id)
       applied.push({ ...e, label, before, after: c.actualFinish ? `finished ${c.actualFinish}` : `started ${c.actualStart}`, status: 'applied' })
@@ -202,8 +211,9 @@ export function validateEditChange(raw: unknown, activities: Activity[], relatio
       if (a.activityType === 'milestone') return { error: `${a.activityId} is a milestone and has no duration.` }
       const v = Number(b.remaining)
       if (!Number.isFinite(v) || v < 0 || v > 5000) return { error: 'Remaining duration must be between 0 and 5000 work days.' }
-      if (Math.round(v) === remainingOf(a)) return { error: `${a.activityId} already has ${remainingOf(a)} work days remaining.` }
-      return { change: { kind: 'duration', activityId: a.id, remaining: Math.round(v) } }
+      const days = daysOf(activities)
+      if (days(v) === days(remainingOf(a))) return { error: `${a.activityId} already has ${remainingOf(a)} work days remaining.` }
+      return { change: { kind: 'duration', activityId: a.id, remaining: days(v) } }
     }
     case 'link_set': {
       const p = work(b.predecessorId, 'predecessor'); if (typeof p === 'string') return { error: p }
@@ -218,9 +228,10 @@ export function validateEditChange(raw: unknown, activities: Activity[], relatio
       if (fromType && !LINK_TYPES.includes(fromType)) return { error: 'Relationship type must be FS, SS, FF or SF.' }
       if (fromType && !relationships.some(r => r.predecessorId === p.id && r.successorId === s.id && r.type === fromType)) return { error: `There is no ${fromType} relationship ${p.activityId} → ${s.activityId}.` }
       const existing = relationships[linkIndex(relationships, p.id, s.id, type, fromType)]
-      if (existing && existing.type === type && existing.lag === Math.round(lag)) return { error: `${p.activityId} → ${s.activityId} is already ${linkText(type, Math.round(lag))}.` }
+      const lagDays = daysOf(activities)(lag)
+      if (existing && existing.type === type && existing.lag === lagDays) return { error: `${p.activityId} → ${s.activityId} is already ${linkText(type, lagDays)}.` }
       if (!existing && reaches(relationships, s.id, p.id)) return { error: `${s.activityId} already leads to ${p.activityId}; this relationship would create a logic loop.` }
-      return { change: { kind: 'link_set', predecessorId: p.id, successorId: s.id, type, lag: Math.round(lag), ...(fromType ? { fromType } : {}) } }
+      return { change: { kind: 'link_set', predecessorId: p.id, successorId: s.id, type, lag: lagDays, ...(fromType ? { fromType } : {}) } }
     }
     case 'link_remove': {
       const p = find(b.predecessorId), s = find(b.successorId)

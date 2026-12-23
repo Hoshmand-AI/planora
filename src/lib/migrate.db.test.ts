@@ -34,4 +34,39 @@ describe.skipIf(!BASE)('schema migrations on a fresh database', () => {
       expect((await late.schemaStatus()).applied.length).toBe(MIGRATIONS.length)
     } finally { await check.end() }
   }, 120_000)
+
+  it('keeps a schedule’s exact values, calculation options and WBS, and reads an older row without them', async () => {
+    process.env.DATABASE_URL = fresh
+    vi.resetModules()
+    const db = await import('./db')
+    await db.initSchema()
+    const u = await db.createUser({ id: 'u1', email: 'a@example.test', name: 'A', passwordHash: 'x', plan: 'pro', createdAt: new Date().toISOString(), orgName: 'Firm' })
+    const options = { timeUnit: 'minute' as const, lagCalendar: '24h' as const, criticalRule: { kind: 'float' as const, maxHours: 8 }, dataDateAt: '2026-03-13T17:00' }
+    const schedule = (id: string, o: typeof options | null) => ({
+      id, userId: u.id, orgId: u.orgId, name: id, version: 'Baseline', sourceType: 'p6_xer' as const, fileName: 'a.xer', uploadedAt: new Date().toISOString(), activityCount: 2, relationshipCount: 1,
+      projectStart: '2026-03-02', projectFinish: null, dataDate: '2026-03-13', varianceDays: null, criticalCount: 0, percentComplete: 0, calendars: [], defaultCalendarId: null, warnings: [], planId: null, projectType: null, region: null, grossSqft: null, options: o,
+    })
+    await db.createSchedule(schedule('s1', options)); await db.createSchedule(schedule('s2', null))
+    expect((await db.getScheduleById('s1', u.orgId))!.options).toEqual(options)
+    expect((await db.getScheduleById('s2', u.orgId))!.options).toBeNull()
+    const act = (id: string, scheduleId: string, x: object = {}) => ({
+      id, scheduleId, activityId: id, name: id, wbs: '', duration: 1.25, remainingDuration: 1.25, percentComplete: 0, earlyStart: null, earlyFinish: null, lateStart: null, lateFinish: null, actualStart: null, actualFinish: null,
+      baselineStart: null, baselineFinish: null, totalFloat: 2.38, freeFloat: 0.01, isCritical: false, status: 'not_started' as const, activityType: 'task' as const, ...x,
+    })
+    const exact = {
+      durationMinutes: 600, remainingMinutes: 599, actualStartAt: '2026-03-02T08:00', actualFinishAt: '2026-03-03T10:00', constraintAt: '2026-03-02T08:00', constraint2Type: 'FNLT', constraint2Date: '2026-04-01', constraint2At: '2026-04-01T17:00',
+      suspendDate: '2026-03-02', resumeDate: '2026-03-09T08:00', externalEarlyStart: '2026-03-02T08:00', externalLateFinish: '2026-04-01T17:00', wbsId: 'w2',
+    }
+    await db.createActivities([act('a', 's1', exact), act('b', 's1'), act('old', 's2')])
+    const [a, b] = await db.getActivities('s1')
+    expect(a).toMatchObject({ ...exact, totalFloat: 2.38, freeFloat: 0.01, duration: 1.25 })
+    expect(Object.keys(exact).map(k => b[k as keyof typeof b])).toEqual(Object.keys(exact).map(() => null))
+    await db.createRelationships([{ id: 'r1', scheduleId: 's1', predecessorId: 'a', successorId: 'b', type: 'FS', lag: 7, lagMinutes: 10080, lagCalendar: '24h' }, { id: 'r2', scheduleId: 's1', predecessorId: 'a', successorId: 'b', type: 'SS', lag: 0 }])
+    expect((await db.getRelationships('s1')).map(r => [r.lagMinutes, r.lagCalendar])).toEqual([[10080, '24h'], [null, null]])
+    const nodes = [{ id: 'w1', parentId: null, code: 'P', name: 'Project' }, { id: 'w2', parentId: 'w1', code: 'P.1', name: 'Level 1' }]
+    await db.saveScheduleWbs('s1', u.orgId, nodes)
+    expect(await db.getScheduleWbs('s1', u.orgId)).toEqual(nodes)
+    expect(await db.getScheduleWbs('s1', 'org_other')).toEqual([])
+    await db.closePool()
+  }, 60_000)
 })

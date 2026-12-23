@@ -185,3 +185,21 @@ describe('time impact analysis engine', () => {
     expect(runTia(network({ activities: acts }), event(one('F1', 5, 'A', 'B'))).result.concurrency.flags).toEqual([])
   })
 })
+
+describe('two relationships between the same pair (SS + FF)', () => {
+  const pair = (types: [Relationship['type'], number][]): Fragnet => ({
+    activities: [{ code: 'X1', name: 'Added survey', duration: 4 }],
+    relationships: [...types.map(([type, lag]) => ({ from: 'A', to: 'X1', type, lag })), { from: 'X1', to: 'B', type: 'FS', lag: 0 }],
+  })
+  it('is accepted, and both ties set the dates', () => {
+    // A runs 01/05 to 01/16. SS + 2 alone starts X1 on 01/07; FF + 2 holds its finish to 01/20.
+    const { result } = runTia(network(), event(pair([['SS', 2], ['FF', 2]])))
+    expect(result.validation.errors).toEqual([])
+    expect(result.fragnet[0]).toMatchObject({ start: '2026-01-15', finish: '2026-01-20' })
+    expect(runTia(network(), event(pair([['SS', 2]]))).result.fragnet[0]).toMatchObject({ start: '2026-01-07', finish: '2026-01-12' })
+    expect(runTia(network(), event(pair([['SS', 12], ['FF', 0]]))).result.fragnet[0].start).toBe('2026-01-21')
+  })
+  it('two of the same type are refused, whatever their lags, naming the type', () => {
+    expect(validateFragnet(pair([['FS', 0], ['FS', 3]]), network()).errors).toContain('Relationship A → X1 (FS) is listed twice.')
+  })
+})

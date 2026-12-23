@@ -1,7 +1,7 @@
 // Shared result type for all schedule-file parsers, plus small helpers the parsers share.
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ConstraintType, ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import type { ConstraintType, ProgressMode, ScheduleOptions, WbsNode, WorkCalendar } from '@/lib/planning/types'
 import type { EmbeddedBaseline } from '@/lib/analysis/baseline'
 import type { ResourceData } from '@/lib/planning/resource-types'
 import type { ExceptionReport } from './exceptions'
@@ -40,6 +40,13 @@ export interface ParsedSchedule {
   sourceTables?: string[]
   /** P6 only: the file's out-of-sequence progress option (SCHEDOPTIONS); null when absent or "Actual Dates" */
   progressMode?: ProgressMode | null
+  /**
+   * How the schedule is to be calculated: timeUnit 'minute' when the activities carry minutes and the
+   * calendars their working periods, the file's lag calendar and critical definition, and the exact data date.
+   */
+  options?: ScheduleOptions | null
+  /** The file's work breakdown structure (Activity.wbsId names a node) */
+  wbsNodes?: WbsNode[]
   /** The file was written by RunF9's own exporter (a re-import of RunF9 output, not a project record) */
   runf9Export?: boolean
   /** P6 only: the project baseline exported in the same file (per-activity baseline by activity id) */

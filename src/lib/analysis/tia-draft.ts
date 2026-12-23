@@ -176,7 +176,7 @@ export function finalizeModelDraft(p: ModelDraft, chunks: RetrievedChunk[], net:
     if (from === to) continue
     const fromNew = codes.includes(from), toNew = codes.includes(to)
     if (!fromNew && !toNew) { warnings.push(`Left out the tie ${from} → ${to}: it links two existing activities; a fragnet only adds ties to its own activities.`); continue }
-    const key = `${from}>${to}`
+    const key = `${from}>${to}|${t.type}`
     if (seen.has(key)) continue
     seen.add(key)
     const lag = Math.round(t.lagDays)

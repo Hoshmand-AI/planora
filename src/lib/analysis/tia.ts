@@ -20,14 +20,16 @@
 
 import { createHash } from 'crypto'
 import type { Activity, Relationship } from '@/lib/db'
-import type { CpmResult, LinkType, ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import type { CpmResult, LinkType, ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
+import { lagCalendarText } from '@/lib/planning/cpm-input'
 import { contractTarget, FINISH_DATE_CONSTRAINTS } from '@/lib/planning/contract-target'
 import { analyzeSchedule, type ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { fmtDate } from '@/lib/format'
 
-export const TIA_ENGINE = 'runf9-tia/1'
+// 2: the CPM's late dates, FF leads and work with only SS / SF successors were corrected, and schedules can run to the minute.
+export const TIA_ENGINE = 'runf9-tia/2'
 
 export const RESPONSIBILITIES = ['owner', 'contractor', 'third_party', 'force_majeure', 'unassigned'] as const
 export type Responsibility = typeof RESPONSIBILITIES[number]
@@ -85,6 +87,8 @@ export interface TiaNetwork {
   dataDate: string | null
   mustFinishBy: string | null
   progressMode: ProgressMode
+  /** The schedule's calculation options (Schedule.options); none = whole days */
+  options?: ScheduleOptions | null
   /** Contract milestone the scheduler designated (id or code); null = picked automatically */
   finishMilestoneId?: string | null
   basis?: 'submitted' | 'scenario'
@@ -301,8 +305,9 @@ export function validateFragnet(fragnet: Fragnet, net: Pick<TiaNetwork, 'schedul
     const from = fFrom ? fragId(fFrom) : eFrom!.id
     const to = fTo ? fragId(fTo) : eTo!.id
     if (from === to) { errors.push(`Relationship ${label}: an activity cannot be its own predecessor.`); continue }
-    const key = `${from}>${to}`
-    if (seen.has(key)) { errors.push(`Relationship ${label} is listed twice.`); continue }
+    // As P6: one relationship of each type between two activities (SS + FF is how overlapping work is tied).
+    const key = `${from}>${to}|${r.type}`
+    if (seen.has(key)) { errors.push(`Relationship ${label} (${r.type}) is listed twice.`); continue }
     seen.add(key)
     if (eTo && !isOpen(eTo)) {
       warnings.push(`Relationship ${label}: ${eTo.activityId} is complete, so the fragnet cannot delay it; the tie is ignored (completed work is not moved).`)
@@ -389,7 +394,7 @@ interface Side {
 function recalc(net: TiaNetwork, activities: Activity[], relationships: Relationship[], finishMilestoneId: string | null | undefined): Side {
   const done = completeSchedule({
     activities, relationships, calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
-    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode,
+    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, options: net.options,
   })
   const analysis = analyzeSchedule({
     activities: done.activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm,
@@ -453,13 +458,18 @@ function steps(s: Side, ids: string[]): PathStep[] {
 
 /* ─── Inputs fingerprint ────────────────────────────── */
 
+const EXACT_FIELDS = ['durationMinutes', 'remainingMinutes', 'actualStartAt', 'actualFinishAt', 'constraintAt', 'constraint2Type', 'constraint2Date', 'constraint2At', 'resumeDate', 'externalEarlyStart', 'externalLateFinish'] as const
+const exactValues = (a: Activity) => Object.fromEntries(EXACT_FIELDS.filter(k => a[k] != null).map(k => [k, a[k]]))
+
 /** The canonical calculation inputs: everything that can change a number in the result, nothing else. */
 export function tiaInputs(net: TiaNetwork, event: Pick<TiaEventInput, 'eventStart' | 'eventEnd' | 'fragnet'>, previous?: TiaPrevious | null) {
   const acts = net.activities.map(a => ({
     id: a.id, code: a.activityId, type: a.activityType, mk: a.milestoneKind ?? null, d: a.duration, rd: a.remainingDuration, st: a.status,
     as: a.actualStart, af: a.actualFinish, cal: a.calendarId ?? null, ct: a.constraintType ?? null, cd: a.constraintDate ?? null, bf: a.baselineFinish,
+    // Exact values, only where the schedule has them, so the fingerprint of an older analysis does not change.
+    ...exactValues(a),
   })).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
-  const rels = net.relationships.map(r => [r.predecessorId, r.successorId, r.type, r.lag] as const)
+  const rels = net.relationships.map(r => [r.predecessorId, r.successorId, r.type, r.lag, ...(r.lagMinutes != null || r.lagCalendar ? [r.lagMinutes ?? '', r.lagCalendar ?? ''] : [])])
     .sort((x, y) => (x.join('|') < y.join('|') ? -1 : x.join('|') > y.join('|') ? 1 : 0))
   const prev = previous ? {
     id: previous.scheduleId, dd: previous.dataDate,
@@ -467,7 +477,7 @@ export function tiaInputs(net: TiaNetwork, event: Pick<TiaEventInput, 'eventStar
   } : null
   return {
     engine: TIA_ENGINE,
-    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0 },
+    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0, ...(net.options ? { options: net.options } : {}) },
     calendars: [...net.calendars].sort((a, b) => a.id.localeCompare(b.id)), defaultCalendarId: net.defaultCalendarId,
     network: { activities: sha(canonical(acts)), relationships: sha(canonical(rels)) },
     fragnet: {
@@ -619,7 +629,7 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     `Update analysed: ${net.scheduleName} (${net.version}), data date ${fmtDate(net.dataDate)}, ${update.basis === 'scenario' && update.editsApplied ? `with ${update.editsApplied} RunF9 edit${update.editsApplied === 1 ? '' : 's'} applied (a what-if scenario)` : 'as submitted'}.`,
     `The fragnet (${v.activities.length} activit${v.activities.length === 1 ? 'y' : 'ies'}, ${v.relationships.length} relationship${v.relationships.length === 1 ? '' : 's'}) is inserted as modelled by the user; durations, logic and lags are the user's.`,
     'Fragnet work cannot start before the data date; completed activities and actual dates are not moved.',
-    `Recalculated with RunF9's CPM: ${net.progressMode === 'retained' ? 'retained logic' : 'progress override'} for out-of-sequence progress; relationship lags on the predecessor's calendar; float in work days of each activity's own calendar.`,
+    `Recalculated with RunF9's CPM: ${net.progressMode === 'retained' ? 'retained logic' : 'progress override'} for out-of-sequence progress; relationship lags on ${lagCalendarText(net.options)}; float in work days of each activity's own calendar.`,
     `Calendars: ${cals.map(c => c.name).join(', ')} (default ${defCal.name}); fragnet activities use ${[...new Set(v.activities.map(a => calOf(a.calendarId).name))].join(', ') || defCal.name}.`,
     mand
       ? `Mandatory constraints (MSO/MFO) are honoured as scheduled and relaxed for the logic-driven dates; ${mand} overrule${mand === 1 ? 's' : ''} logic in this update, so both dates are reported.`

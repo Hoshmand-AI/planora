@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { MIGRATIONS, LATEST_MIGRATION, checksum } from './migrations'
-import type { Answer, GeneratedSchedule, Question, WorkCalendar } from '@/lib/planning/types'
+import type { Answer, GeneratedSchedule, LagCalendar, Question, ScheduleOptions, WbsNode, WorkCalendar } from '@/lib/planning/types'
+import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { BaselineMeta } from '@/lib/analysis/baseline'
 import { asExceptionReport, type ExceptionReport } from '@/lib/parsers/exceptions'
@@ -313,6 +314,8 @@ export interface Schedule {
   baselineMeta?: BaselineMeta | null
   /** What the importer saw but did not map, converted or defaulted (src/lib/parsers/exceptions.ts); null for older uploads */
   importExceptions?: ExceptionReport | null
+  /** How the schedule is calculated (time unit, lag calendar, critical definition, exact data date); null = whole days, as before */
+  options?: ScheduleOptions | null
 }
 
 function rowToSchedule(row: Record<string, unknown>): Schedule {
@@ -336,6 +339,7 @@ function rowToSchedule(row: Record<string, unknown>): Schedule {
     baselineScheduleId: (row.baseline_schedule_id as string) ?? null,
     baselineMeta: (row.baseline_meta as BaselineMeta) ?? null,
     importExceptions: asExceptionReport(row.import_exceptions),
+    options: scheduleOptionsFrom(row.schedule_options),
   }
 }
 
@@ -364,11 +368,11 @@ export async function getScheduleById(id: string, orgId: string): Promise<Schedu
 
 export async function createSchedule(s: Schedule): Promise<Schedule> {
   await initSchema()
-  await query(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+  await query(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id,schedule_options)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
     [s.id, s.userId, s.orgId, s.name, s.version, s.sourceType, s.fileName, s.uploadedAt, s.activityCount, s.relationshipCount, s.projectStart, s.projectFinish, s.dataDate, s.varianceDays, s.criticalCount, s.percentComplete,
       JSON.stringify(s.calendars), s.defaultCalendarId, JSON.stringify(s.warnings), s.planId, s.projectType, s.region, s.grossSqft,
-      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null])
+      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null, s.options ? JSON.stringify(s.options) : null])
   return s
 }
 
@@ -546,7 +550,23 @@ export interface Activity {
   category?: string | null
   /** Source-system id (P6 task_id, MSP UID) used to resolve relationships */
   sourceId?: string | null
+  /** Exact values the file gives in hours or minutes (working minutes on the activity's calendar); null = use the days */
+  durationMinutes?: number | null; remainingMinutes?: number | null
+  /** The dates above with their time of day (yyyy-mm-ddTHH:MM); they count only while they fall on the same day */
+  actualStartAt?: string | null; actualFinishAt?: string | null; constraintAt?: string | null
+  /** P6 secondary constraint */
+  constraint2Type?: string | null; constraint2Date?: string | null; constraint2At?: string | null
+  /** Suspended work: when it stopped and when the remaining duration resumes (may carry a time) */
+  suspendDate?: string | null; resumeDate?: string | null
+  /** Dates given by other projects: P6 external early start / external late finish (may carry a time) */
+  externalEarlyStart?: string | null; externalLateFinish?: string | null
+  /** Node of the file's WBS (getScheduleWbs) */
+  wbsId?: string | null
 }
+
+const numOrNull = (v: unknown) => (v == null ? null : Number(v))
+/** Minutes are stored whole. */
+const wholeOrNull = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? null : Math.round(v))
 
 function rowToActivity(row: Record<string, unknown>): Activity {
   return {
@@ -559,6 +579,11 @@ function rowToActivity(row: Record<string, unknown>): Activity {
     milestoneKind: row.milestone_kind === 'start' || row.milestone_kind === 'finish' ? row.milestone_kind : null,
     calendarId: (row.calendar_id as string) ?? null, constraintType: (row.constraint_type as string) ?? null, constraintDate: (row.constraint_date as string) ?? null,
     category: (row.category as string) ?? null, sourceId: (row.source_id as string) ?? null,
+    durationMinutes: numOrNull(row.duration_minutes), remainingMinutes: numOrNull(row.remaining_minutes),
+    actualStartAt: (row.actual_start_at as string) ?? null, actualFinishAt: (row.actual_finish_at as string) ?? null, constraintAt: (row.constraint_at as string) ?? null,
+    constraint2Type: (row.constraint2_type as string) ?? null, constraint2Date: (row.constraint2_date as string) ?? null, constraint2At: (row.constraint2_at as string) ?? null,
+    suspendDate: (row.suspend_date as string) ?? null, resumeDate: (row.resume_date as string) ?? null,
+    externalEarlyStart: (row.external_early_start as string) ?? null, externalLateFinish: (row.external_late_finish as string) ?? null, wbsId: (row.wbs_id as string) ?? null,
   }
 }
 
@@ -595,24 +620,42 @@ export async function setActivityCategory(orgId: string, scheduleId: string, act
 export async function createActivities(activities: Activity[]): Promise<void> {
   await initSchema()
   await bulkInsert('activities',
-    ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind'],
-    activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null]))
+    ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind',
+      'duration_minutes', 'remaining_minutes', 'actual_start_at', 'actual_finish_at', 'constraint_at', 'constraint2_type', 'constraint2_date', 'constraint2_at', 'suspend_date', 'resume_date', 'external_early_start', 'external_late_finish', 'wbs_id'],
+    activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null,
+      wholeOrNull(a.durationMinutes), wholeOrNull(a.remainingMinutes), a.actualStartAt ?? null, a.actualFinishAt ?? null, a.constraintAt ?? null, a.constraint2Type ?? null, a.constraint2Date ?? null, a.constraint2At ?? null, a.suspendDate ?? null, a.resumeDate ?? null, a.externalEarlyStart ?? null, a.externalLateFinish ?? null, a.wbsId ?? null]))
 }
 
 export interface Relationship {
   id: string; scheduleId: string; predecessorId: string; successorId: string; type: 'FS' | 'SS' | 'FF' | 'SF'; lag: number
+  /** The exact lag in minutes of the calendar lags are counted on; null = use the days */
+  lagMinutes?: number | null
+  /** This relationship's own lag calendar, over the schedule's option */
+  lagCalendar?: LagCalendar | null
 }
 
 export async function getRelationships(scheduleId: string): Promise<Relationship[]> {
   await initSchema()
   const res = await query('SELECT * FROM relationships WHERE schedule_id=$1', [scheduleId])
-  return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, predecessorId: row.predecessor_id, successorId: row.successor_id, type: row.type, lag: Number(row.lag) }))
+  return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, predecessorId: row.predecessor_id, successorId: row.successor_id, type: row.type, lag: Number(row.lag), lagMinutes: numOrNull(row.lag_minutes), lagCalendar: (row.lag_calendar as LagCalendar) ?? null }))
 }
 
 export async function createRelationships(rels: Relationship[]): Promise<void> {
   await initSchema()
-  await bulkInsert('relationships', ['id', 'schedule_id', 'predecessor_id', 'successor_id', 'type', 'lag'],
-    rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag]))
+  await bulkInsert('relationships', ['id', 'schedule_id', 'predecessor_id', 'successor_id', 'type', 'lag', 'lag_minutes', 'lag_calendar'],
+    rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag, wholeOrNull(r.lagMinutes), r.lagCalendar ?? null]))
+}
+
+/** The file's work breakdown structure, kept beside the schedule (lists do not load it). */
+export async function saveScheduleWbs(scheduleId: string, orgId: string, nodes: WbsNode[]): Promise<void> {
+  await initSchema()
+  await query(`INSERT INTO schedule_wbs (schedule_id, org_id, nodes) VALUES ($1,$2,$3)
+    ON CONFLICT (schedule_id) DO UPDATE SET nodes=EXCLUDED.nodes WHERE schedule_wbs.org_id=EXCLUDED.org_id`, [scheduleId, orgId, JSON.stringify(nodes)])
+}
+export async function getScheduleWbs(scheduleId: string, orgId: string): Promise<WbsNode[]> {
+  await initSchema()
+  const res = await query('SELECT nodes FROM schedule_wbs WHERE schedule_id=$1 AND org_id=$2', [scheduleId, orgId])
+  return (res.rows[0]?.nodes as WbsNode[]) ?? []
 }
 
 /* ─── Edits to uploaded schedules (override layer) and risk inputs ── */

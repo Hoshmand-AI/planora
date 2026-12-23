@@ -89,6 +89,13 @@ describe('TIA fragnet draft from a change document', () => {
     expect(d.warnings.some(w => w.includes('links two existing activities'))).toBe(true)
   })
 
+  it('keeps an SS + FF pair between the same two activities, and drops an exact repeat', () => {
+    const tie = (from: string, to: string, type: string, lagDays = 0) => ({ from, to, type, lagDays, reason: '' })
+    const d = finalizeModelDraft(proposal({ ties: [tie('A1010', 'N1', 'SS', 2), tie('A1010', 'N1', 'FF', 2), tie('A1010', 'N1', 'SS', 2), tie('N1', 'N2', 'FS'), tie('N2', 'A1020', 'FS')] } as never), co, net, 'Change Order 004')
+    expect(d.fragnet.relationships.map(r => r.type)).toEqual(['SS', 'FF', 'FS', 'FS'])
+    expect(d.validation.errors).toEqual([])
+  })
+
   it('reports validation errors (e.g. no tie out) instead of hiding them', () => {
     const d = finalizeModelDraft(proposal({ ties: [{ from: 'A1010', to: 'N1', type: 'FS', lagDays: 0, reason: '' }, { from: 'N1', to: 'N2', type: 'FS', lagDays: 0, reason: '' }] }), co, net, 'Change Order 004')
     expect(d.validation.errors.length).toBeGreaterThan(0)

@@ -2,7 +2,7 @@
 // computed CPM and total float. Population conventions match DCMA (src/lib/analysis/dcma.ts):
 // "scheduled" = not WBS summary and not level of effort; "open" = scheduled and not complete.
 
-import type { AnalyzableActivity, CpmLink, CpmResult } from '@/lib/planning/types'
+import type { AnalyzableActivity, ConstraintType, CpmLink, CpmResult } from '@/lib/planning/types'
 import { runCpm } from '@/lib/planning/cpm'
 import { isValidDate, toDayNumber } from '@/lib/planning/calendar'
 import { isCompleteActivity, normalizeConstraintType, scheduleToCpmInput } from '@/lib/analysis/dcma'
@@ -34,6 +34,11 @@ export interface Network {
   isComplete: (a: AnalyzableActivity) => boolean
   hardConstraint: (a: AnalyzableActivity) => string | null
   code: (id: string) => string
+}
+
+/** An activity's constraints, the secondary one included, as canonical types. */
+export function constraintsOf(a: AnalyzableActivity): { type: ConstraintType; date: string | null }[] {
+  return [a.constraint, a.constraint2].flatMap(k => { const type = normalizeConstraintType(k?.type); return type ? [{ type, date: k!.date ?? null }] : [] })
 }
 
 export function buildNetwork(input: StandardsInput): Network {
@@ -79,7 +84,7 @@ export function buildNetwork(input: StandardsInput): Network {
     input, every, byId, all, open, openIds, links, rawLinks: s.links, preds, succs,
     startId: start?.id ?? null, finishId: finish?.id ?? null,
     cpm, totalFloat, isComplete: isCompleteActivity,
-    hardConstraint: a => { const t = normalizeConstraintType(a.constraint?.type); return t && HARD_CONSTRAINTS.has(t) ? t : null },
+    hardConstraint: a => constraintsOf(a).find(k => HARD_CONSTRAINTS.has(k.type))?.type ?? null,
     code: id => byId.get(id)?.code ?? id,
   }
 }

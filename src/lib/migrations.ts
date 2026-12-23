@@ -1072,6 +1072,37 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS program_items_program_idx ON program_items(org_id, program_id, created_at);
     `,
   },
+  {
+    id: 31, name: 'precise_schedule_data',
+    sql: `
+    -- What a schedule file says beyond whole days, so RunF9 can calculate it to the minute: durations and
+    -- lags in working minutes, times of day on dates, a second constraint, suspend / resume and external
+    -- dates, and how the file wants to be calculated (schedule_options: time unit, lag calendar, critical
+    -- definition, exact data date). Every column is nullable: a schedule stored before this has none of it
+    -- and keeps its whole-day calculation. The WBS tree has its own table so schedule lists do not load it.
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS duration_minutes INTEGER;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS remaining_minutes INTEGER;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS actual_start_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS actual_finish_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint2_type TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint2_date TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS constraint2_at TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS suspend_date TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS resume_date TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS external_early_start TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS external_late_finish TEXT;
+    ALTER TABLE activities ADD COLUMN IF NOT EXISTS wbs_id TEXT;
+    ALTER TABLE relationships ADD COLUMN IF NOT EXISTS lag_minutes INTEGER;
+    ALTER TABLE relationships ADD COLUMN IF NOT EXISTS lag_calendar TEXT;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS schedule_options JSONB;
+    CREATE TABLE IF NOT EXISTS schedule_wbs (
+      schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+      org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      nodes JSONB NOT NULL DEFAULT '[]'::jsonb
+    );
+    `,
+  },
 ]
 
 export function checksum(m: Migration): string {

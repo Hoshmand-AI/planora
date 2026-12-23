@@ -20,7 +20,7 @@
 // Shares the labor premium ranges with recovery.ts so the trade-offs read the same way.
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ProgressMode, WorkCalendar } from './types'
+import type { ProgressMode, ScheduleOptions, WorkCalendar } from './types'
 import type { ContractTarget } from './contract-target'
 import { completeSchedule } from './complete-schedule'
 import { applyScheduleEdits, remainingOf, type ScheduleEditChange } from './uploaded-edits'
@@ -36,6 +36,8 @@ export interface NetworkInput {
   dataDate: string | null
   mustFinishBy: string | null
   progressMode: ProgressMode
+  /** The schedule's calculation options (Schedule.options) */
+  options?: ScheduleOptions | null
   /** The contract milestone and the date it must meet (service.contractTarget); none = the project finish */
   contract?: ContractTarget | null
   /** Facility type (wording of overlap options) */
@@ -49,6 +51,8 @@ export interface NetworkOutcome {
   /** Lowest total float on open work (work days); null without logic */
   minFloat: number | null
   longestPath: string[]
+  /** Every activity on a driving path (tied branches included) */
+  longestPathSet: string[]
   /** Early finish per activity id */
   earlyFinish: Record<string, string>
 }
@@ -126,14 +130,14 @@ export function evaluateNetwork(net: NetworkInput, changes: ScheduleEditChange[]
     : { activities: net.activities, relationships: net.relationships }
   const done = completeSchedule({
     activities: edited.activities, relationships: edited.relationships, calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
-    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode,
+    projectStart: net.projectStart, projectFinish: null, dataDate: net.dataDate, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, options: net.options,
   })
-  if (!done.cpm) return { finish: done.projectFinish, measured: done.projectFinish, minFloat: null, longestPath: [], earlyFinish: {} }
+  if (!done.cpm) return { finish: done.projectFinish, measured: done.projectFinish, minFloat: null, longestPath: [], longestPathSet: [], earlyFinish: {} }
   const open = done.activities.filter(a => a.activityType !== 'summary' && a.activityType !== 'loe' && a.status !== 'complete' && !a.actualFinish && done.cpm!.times[a.id])
   const minFloat = open.length ? Math.min(...open.map(a => done.cpm!.times[a.id].totalFloat)) : null
   const finish = done.projectFinish ?? done.cpm.logicFinish
   const measured = measureId ? finishOf(done, measureId) ?? finish : finish
-  return { finish, measured, minFloat, longestPath: done.cpm.longestPath, earlyFinish: Object.fromEntries(Object.entries(done.cpm.times).map(([id, t]) => [id, t.earlyFinish])) }
+  return { finish, measured, minFloat, longestPath: done.cpm.longestPath, longestPathSet: done.cpm.longestPathSet ?? done.cpm.longestPath, earlyFinish: Object.fromEntries(Object.entries(done.cpm.times).map(([id, t]) => [id, t.earlyFinish])) }
 }
 
 /** Walk back from `to` through the logic: at each step the open predecessor that finishes latest. */

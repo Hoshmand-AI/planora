@@ -7,7 +7,7 @@ import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions } from '@/lib/db'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs } from '@/lib/db'
 import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile } from '@/lib/parsers'
@@ -23,6 +23,7 @@ import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 import { analyzableFromDb, basisFrom, basisLabel, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
+import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import { PROJECT_TYPES, projectTypeError } from '@/lib/planning/types'
 import { fmtDate, fmtDay } from '@/lib/format'
 import { decideHistory, inheritSeriesProfile, progressModeWarning, resolveProgressMode, seriesDataDateWarning } from '@/lib/planning/upload-rules'
@@ -131,7 +132,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
   // the import exception counts, not the full report (GET ?id= returns it).
   const schedules = (await getSchedules(ctx.orgId)).map(s => ({ ...s, importExceptions: undefined, importExceptionSummary: s.importExceptions ? summarizeExceptions(s.importExceptions) : null }))
     .map(s => s.analysis
-      ? { ...s, analysis: { ...s.analysis, longestPath: [], logicDates: undefined, drivingPath: undefined, recalc: s.analysis.recalc ? { ...s.analysis.recalc, samples: [] } : null } }
+      ? { ...s, analysis: { ...s.analysis, longestPath: [], longestPathSet: undefined, logicDates: undefined, drivingPath: undefined, recalc: s.analysis.recalc ? { ...s.analysis.recalc, samples: [] } : null } }
       : s)
   return NextResponse.json({ schedules })
 })
@@ -266,12 +267,13 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // dates of not-started work (src/lib/analysis/baseline.ts).
     const baselineMeta: BaselineMeta = { embedded: parsed.embeddedBaseline ?? null, fileTargets: assessFileTargets(parsed.activities) }
 
+    const options = scheduleOptionsFrom(parsed.options)
     // Recalculate the network (never trust header dates or stored float) and analyze it.
     const reportedFinish = parsed.projectFinish
     const completed = completeSchedule({
       activities: parsed.activities, relationships: parsed.relationships, calendars: parsed.calendars, defaultCalendarId: parsed.defaultCalendarId,
       projectStart: parsed.projectStart, projectFinish: parsed.projectFinish, dataDate: parsed.dataDate,
-      mustFinishBy: parsed.mustFinishBy ?? null, progressMode,
+      mustFinishBy: parsed.mustFinishBy ?? null, progressMode, options,
     })
     parsed.activities = completed.activities
     parsed.projectStart = completed.projectStart
@@ -349,6 +351,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       region: profile.region,
       grossSqft: profile.grossSqft,
       workspaceId,
+      options,
     })
     const meta = { classification: classificationInput, uploadOrigin: originInput, runf9Export, historyOverride: history.historyOverride }
     await updateScheduleMeta(schedule.id, ctx.orgId, meta)
@@ -362,6 +365,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
 
     if (parsed.activities.length > 0) await createActivities(parsed.activities)
     if (parsed.relationships.length > 0) await createRelationships(parsed.relationships)
+    if (parsed.wbsNodes?.length) await saveScheduleWbs(schedule.id, ctx.orgId, parsed.wbsNodes)
     // Keep the original file for chain of custody (its SHA-256 is also in the audit log).
     await saveScheduleFile({ scheduleId: schedule.id, orgId: ctx.orgId, fileName: file.name, sha256, content: bytes, kept, from: source.from })
 
