@@ -172,6 +172,18 @@ export function compileMinuteCalendar(cal: WorkCalendar): MinuteCalendar {
   return compiled
 }
 
+/**
+ * Where a date given without a time falls: for a start, when that day's work begins (or 00:00 when nothing is
+ * worked); for a finish, when it ends, which is the next day's 00:00 for work up to midnight or a day off.
+ * The calculation and the exports both use it, so a date written with its time means the same instant.
+ */
+export function dayEdge(day: number, c: CompiledCalendar, edge: 'start' | 'finish'): number {
+  const from = day * MINUTES_PER_DAY, to = from + MINUTES_PER_DAY
+  if (edge === 'start') { const first = c.next(from); return first < to ? first : from }
+  const last = c.prev(to - 1) + 1
+  return last > from ? last : to
+}
+
 /** Average working minutes of a work day on this calendar: one shift. */
 export const workMinutesPerDay = (cal: WorkCalendar): number => compileMinuteCalendar(cal).perWorkDay
 

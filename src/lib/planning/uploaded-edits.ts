@@ -9,7 +9,8 @@
 //   duration     — remaining duration of an open activity (not started: original = remaining)
 //   link_set     — add a relationship, or change the type/lag of an existing one (same pred/succ)
 //   link_remove  — delete a relationship
-//   constraint   — set or clear an activity's primary constraint
+//   constraint   — set an activity's primary constraint (its second one stays, unless the new one is of the same
+//                  type and so replaces it), or clear both
 //   progress     — actual start (and actual finish) reported in RunF9 between uploads
 // Pure: no database access, so it is unit tested with the CPM.
 
@@ -59,7 +60,14 @@ const CSTR = new Set<string>(CONSTRAINT_TYPES)
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
 const isoDay = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))
 const linkText = (type: string, lag: number) => `${type}${lag ? ` ${lag > 0 ? '+' : ''}${lag}d` : ''}`
-const cstrText = (t?: string | null, d?: string | null) => (t && d ? `${t} ${d}` : 'none')
+type Constrained = Pick<Activity, 'constraintType' | 'constraintDate' | 'constraint2Type' | 'constraint2Date'>
+/** An activity's constraints in words, both when it has two: "SNET 2026-01-06 and FNLT 2026-01-08"; null without any. */
+export function constraintText(a: Constrained): string | null {
+  const one = (t?: string | null, d?: string | null) => (t && d ? `${t} ${d}` : null)
+  const first = one(a.constraintType, a.constraintDate), second = one(a.constraint2Type, a.constraint2Date)
+  if (first && second) return `${first} and ${second}${a.constraintType === 'MSO' || a.constraintType === 'MFO' ? ' (not used beside a mandatory constraint)' : ''}`
+  return first ?? second
+}
 
 /** Why a new relationship is left out when it would close a loop (see revertLoopError). */
 const LOOP_NOTE = 'This relationship would create a logic loop, so it is not applied.'
@@ -135,12 +143,13 @@ export function applyScheduleEdits(activities: Activity[], relationships: Relati
       const a = byId.get(c.activityId)
       const label = `${name(c.activityId)}: constraint`
       if (!a || !isWork(a)) { skip(label, 'The activity is no longer in this schedule.'); continue }
-      const before = cstrText(a.constraintType, a.constraintDate)
+      const before = constraintText(a) ?? 'none'
       a.constraintType = c.constraint?.type ?? null
       a.constraintDate = c.constraint?.date ?? null
       a.constraintAt = null
+      if (!c.constraint || c.constraint.type === a.constraint2Type) a.constraint2Type = a.constraint2Date = a.constraint2At = null
       edited.add(a.id)
-      applied.push({ ...e, label, before, after: cstrText(a.constraintType, a.constraintDate), status: 'applied' })
+      applied.push({ ...e, label, before, after: constraintText(a) ?? 'none', status: 'applied' })
     } else if (c.kind === 'progress') {
       const a = byId.get(c.activityId)
       const label = `${name(c.activityId)}: progress`
@@ -245,7 +254,7 @@ export function validateEditChange(raw: unknown, activities: Activity[], relatio
       const a = work(b.activityId, 'activity')
       if (typeof a === 'string') return { error: a }
       if (b.constraint === null || b.constraint === undefined || (typeof b.constraint === 'object' && !(b.constraint as Record<string, unknown>).type)) {
-        if (!a.constraintType) return { error: `${a.activityId} has no constraint to clear.` }
+        if (!a.constraintType && !a.constraint2Type) return { error: `${a.activityId} has no constraint to clear.` }
         return { change: { kind: 'constraint', activityId: a.id, constraint: null } }
       }
       const c = b.constraint as Record<string, unknown>

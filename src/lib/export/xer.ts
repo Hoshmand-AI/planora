@@ -14,11 +14,11 @@
 import type { CpmResult, GeneratedSchedule, LagCalendar, LinkType, ConstraintType, ProgressMode, WorkCalendar, WorkPeriod } from '@/lib/planning/types'
 import { buildWbs } from './wbs'
 import { isCp1252 } from '@/lib/parsers/xer-codec'
-import { xerCalendarTimes } from '@/lib/parsers/xer-parser'
+import { xerCalendarTimes, xerWorkCalendar } from '@/lib/parsers/xer-parser'
 import { readXer } from '@/lib/parsers/xer-reader'
 import { isoAt } from '@/lib/parsers/p6-common'
-import { isMinutePrecise } from '@/lib/planning/cpm-input'
-import { datedPeriods, exactDurations, exactTimes, hoursText, lagCalendarFor, lagMinutesOn, lagOptionOf, stamp, weekPeriods, dayOfFinish, type ExactTimes } from './exact'
+import { isMinutePrecise, normalizeConstraintType } from '@/lib/planning/cpm-input'
+import { datedPeriods, edgeStamp, exactDurations, exactTimes, hoursText, lagCalendarFor, lagMinutesOn, lagOptionOf, stamp, weekPeriods, dayOfFinish, type ExactTimes } from './exact'
 import { xerResourceTables } from './resources'
 
 const PRED: Record<LinkType, string> = { FS: 'PR_FS', SS: 'PR_SS', FF: 'PR_FF', SF: 'PR_SF' }
@@ -206,7 +206,13 @@ export function exportXer(s: GeneratedSchedule, projectName: string, opts: { exp
     const x = minute ? exactTimes(tm) : null, d = minute ? exactDurations(a, cal) : null
     const at = (day: string | null | undefined, exact: string | null | undefined, edge: 'start' | 'finish') =>
       (minute ? xerDate(stamp(day, exact, cal, a.type === 'milestone' ? msKind : edge)) : dt(day, edge === 'start' ? '08:00' : fin))
-    const constraintAt = (k: typeof a.constraint) => (!k ? '' : xerDate(stamp(k.date, k.at, cal, FINISH_CSTR.has(k.type) ? 'finish' : 'start')))
+    // Without a time of its own a constraint is written at the instant the calculation takes it for; a milestone is one moment, whatever the type.
+    const instant = a.type === 'milestone' || (d && !d.original && !d.remaining && !a.actualStart) ? msKind : null
+    const constraintAt = (k: typeof a.constraint) => {
+      if (!k) return ''
+      const edge = instant ?? (FINISH_CSTR.has(k.type) ? 'finish' : 'start')
+      return xerDate(minute && k.at?.slice(0, 10) !== k.date.slice(0, 10) ? edgeStamp(k.date, cal, edge) : stamp(k.date, k.at, cal, edge))
+    }
     // P6 writes where the remaining work begins as the early start of started work, never its actual start.
     const early = active ? tm?.remainingStart ?? tm?.earlyStart : tm?.earlyStart
     const es = x ? xerDate(active ? x.resume ?? x.es : x.es) : dt(early, '08:00'), ef = x ? xerDate(x.ef) : dt(tm?.earlyFinish, fin)
@@ -300,7 +306,10 @@ export function xerUpdatesFrom(activities: { id: string; sourceId?: string | nul
 
 /** Edits made in RunF9, keyed by P6 task_id, to write into the original XER (durations in work days). */
 export interface XerEdits {
-  tasks: Map<string, { remainingDays?: number; originalDays?: number; constraint?: { type: ConstraintType; date: string } | null; progress?: { actualStart: string; actualFinish: string | null } }>
+  tasks: Map<string, { remainingDays?: number; originalDays?: number; constraint?: { type: ConstraintType; date: string } | null
+    /** The second constraint goes too when both were cleared, or a new first one of its type replaced it (every type set, in order) */
+    clearSecond?: boolean; setTypes?: ConstraintType[]
+    progress?: { actualStart: string; actualFinish: string | null } }>
   setLinks: { pred: string; succ: string; type: LinkType; lagDays: number }[]
   removeLinks: { pred: string; succ: string }[]
   /**
@@ -333,7 +342,11 @@ export function xerEditsFrom(activities: { id: string; sourceId?: string | null;
       else if (c.kind === 'duration') {
         cur.remainingDays = c.remaining
         if (byId.get(c.activityId!)?.status !== 'in_progress') cur.originalDays = c.remaining
-      } else cur.constraint = c.constraint ?? null
+      } else {
+        cur.constraint = c.constraint ?? null
+        if (c.constraint) cur.setTypes = [...(cur.setTypes ?? []), c.constraint.type]
+        else cur.clearSecond = true
+      }
       tasks.set(t, cur)
     } else if (c.kind === 'link_set' || c.kind === 'link_remove') {
       const pred = src(c.predecessorId), succ = src(c.successorId)
@@ -351,11 +364,14 @@ export function xerEditsFrom(activities: { id: string; sourceId?: string | null;
  * open activities, and RunF9's forecast as the project's scheduled finish. Every other table, row
  * and field (including the file's own time of day on unchanged dates) is written back exactly as read.
  * With `opts.edits`, the edits made in RunF9 are written in too: progress (actual dates and status), durations (target/remaining hours),
- * primary constraints, and TASKPRED rows changed, removed or added.
+ * constraints, and TASKPRED rows changed, removed or added.
  */
 export function exportXerFromOriginal(original: string, updates: Map<string, XerTaskUpdate>, opts: { forecastFinish?: string | null; edits?: XerEdits | null; progressMode?: ProgressMode | null; lagCalendar?: LagCalendar | null } = {}): string {
   const { tables, decimal } = readXer(original)
   const cal = new Map((tables['CALENDAR'] || []).map(c => [c['clndr_id'], xerCalendarTimes(c)]))
+  // A schedule calculated to the minute: dates typed in RunF9 go in at the instant the calculation took them for.
+  const minute = [...updates.values()].some(u => u.exact)
+  const workCal = new Map((tables['CALENDAR'] || []).map(c => [c['clndr_id'], xerWorkCalendar(c)]))
   const edits = opts.edits && (opts.edits.tasks.size || opts.edits.setLinks.length || opts.edits.removeLinks.length || opts.edits.linkOps?.length) ? opts.edits : null
   const projOfTasks = new Set<string>()
   for (const t of tables['TASK'] || []) if (updates.has(t['task_id']) && t['proj_id']) projOfTasks.add(t['proj_id'])
@@ -406,6 +422,17 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
       } else if (first >= 0) fates[first] = 'remove'
       else pendingAdds.delete(key)
     }
+  }
+  /** Activities with a predecessor once the edits are in (a task without duration is then a finish milestone, else a start one). */
+  const hasPred = new Set<string>()
+  if (minute && edits) {
+    const nth = new Map<string, number>()
+    for (const p of tables['TASKPRED'] || []) {
+      const key = linkKey(p['pred_task_id'] || '', p['task_id'] || ''), n = nth.get(key) ?? 0
+      nth.set(key, n + 1)
+      if (rowFate.get(key)?.[n] !== 'remove' && updates.has((p['pred_task_id'] || '').trim())) hasPred.add((p['task_id'] || '').trim())
+    }
+    for (const l of pendingAdds.values()) hasPred.add(l.succ)
   }
   const rowSeen = new Map<string, number>()
   let nextPredId = Math.max(0, ...(tables['TASKPRED'] || []).map(p => Number(p['task_pred_id']) || 0)) + 1
@@ -470,11 +497,16 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
       const c = cal.get(get('clndr_id').trim()) || cal.get(projCal.get(get('proj_id').trim()) || '') || cal.get(defaultCal || '')
       const finish = c?.finish || '17:00', hpd = c?.hoursPerDay || 8
       if (te) {
+        const wc = minute ? workCal.get(get('clndr_id').trim()) || workCal.get(projCal.get(get('proj_id').trim()) || '') || workCal.get(defaultCal || '') : undefined
+        /** An edited date at the time its day's work starts or ends on this activity's calendar; a milestone is one moment, whichever date it carries. */
+        const typed = (iso: string, edge: 'start' | 'finish', moment: 'start' | 'finish' | null) => (wc ? xerDate(edgeStamp(iso, wc, moment ?? edge)) : null)
+        const kind = get('task_type').trim() === 'TT_Mile' ? 'start' as const : get('task_type').trim() === 'TT_FinMile' ? 'finish' as const : null
         if (te.progress) {
           const startTime = get('task_type').trim() === 'TT_FinMile' ? finish : c?.start || '08:00'
-          set('act_start_date', withDate(get('act_start_date'), te.progress.actualStart, startTime))
+          // A start the file already had is not the edit's to change.
+          if (!minute || !get('act_start_date').trim()) set('act_start_date', typed(te.progress.actualStart, 'start', kind) ?? withDate(get('act_start_date'), te.progress.actualStart, startTime))
           if (te.progress.actualFinish) {
-            set('act_end_date', withDate(get('act_end_date'), te.progress.actualFinish, finish))
+            set('act_end_date', typed(te.progress.actualFinish, 'finish', kind) ?? withDate(get('act_end_date'), te.progress.actualFinish, finish))
             set('status_code', 'TK_Complete'); set('remain_drtn_hr_cnt', '0')
             if (idx.has('phys_complete_pct')) set('phys_complete_pct', '100')
           } else if (get('status_code').trim() === 'TK_NotStart') set('status_code', 'TK_Active')
@@ -484,7 +516,11 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
         if (te.constraint !== undefined) {
           set('cstr_type', te.constraint ? CSTR[te.constraint.type] : '')
           const atStart = !!te.constraint && ['SNET', 'SNLT', 'SO', 'MSO'].includes(te.constraint.type)
-          set('cstr_date', te.constraint ? `${te.constraint.date} ${atStart ? c?.start || '08:00' : finish}` : '')
+          const none = (f: string) => !(parseFloat(get(f).replace(',', '.')) > 0)
+          const moment = kind ?? (none('target_drtn_hr_cnt') && none('remain_drtn_hr_cnt') && !get('act_start_date').trim() ? (hasPred.has(get('task_id').trim()) ? 'finish' : 'start') : null)
+          set('cstr_date', te.constraint ? typed(te.constraint.date, atStart ? 'start' : 'finish', moment) ?? `${te.constraint.date} ${atStart ? c?.start || '08:00' : finish}` : '')
+          const second = normalizeConstraintType(get('cstr_type2'))
+          if (te.clearSecond || (second && te.setTypes?.includes(second))) { set('cstr_type2', ''); set('cstr_date2', '') }
         }
       }
       if (!u || get('status_code').trim() === 'TK_Complete') return [te ? cols.join('\t') : line]

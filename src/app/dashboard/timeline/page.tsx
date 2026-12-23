@@ -16,7 +16,7 @@ interface ActivityData {
   isCritical: boolean; status: string; activityType: string; wbs: string
   actualStart?: string | null; actualFinish?: string | null
   baselineStart?: string | null; baselineFinish?: string | null
-  constraintType?: string | null; constraintDate?: string | null
+  constraintType?: string | null; constraintDate?: string | null; constraint2Type?: string | null; constraint2Date?: string | null
 }
 
 type Progress = 'not_started' | 'in_progress' | 'complete'
@@ -356,6 +356,7 @@ function Detail({ a, onClose }: { a: ActivityData; onClose: () => void }) {
   ]
   if (a.baselineFinish) rows.push(['Baseline finish', fmtDate(a.baselineFinish)])
   if (a.constraintType) rows.push(['Constraint', `${a.constraintType}${a.constraintDate ? ` ${fmtDate(a.constraintDate)}` : ''}`])
+  if (a.constraint2Type) rows.push(['Second constraint', `${a.constraint2Type}${a.constraint2Date ? ` ${fmtDate(a.constraint2Date)}` : ''}`])
   return (
     <aside aria-label={`Activity ${a.activityId}`}
       className="rise-in fixed inset-x-0 bottom-0 z-40 max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-warm-200 bg-white p-5 shadow-[0_-16px_40px_-20px_rgba(29,33,37,0.35)] lg:static lg:z-auto lg:max-h-none lg:w-[320px] lg:flex-shrink-0 lg:rounded-2xl lg:border lg:shadow-none lg:sticky lg:top-4 mb-16 md:mb-0">

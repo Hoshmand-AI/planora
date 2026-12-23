@@ -4,7 +4,7 @@ import { api, body as readBody } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { addScheduleEdits, revertScheduleEdit } from '@/lib/db'
 import { loadScheduleData } from '@/lib/planning/service'
-import { applyScheduleEdits, reasonError, revertLoopError, validateEditChange, type ScheduleEdit } from '@/lib/planning/uploaded-edits'
+import { applyScheduleEdits, constraintText, reasonError, revertLoopError, validateEditChange, type ScheduleEdit } from '@/lib/planning/uploaded-edits'
 
 // Edits build the what-if scenario, so this route always works on it (validation against the edited
 // network, forecasts with the edits). The schedule as submitted is unchanged and stays the default
@@ -108,7 +108,7 @@ function summary(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>
     // Pick list for the edit form: open work activities with what an edit would change.
     activities: data.activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone').map(a => ({
       id: a.id, code: a.activityId, name: a.name, type: a.activityType, status: a.status,
-      remaining: a.status === 'in_progress' ? a.remainingDuration : a.duration, constraint: a.constraintType ? `${a.constraintType} ${a.constraintDate ?? ''}`.trim() : null,
+      remaining: a.status === 'in_progress' ? a.remainingDuration : a.duration, constraint: constraintText(a),
     })),
     relationships: data.relationships.map(r => ({ predecessorId: r.predecessorId, successorId: r.successorId, type: r.type, lag: r.lag })),
   }

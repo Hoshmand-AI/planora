@@ -480,6 +480,9 @@ export function readXerTables(content: string): Record<string, Row[]> {
   return readXer(content).tables
 }
 
+/** A P6 calendar row as the calendar the import schedules on. */
+export const xerWorkCalendar = (c: Row): WorkCalendar => parseCalendarRow(c, null, null)
+
 /** A P6 calendar row's hours per day and the time of day work starts and ends (from clndr_data). */
 export function xerCalendarTimes(c: Row): { hoursPerDay: number; start: string; finish: string } {
   const cal = parseCalendarRow(c, null, null)

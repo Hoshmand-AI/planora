@@ -2,7 +2,7 @@
 // minute: the calendars' own working periods, durations and float in minutes, dates with their time.
 
 import type { CpmTimes, GeneratedSchedule, LagCalendar, PlanActivity, PlanLink, WorkCalendar, WorkPeriod } from '@/lib/planning/types'
-import { CALENDAR_24H, compileMinuteCalendar, defaultPeriods, instantText, MINUTES_PER_DAY, timedInstant } from '@/lib/planning/minute-calendar'
+import { CALENDAR_24H, compileMinuteCalendar, dayEdge, defaultPeriods, instantText, MINUTES_PER_DAY, timedInstant } from '@/lib/planning/minute-calendar'
 import { toDayNumber } from '@/lib/planning/calendar'
 
 /** The working periods of each weekday (index 0 = Sunday), as the calculation reads them. */
@@ -30,6 +30,9 @@ export function stamp(day: string | null | undefined, at: string | null | undefi
   const t = m.prev(n + MINUTES_PER_DAY - 1) + 1
   return t <= n ? `${iso}T17:00` : t >= n + MINUTES_PER_DAY ? `${iso}T23:59` : instantText(t)
 }
+
+/** A date given without a time, at the instant the calculation takes it for (dayEdge): work that ends at midnight is the next day's 00:00. */
+export const edgeStamp = (day: string, c: WorkCalendar, edge: 'start' | 'finish'): string => instantText(dayEdge(toDayNumber(day.slice(0, 10)), compileMinuteCalendar(c), edge))
 
 /** The day a finish is shown on: work that ends at midnight ended that day, not the next. */
 export const dayOfFinish = (at: string): string => instantText(timedInstant(at)! - 1).slice(0, 10)

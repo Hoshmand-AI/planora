@@ -81,7 +81,7 @@
 
 import type { ConstraintType, CpmActivity, CpmConstraint, CpmInput, CpmLink, CpmLinkFloat, CpmResult, CpmTimes, WorkCalendar } from '@/lib/planning/types'
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber, type CompiledCalendar } from '@/lib/planning/calendar'
-import { CALENDAR_24H, compileMinuteCalendar, instantText, MINUTES_PER_DAY, timedInstant, type MinuteCalendar } from '@/lib/planning/minute-calendar'
+import { CALENDAR_24H, compileMinuteCalendar, dayEdge, instantText, MINUTES_PER_DAY, timedInstant, type MinuteCalendar } from '@/lib/planning/minute-calendar'
 
 /** A constraint with a usable date: the instants it means for a start and for a finish. */
 interface Held { type: ConstraintType; s: number; e: number; k: CpmConstraint }
@@ -206,8 +206,7 @@ export function runCpm(input: CpmInput): CpmResult {
     const t = exactOf(date, at)
     if (t !== null) return t
     // No time given: the start of that day's work, or of the day itself when nothing is worked.
-    const first = c ? c.next(n * size) : n * size
-    return first < (n + 1) * size ? first : n * size
+    return c ? dayEdge(n, c, 'start') : n * size
   }
   /** A date as the instant something finishes. */
   const endOf = (date: string, at?: string | null, c?: CompiledCalendar): number => {
@@ -215,8 +214,7 @@ export function runCpm(input: CpmInput): CpmResult {
     if (!minute || Number.isNaN(n)) return n + 1
     const t = exactOf(date, at)
     if (t !== null) return t
-    const last = c ? c.prev((n + 1) * size - 1) + 1 : n * size
-    return last > n * size ? last : (n + 1) * size
+    return c ? dayEdge(n, c, 'finish') : (n + 1) * size
   }
   /** The ISO day an instant's unit falls on. */
   const iso = (t: number) => fromDayNumber(Math.floor(t / size))

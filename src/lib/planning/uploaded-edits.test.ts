@@ -280,3 +280,50 @@ describe('reports and quality guidance for uploads', () => {
     expect(plain.actions.some(a => a.kind === 'recovery')).toBe(false)
   })
 })
+
+describe('an activity with two constraints', () => {
+  // A1050 gets Start On or After 05/04 and Finish On or Before 05/06; the second one alone gives negative float.
+  const lines = xer.split(/\r?\n/), head = lines.findIndex((l, i) => l.startsWith('%F') && lines[i - 1] === '%T\tTASK')
+  const cols = lines[head].split('\t')
+  const file = (first: string) => lines.map((l, i) => {
+    if (i < head || !(i === head || (l.startsWith('%R') && l.split('\t')[cols.indexOf('task_code')] !== undefined && i < lines.findIndex((x, k) => k > head && x.startsWith('%T'))))) return l
+    if (i === head) return [...cols, 'cstr_type2', 'cstr_date2'].join('\t')
+    const c = l.split('\t'); while (c.length < cols.length) c.push('')
+    const own = c[cols.indexOf('task_code')] === 'A1050'
+    if (own) { c[cols.indexOf('cstr_type')] = first; c[cols.indexOf('cstr_date')] = first && '2026-05-04 07:00' }
+    return [...c, ...(own ? ['CS_MEOB', '2026-05-06 17:00'] : ['', ''])].join('\t')
+  }).join('\r\n')
+  const both = file('CS_MSOA'), only = file('')
+  const run = (text: string, constraints: Extract<ScheduleEditChange, { kind: 'constraint' }>['constraint'][]) => {
+    const { p, net } = load(text), id = code(p.activities, 'A1050').id
+    const r = recalc(net, constraints.map(constraint => edit({ kind: 'constraint', activityId: id, constraint })))
+    const out = readXerTables(exportXerFromOriginal(text, xerUpdatesFrom(r.done.activities, r.done.cpm!), { edits: xerEditsFrom(r.done.activities, r.applied) }))['TASK'].find(t => t['task_code'] === 'A1050')!
+    return { r, p, net, a: code(r.done.activities, 'A1050'), out }
+  }
+  it('clearing takes both away, in the text, the calculation and the XER', () => {
+    const before = run(both, []), after = run(both, [null])
+    expect(before.a.totalFloat).toBeLessThan(0)
+    expect(after.r.applied[0]).toMatchObject({ before: 'SNET 2026-05-04 and FNLT 2026-05-06', after: 'none' })
+    expect(after.a).toMatchObject({ constraintType: null, constraint2Type: null, constraint2Date: null, constraint2At: null })
+    expect(after.a.totalFloat).toBeGreaterThan(before.a.totalFloat)
+    expect([after.out['cstr_type'], after.out['cstr_type2'], after.out['cstr_date2']]).toEqual(['', '', ''])
+  })
+  it('a second constraint on its own can be cleared; with none there is nothing to clear', () => {
+    const one = run(only, [])
+    expect(validateEditChange({ kind: 'constraint', activityId: 'A1050', constraint: null }, one.p.activities, one.p.relationships)).toHaveProperty('change')
+    const after = run(only, [null])
+    expect(after.r.applied[0]).toMatchObject({ before: 'FNLT 2026-05-06', after: 'none' })
+    expect(validateEditChange({ kind: 'constraint', activityId: 'A1050', constraint: null }, after.r.activities, after.p.relationships)).toMatchObject({ error: expect.stringMatching(/no constraint to clear/) })
+  })
+  it('a new first constraint keeps the second one and says so', () => {
+    const { r, out } = run(both, [{ type: 'SNET', date: '2026-05-11' }])
+    expect(r.applied[0].after).toBe('SNET 2026-05-11 and FNLT 2026-05-06')
+    expect([out['cstr_type'], out['cstr_type2']]).toEqual(['CS_MSOA', 'CS_MEOB'])
+    expect(run(both, [{ type: 'MSO', date: '2026-05-11' }]).r.applied[0].after).toBe('MSO 2026-05-11 and FNLT 2026-05-06 (not used beside a mandatory constraint)')
+  })
+  it('one of the same type as the second replaces it, also when it is changed again', () => {
+    const { r, out } = run(both, [{ type: 'FNLT', date: '2026-07-01' }, { type: 'SNET', date: '2026-05-05' }])
+    expect(r.applied.map(e => e.after)).toEqual(['FNLT 2026-07-01', 'SNET 2026-05-05'])
+    expect([out['cstr_type'], out['cstr_type2']]).toEqual(['CS_MSOA', ''])
+  })
+})
