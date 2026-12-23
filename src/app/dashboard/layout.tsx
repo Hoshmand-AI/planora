@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import type { ScheduleOptions } from '@/lib/planning/types'
 import { fmtDate } from '@/lib/format'
+import { onePerProject, toldApartBy } from '@/lib/project-id'
 import { siteCaptureEnabled } from '@/lib/site/capture'
 import { Logo } from '@/components/Logo'
 import { useLayoutTitle } from '@/components/usePageTitle'
@@ -42,7 +43,7 @@ import { useBringUpToDate } from '@/components/useBringUpToDate'
 /* ─── Types ─────────────────────────────────────────── */
 interface User     { id: string; email: string; name: string; plan: string; role?: string }
 interface Schedule {
-  id: string; name: string; version: string; activityCount: number
+  id: string; name: string; version: string; activityCount: number; relationshipCount: number
   uploadedAt: string; varianceDays: number | null; criticalCount: number
   percentComplete: number; sourceType: string
   projectStart: string | null; projectFinish: string | null; dataDate: string | null
@@ -508,8 +509,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const openUploadHere = () => openUpload(inProject && selectedSchedule && selectedSchedule.sourceType !== 'generated' ? { id: selectedSchedule.id, name: selectedSchedule.name, projectCode: selectedSchedule.projectCode } : null)
   const openProjectList = () => { setProjectFilter(''); setShowScheduleList(true) }
   // Sidebar: the five most recent projects (one entry per project, its latest upload); two projects can carry one name
-  const recent = schedules.filter(s => s.sourceType !== 'generated')
-    .filter((s, i, all) => all.findIndex(x => x.name === s.name && (x.projectCode ?? '') === (s.projectCode ?? '')) === i).slice(0, 5)
+  const recent = onePerProject(schedules.filter(s => s.sourceType !== 'generated')).slice(0, 5)
   const sourceLabel = (t: string) => ({ p6_xer: 'P6', p6_xml: 'P6 XML', ms_xml: 'MS Project', pdf: 'PDF', excel: 'Excel', csv: 'CSV', word: 'Word', powerpoint: 'PowerPoint', generated: 'Built in RunF9' } as Record<string, string>)[t] || t
 
   return (
@@ -557,11 +557,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     <ul aria-label="Recent projects" className="mt-1 mb-2 ml-[38px] flex flex-col">
                       {recent.map(s => {
                         const here = inProject && selectedSchedule?.id === s.id
+                        const by = toldApartBy(s, recent)
                         return (
                           <li key={s.id}>
                             <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)} aria-current={here ? 'page' : undefined}
                               className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>
-                              {s.name}{s.projectCode && recent.some(x => x.id !== s.id && x.name === s.name) && <span className="block truncate text-caption font-normal text-warm-600"><span className="sr-only">Project ID </span>{s.projectCode}</span>}</Link>
+                              {s.name}{(by.projectCode || by.dataDate) && <span className="block truncate text-caption font-normal text-warm-600">{by.projectCode && <><span className="sr-only">Project ID </span>{by.projectCode}</>}{by.projectCode && by.dataDate && ' · '}{by.dataDate && `data date ${fmtDate(by.dataDate)}`}</span>}</Link>
                           </li>
                         )
                       })}
@@ -712,7 +713,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                               ]} />
                             </div>
                           )}
-                          {selectedSchedule.sourceType !== 'generated' && <div className="hidden md:block"><ExportMenu key={selectedSchedule.id} scheduleId={selectedSchedule.id} classification={selectedSchedule.classification ?? null} editsCount={Number((metrics as Record<string, unknown> | null)?.editsCount ?? 0)} /></div>}
+                          {selectedSchedule.sourceType !== 'generated' && <div className="hidden md:block"><ExportMenu key={selectedSchedule.id} scheduleId={selectedSchedule.id} classification={selectedSchedule.classification ?? null} hasLogic={selectedSchedule.relationshipCount !== 0} editsCount={Number((metrics as Record<string, unknown> | null)?.editsCount ?? 0)} /></div>}
                           {/* On a phone, one tap from any page of the project starts a capture. */}
                           {captureOn && <button type="button" onClick={addCapture} aria-label="New site capture" className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-warm-300 bg-white text-ink"><Camera size={16} aria-hidden="true" /></button>}
                           <MoreMenu label="More actions for this project" items={[

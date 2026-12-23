@@ -56,6 +56,13 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   const busy = !!phase
+  // The button that was pressed goes away or is switched off, and the keyboard with it. It moves to the heading of each
+  // new step, which says what is asked now, and waits on the dialog while a file is sent, so Escape keeps closing it.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const step = done ?? questions
+  const shown = useRef(step)
+  useEffect(() => { if (busy) heading.current?.closest<HTMLElement>('[role="dialog"]')?.focus() }, [busy])
+  useEffect(() => { if (shown.current !== step) { shown.current = step; heading.current?.focus() } }, [step])
 
   /** Sends what is pending; the server answers with the import, or with what it needs to know first. */
   const send = async () => {
@@ -128,7 +135,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
       <div className="md:hidden w-10 h-1 bg-warm-300 rounded-full mx-auto mb-4 -mt-2" />
 
       <div className="flex items-center justify-between mb-5">
-        <h2 id="upload-dialog-h" className="text-heading font-semibold text-ink">{done ? (done.duplicate ? 'RunF9 already has this file' : 'Schedule imported') : questions ? 'Before it is imported' : target ? 'Upload a schedule update' : 'Upload a schedule'}</h2>
+        <h2 id="upload-dialog-h" ref={heading} tabIndex={-1} className="text-heading font-semibold text-ink focus:outline-none">{done ? (done.duplicate ? 'RunF9 already has this file' : 'Schedule imported') : questions ? 'Before it is imported' : target ? 'Upload a schedule update' : 'Upload a schedule'}</h2>
         <button type="button" onClick={onClose} aria-label="Close" className="text-warm-600 hover:text-ink"><X size={18} /></button>
       </div>
 

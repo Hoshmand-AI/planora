@@ -136,7 +136,7 @@ export function EditsPanel({ scheduleId, canEdit, onChanged, refreshKey }: { sch
   const applied = data.edits
   return (
     <div className="space-y-4 text-body text-warm-700">
-      <p className="text-warm-600">Edits change RunF9&apos;s copy of this schedule only; the uploaded file is kept unchanged. Each edit is recalculated with the full network, recorded with its reason in the audit log, and included in exports and reports.</p>
+      <p className="text-warm-600">Edits change RunF9&apos;s copy of this schedule only; the uploaded file is kept unchanged. Each edit is recalculated with the full network, recorded with its reason in the audit log, and included in exports when you choose With RunF9 edits. Reports and the monthly update package are always as submitted.</p>
       {applied.length === 0 ? <p>No edits yet.</p> : (
         <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Edits made in RunF9"><table className="w-full text-body [&_th]:text-caption"><caption className="text-left font-semibold text-ink mb-1">{applied.length} edit{applied.length === 1 ? '' : 's'} made in RunF9 · forecast finish {fmtDate(data.forecastFinish)}{ofWhom(data)}</caption>
           <thead><tr><th className={th}>Change</th><th className={th}>Before</th><th className={th}>After</th><th className={th}>Reason</th><th className={th}>By</th>{canEdit && data.editable && <th className={th}><span className="sr-only">Revert</span></th>}</tr></thead>
