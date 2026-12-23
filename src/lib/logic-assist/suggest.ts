@@ -279,6 +279,8 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       if (P.cls.confidence < 0.6 || S.cls.confidence < 0.6) continue
       // The firm's own habit is not "out of sequence".
       if (firm.has(`${P.cls.stage}>${S.cls.stage}`)) continue
+      // Finishes and MEP trim-out share the same weeks (grid before fixtures, flooring before plumbing trim): either order is normal.
+      if ((P.cls.stage === 'finishes' && S.cls.stage === 'mepTrim') || (P.cls.stage === 'mepTrim' && S.cls.stage === 'finishes')) continue
       const back = stageDistance(S.cls.stage, P.cls.stage)
       const loc = P.loc.key && S.loc.key && P.loc.key !== S.loc.key
       if (back === null || back > 3 || loc) continue

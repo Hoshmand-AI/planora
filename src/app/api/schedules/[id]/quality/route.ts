@@ -3,7 +3,8 @@ import { api } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { getDataQuestionResponses, getReviewState, getScheduleById, saveDataQuestionResponse } from '@/lib/db'
 import { checkInputs } from '@/lib/analysis/input-checks'
-import { basisFrom, basisLabel, basisWarning, loadScheduleData } from '@/lib/planning/service'
+import { analyzableFromDb, basisFrom, basisLabel, basisWarning, loadScheduleData } from '@/lib/planning/service'
+import { offenderDetails, offendingLinks } from '@/lib/analysis/offender-details'
 import { guidanceFor } from '@/lib/analysis/dcma-guidance'
 import { assessScheduleDcma } from '@/lib/planning/dcma-service'
 
@@ -22,7 +23,10 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     ...guidanceFor(c, { generated: false, uploadedRecoveryHref: data.cpm && schedule.sourceType !== 'generated' ? `/dashboard/tools?schedule=${encodeURIComponent(schedule.id)}#recovery` : undefined }),
     decision: byId.get(`dcma:${c.id}`) ?? null,
   }))
+  const links = offendingLinks(activities, relationships)
+  const named = [...dcma.checks.flatMap(c => c.offenders), ...Object.values(links).flat().flatMap(l => [l.from, l.to])]
   return NextResponse.json({
+    offenders: offenderDetails(activities, named), offendingLinks: links,
     basis: data.basis, basisLabel: basisLabel(data.basis, data.editsApplied), editsApplied: data.editsApplied,
     basisNote: basisWarning(data.basis, data.editsApplied),
     guidance,

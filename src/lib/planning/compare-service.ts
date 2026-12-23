@@ -9,7 +9,8 @@ import type { loadScheduleData } from './service'
 
 export type LoadedUpdate = NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>
 
-const side = (d: LoadedUpdate): CompareSide => ({
+/** One update as the compare engine reads it. */
+export const compareSide = (d: LoadedUpdate): CompareSide => ({
   schedule: { id: d.schedule.id, name: d.schedule.name, version: d.schedule.version, dataDate: d.schedule.dataDate, forecastFinish: d.analysis.forecastFinish, projectKey: d.schedule.projectKey ?? null },
   // File to file: a change of the file's own target dates (re-baselined in P6) still shows.
   activities: d.fileActivities, relationships: d.relationships, longestPath: d.analysis.longestPathSet ?? d.analysis.longestPath,
@@ -23,5 +24,5 @@ const windowUpdate = (d: LoadedUpdate): WindowUpdate => ({ schedule: d.schedule,
 export function comparePair(before: LoadedUpdate, after: LoadedUpdate): ScheduleComparison {
   let window: WindowRow | null = null
   try { window = analyzeWindow(windowUpdate(before), windowUpdate(after)) } catch { window = null }
-  return compareSchedules(side(before), side(after), { window })
+  return compareSchedules(compareSide(before), compareSide(after), { window })
 }

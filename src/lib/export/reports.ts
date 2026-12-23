@@ -28,6 +28,7 @@ import type { ReviewState } from '@/lib/analysis/review'
 import { reviewMarkdown } from '@/lib/analysis/review'
 import { provenanceMarkdown, type Provenance } from './provenance'
 import { evmMarkdown, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
+import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { fileBaselineLabel } from '@/lib/analysis/baseline'
 
@@ -85,13 +86,17 @@ export function baselineLine(r: Pick<ReportInput, 'analysis' | 'activities'> & {
 function statusSection(r: ReportInput): string[] {
   const { analysis: an, schedule: s } = r
   const fm = an.finishMilestone
+  const pos = finishPosition(an)
   return [
     `**Status: ${STATUS[an.status] ?? an.status}.** ${an.statusReasons.join(' ') || (an.status === 'no_baseline' ? 'No negative float and no overruled constraints, but there is no baseline and no required finish to measure the forecast against.' : 'No negative float, no overruled constraints and no slip against the baseline.')}`,
     '',
     table(['Item', 'Value'], [
       ['Baseline', baselineLine(r).replace(/^Baseline:\s*/, '')],
       ['Data date', d(s.dataDate)],
-      ['Forecast finish (RunF9 recalculation)', `${d(an.forecastFinish)}${an.forecastBasis === 'logic' ? ' (logic-driven)' : ''}`],
+      // The milestone's forecast first, with the required date and the days measured on it; the last activity is named apart.
+      [pos.separate ? `${pos.finished ? 'Finished' : 'Forecast finish'}: ${measuredName(pos.measured)}` : 'Forecast finish (RunF9 recalculation)', `${d(pos.forecast)}${(pos.separate ? fm?.basis : an.forecastBasis) === 'logic' ? ' (logic-driven)' : ''}`],
+      ...(pos.separate ? [[`Last activity${pos.lastActivity ? `: ${measuredName(pos.lastActivity)}` : ''}`, `${d(pos.projectFinish)}${pos.lastAfterRequired ? `, ${pos.lastAfterRequired} calendar days after the Must Finish By` : ''}`]] : []),
+      ...(pos.required ? [[`Required date (${pos.required.source})`, d(pos.required.date)], [`${pos.finished ? 'Finish' : 'Forecast'} against the required date (calendar days, + = late)`, signed(pos.daysLate)]] : []),
       ...(an.scheduledFinish && an.logicFinish && an.scheduledFinish !== an.logicFinish
         ? [[FINISH_LABELS.scheduled, d(an.scheduledFinish)], [FINISH_LABELS.logic, d(an.logicFinish)]]
         : []),
@@ -131,6 +136,8 @@ function forecastOf(r: ReportInput, a: Activity): { start: string | null; finish
  * finish milestone) the required finish the file imposes (P6 Must Finish By).
  */
 function contractOf(r: ReportInput, m: Activity): { label: string; date: string } | null {
+  const pos = r.analysis.finishMilestone?.id === m.id ? finishPosition(r.analysis) : null
+  if (pos?.required?.entered) return { label: 'Required date entered in RunF9', date: pos.required.date }
   if (m.constraintType && m.constraintDate) return { label: m.constraintType, date: m.constraintDate }
   if (r.analysis.mustFinishBy && r.analysis.finishMilestone?.id === m.id) return { label: 'Must Finish By', date: r.analysis.mustFinishBy }
   return null
@@ -201,15 +208,16 @@ function criticalPath(r: ReportInput): string[] {
   const preds = new Map<string, Relationship[]>()
   for (const rel of r.relationships) preds.set(rel.successorId, [...(preds.get(rel.successorId) || []), rel])
   const lf = r.linkFloat ?? null
-  const relFloat = (rel: Relationship) => lf?.find(x => x.from === rel.predecessorId && x.to === rel.successorId && x.type === rel.type)?.freeFloat ?? null
+  // How far the link is from moving its successor: 0 when it drives, an overrun first of all.
+  const relGap = (rel: Relationship) => { const l = lf?.find(x => x.from === rel.predecessorId && x.to === rel.successorId && x.type === rel.type); return l ? (l.gap > 0 ? l.gap : Math.min(0, l.freeFloat)) : 1e9 }
   const fmtRel = (p: Relationship) => `${p.type}${p.lag ? ` ${p.lag > 0 ? '+' : ''}${p.lag}d` : ''}`
   // The relationship that actually drives each path activity: the one from the previous activity on
-  // the path; with several between the same pair, the one with the least relationship free float.
+  // the path; with several between the same pair, the one that drives, else the closest to it.
   const linkInto = (a: Activity, i: number) => {
     const prev = i > 0 ? path[i - 1] : null
     const cands = (preds.get(a.id) || []).filter(x => prev && x.predecessorId === prev.id)
     if (!cands.length) return i === 0 ? 'start' : '—'
-    const best = [...cands].sort((x, y) => (relFloat(x) ?? 1e9) - (relFloat(y) ?? 1e9))[0]
+    const best = [...cands].sort((x, y) => relGap(x) - relGap(y))[0]
     return fmtRel(best)
   }
   const branches = drivingBranches(r, path)
@@ -238,7 +246,7 @@ function criticalPath(r: ReportInput): string[] {
           k ? `**${k.type} ${d(k.date)}: ${flagText(k)}**` : a.constraintType ? `${a.constraintType} ${d(a.constraintDate)}` : '']
       })), '',
     ...(path.some(a => forecastOf(r, a).logic) ? ['_Start/finish: the logic-driven date where an overruled mandatory constraint on or upstream of the activity holds the scheduled date (shown after it)._', ''] : []),
-    '## 3. All driving branches to the finish (relationship free float 0)',
+    '## 3. All driving branches to the finish',
     ...(branches ? [
       branches.ties.length
         ? `${branches.links.length} driving relationships reach the finish; ${branches.ties.length} ${branches.ties.length === 1 ? 'activity is' : 'activities are'} driven by more than one tied predecessor (${branches.ties.slice(0, 8).map(x => x.activityId).join(', ')}${branches.ties.length > 8 ? ` and ${branches.ties.length - 8} more` : ''}), so at least ${branches.parallel} tied branches drive the finish. Shortening one tied branch alone does not move the finish.`
@@ -254,7 +262,7 @@ function criticalPath(r: ReportInput): string[] {
 }
 
 /**
- * Every driving relationship (relationship free float <= 0) leading back from the end of the driving
+ * Every driving relationship (the engine's test, or overrun where a mandatory constraint holds the successor) leading back from the end of the driving
  * path, so tied parallel branches show instead of one arbitrarily chosen chain.
  */
 export function drivingBranches(r: Pick<ReportInput, 'activities' | 'relationships' | 'linkFloat'>, path: Activity[]) {
@@ -263,7 +271,7 @@ export function drivingBranches(r: Pick<ReportInput, 'activities' | 'relationshi
   const byId = new Map(r.activities.map(a => [a.id, a]))
   const rels = new Map(r.relationships.map(x => [`${x.predecessorId}|${x.successorId}|${x.type}`, x]))
   const into = new Map<string, CpmLinkFloat[]>()
-  for (const l of lf) if (l.freeFloat <= 0) into.set(l.to, [...(into.get(l.to) || []), l])
+  for (const l of lf) if (l.driving || l.freeFloat < 0) into.set(l.to, [...(into.get(l.to) || []), l])
   const onPath = new Set(path.map(a => a.id))
   const seen = new Set<string>()
   const queue = [path[path.length - 1].id]

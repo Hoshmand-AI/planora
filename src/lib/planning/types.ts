@@ -169,7 +169,18 @@ export interface CpmInput {
 }
 
 /** Relationship free float: work days (predecessor calendar) the predecessor can slip before the link moves its successor; <= 0 = driving */
-export interface CpmLinkFloat { from: string; to: string; type: CpmLink['type']; lag: number; freeFloat: number; freeFloatMinutes?: number }
+export interface CpmLinkFloat {
+  from: string; to: string; type: CpmLink['type']; lag: number
+  /** Work days on the PREDECESSOR's calendar between the link's bound and the successor's date. Not a test for driving: across calendars a driving link can have some, and an idle one none */
+  freeFloat: number
+  freeFloatMinutes?: number
+  /** The link alone puts the successor's early date where it is (the same test the longest path uses); false where a mandatory constraint sets the date */
+  driving: boolean
+  /** Work days on the SUCCESSOR's calendar the link can move before it reaches the successor's date: 0 when it drives or overruns it, else at least 1 */
+  gap: number
+  /** Which of several driving links the longest path follows: the lowest (least total float, then the latest finish) */
+  order: number
+}
 
 export interface CpmTimes {
   earlyStart: string
@@ -749,6 +760,8 @@ export interface AnalyzableSchedule {
   /** The schedule's own progress mode and calculation options, so checks recalculate it as the main calculation does */
   progressMode?: ProgressMode | null
   options?: ScheduleOptions | null
+  /** Required date of the finish milestone entered in RunF9; it wins over every date in the file */
+  enteredRequired?: string | null
   /** Contract/finish milestone the scheduler designated (activity id or code) */
   finishMilestoneId?: string | null
   /**

@@ -1,3 +1,4 @@
+import { finishFacts, finishPosition } from '@/lib/analysis/finish-position'
 import { Activity, Relationship, Schedule } from '@/lib/db'
 import { chat, llmStatus, AiRefusalError, AiQuotaError, RestrictedDataError } from '@/lib/llm/provider'
 import { log } from '@/lib/server/log'
@@ -296,7 +297,7 @@ Data Date: ${schedule.dataDate} | Start: ${schedule.projectStart} | Finish: ${sc
 Activities: ${stats.total} | Critical: ${stats.critical} | Complete: ${stats.complete}
 In Progress: ${stats.inProgress} | Not Started: ${stats.notStarted}
 ${context.analysis?.baseline ? `${context.analysis.baseline.header}\n` : ''}Variance: ${context.analysis ? `${context.analysis.varianceDays ?? 'not measurable'} calendar days (${context.analysis.varianceBasis})` : `${schedule.varianceDays ?? 'not measurable'} calendar days`}
-${context.analysis ? `Status: ${context.analysis.status} — ${context.analysis.statusReasons.join(' ') || 'no issues'}\nForecast finish (recalculated): ${context.analysis.forecastFinish} | Header finish in file: ${context.analysis.reportedFinish ?? 'none'} | Required: ${context.analysis.mustFinishBy ?? 'none'}` : ''}
+${context.analysis ? `Status: ${context.analysis.status} — ${context.analysis.statusReasons.join(' ') || 'no issues'}\n${finishFacts(finishPosition(context.analysis))} | Header finish in file: ${context.analysis.reportedFinish ?? 'none'}` : ''}
 ${context.comparison ? `Since the previous update (${context.comparison.before.version}): ${context.comparison.summary.join(' ')}` : ''}
 Missing Predecessors: ${stats.missingPred} | Missing Successors: ${stats.missingSucc}
 Negative Float: ${stats.negFloat}

@@ -45,7 +45,7 @@ The owner also decided: **do not fold the compliance-style notices** (the "calcu
 - **Controls.** One button size, hover and disabled style; sub-tabs underlined like the main tabs; filters are chips with a check when on; 67 one-off button styles normalised to the shared set (`Button` and `buttonClass` in `src/components/ui.tsx`).
 - **Today.** The attention list is a ruled table with the kind of item in its own column. Each row names the late activity or milestone and its date. Late work is "Act" only when it is critical or has used up its float, otherwise "Watch" (`src/lib/server/brief-service.ts`).
 - **Liquidated damages.** No estimated amount when the contract clause names a different milestone from the one the forecast is measured against (`src/lib/analysis/project-watch.ts`, with tests).
-- **Schedule.** Date, float and percent-done columns beside the chart, behind a "Dates and float" toggle remembered per browser. One line per activity on wide screens. Two custom Tailwind variants, `cols:` and `wide:`, are defined in `tailwind.config.js` for this.
+- **Schedule.** Date, float and percent-done columns beside the chart, chosen under "View" and remembered per browser. One line per activity on wide screens. Column widths are worked out in `src/lib/gantt/columns.ts` from the measured width, so the bars always keep at least 400px; the drawing is in `src/components/gantt`.
 - **Overview.** The analysis tools have their own tab (`#tools`); the header is one row shorter; duplicated facts removed; the variance tile is labelled "Variance vs baseline".
 - **Documents.** Adding a document opens a dialog over the library.
 - **Resources.** The chart states its unit; method notes are folded behind a "How this works" link (`Hint` in `src/components/ui.tsx`).
@@ -55,7 +55,7 @@ The owner also decided: **do not fold the compliance-style notices** (the "calcu
 
 ### Two regressions found and fixed along the way (and the guards added)
 
-- **Schedule data-date line drawn at the wrong date** after the name column was widened. The overlay's left offset must equal the sticky name column's width (`md:w-[260px]`, `wide:w-[360px]`, `cols:w-[628px]` in `src/app/dashboard/timeline/page.tsx`). `scripts/e2e-devices.mjs` now asserts the line sits under its label.
+- **Schedule data-date line drawn at the wrong date** after the name column was widened. The table's width is now one number (`layoutColumns` in `src/lib/gantt/columns.ts`) that both the table and the overlay use. `scripts/e2e-devices.mjs` now asserts the line sits under its label.
 - **Current tab off-screen on a phone after a direct load.** `scripts/e2e-devices.mjs` now reloads Documents and asserts the current tab is visible.
 
 ## What the reviews still mark down

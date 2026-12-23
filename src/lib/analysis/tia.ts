@@ -91,6 +91,8 @@ export interface TiaNetwork {
   options?: ScheduleOptions | null
   /** Contract milestone the scheduler designated (id or code); null = picked automatically */
   finishMilestoneId?: string | null
+  /** Required date of the contract milestone entered in RunF9; null = the file's own */
+  enteredRequired?: string | null
   basis?: 'submitted' | 'scenario'
   editsApplied?: number
 }
@@ -398,7 +400,7 @@ function recalc(net: TiaNetwork, activities: Activity[], relationships: Relation
   })
   const analysis = analyzeSchedule({
     activities: done.activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm,
-    reportedFinish: null, mustFinishBy: net.mustFinishBy, dataDate: net.dataDate, finishMilestoneId: finishMilestoneId ?? null,
+    reportedFinish: null, mustFinishBy: net.mustFinishBy, dataDate: net.dataDate, finishMilestoneId: finishMilestoneId ?? null, enteredRequired: net.enteredRequired ?? null,
     calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
   })
   return { done, analysis, byId: new Map(done.activities.map(a => [a.id, a])) }
@@ -417,8 +419,8 @@ function datesOf(s: Side, id: string): DatePair & { totalFloat: number | null; s
 
 /**
  * The driving path to one activity: the presented driving trace (cpm.drivingTrace, traced through
- * constraints) when the target is on it; otherwise walk back through driving relationships (relationship
- * free float ≤ 0), preferring the most critical, latest-finishing predecessor.
+ * constraints) when the target is on it; otherwise walk back through driving relationships (the
+ * engine's test, or overrun where a mandatory constraint holds the successor), preferring the most critical, latest-finishing predecessor.
  */
 function pathTo(s: Side, targetId: string | null): { ids: string[]; basis: 'scheduled' | 'logic' } {
   const cpm = s.done.cpm
@@ -427,10 +429,10 @@ function pathTo(s: Side, targetId: string | null): { ids: string[]; basis: 'sche
   if (!targetId) return { ids: trace.path, basis: trace.basis }
   const at = trace.path.indexOf(targetId)
   if (at >= 0) return { ids: trace.path.slice(0, at + 1), basis: trace.basis }
-  const into = new Map<string, { from: string; ff: number }[]>()
+  const into = new Map<string, { from: string; drives: boolean }[]>()
   for (const l of cpm.linkFloat ?? []) {
     const list = into.get(l.to)
-    const e = { from: l.from, ff: l.freeFloat }
+    const e = { from: l.from, drives: l.driving || l.freeFloat < 0 }
     if (list) list.push(e); else into.set(l.to, [e])
   }
   const ids: string[] = []
@@ -439,7 +441,7 @@ function pathTo(s: Side, targetId: string | null): { ids: string[]; basis: 'sche
   while (cur && !visited.has(cur)) {
     visited.add(cur)
     ids.unshift(cur)
-    const cands: { id: string; tf: number; ef: string }[] = (into.get(cur) ?? []).filter(e => e.ff <= 0 && !visited.has(e.from))
+    const cands: { id: string; tf: number; ef: string }[] = (into.get(cur) ?? []).filter(e => e.drives && !visited.has(e.from))
       .map(e => ({ id: e.from, tf: cpm.times[e.from]?.totalFloat ?? 0, ef: cpm.times[e.from]?.earlyFinish ?? '' }))
       .filter(c => { const a = s.byId.get(c.id); return !!a && isOpen(a) })
     cands.sort((x, y) => x.tf - y.tf || y.ef.localeCompare(x.ef) || x.id.localeCompare(y.id))
@@ -477,7 +479,7 @@ export function tiaInputs(net: TiaNetwork, event: Pick<TiaEventInput, 'eventStar
   } : null
   return {
     engine: TIA_ENGINE,
-    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0, ...(net.options ? { options: net.options } : {}) },
+    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, enteredRequired: net.enteredRequired ?? undefined, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0, ...(net.options ? { options: net.options } : {}) },
     calendars: [...net.calendars].sort((a, b) => a.id.localeCompare(b.id)), defaultCalendarId: net.defaultCalendarId,
     network: { activities: sha(canonical(acts)), relationships: sha(canonical(rels)) },
     fragnet: {

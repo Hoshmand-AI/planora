@@ -146,10 +146,11 @@ export interface PublishBlocker {
 export function publishBlockers(s: GeneratedSchedule, answers: Record<string, Answer>): PublishBlocker[] {
   const out: PublishBlocker[] = []
   const t = s.cpm?.times || {}
-  const misses: { label: string; target: string; forecast: string; days: number }[] = []
+  const misses: { label: string; target: string; what?: string; forecast: string; days: number }[] = []
   const required = answers['project.required_finish']?.status === 'known' && typeof answers['project.required_finish'].value === 'string' ? String(answers['project.required_finish'].value) : s.mustFinishBy
   if (required && /^\d{4}-\d{2}-\d{2}$/.test(required) && s.cpm?.projectFinish) {
-    misses.push({ label: 'the required finish', target: required, forecast: s.cpm.projectFinish, days: days(required, s.cpm.projectFinish) })
+    // The required date is the project's, closeout included, so it is the last activity that must meet it.
+    misses.push({ label: 'the required finish', target: required, what: 'forecast for the last activity', forecast: s.cpm.projectFinish, days: days(required, s.cpm.projectFinish) })
   }
   for (const m of s.milestoneTargets || []) {
     const ef = t[m.activityId]?.earlyFinish
@@ -159,7 +160,7 @@ export function publishBlockers(s: GeneratedSchedule, answers: Record<string, An
   if (worst) {
     out.push({
       code: 'late', days: worst.days, maxGrade: worst.days > LATE_GRADE_D_DAYS ? 'D' : 'C',
-      text: `The forecast (${us(worst.forecast)}) misses ${worst.label} (${us(worst.target)}) by ${worst.days} calendar days — more than the ${LATE_THRESHOLD_DAYS}-day threshold. Recover the schedule (Evaluation tab) or confirm that you are publishing a baseline that does not meet the date.`,
+      text: `The ${worst.what ?? 'forecast'} (${us(worst.forecast)}) misses ${worst.label} (${us(worst.target)}) by ${worst.days} calendar days — more than the ${LATE_THRESHOLD_DAYS}-day threshold. Recover the schedule (Evaluation tab) or confirm that you are publishing a baseline that does not meet the date.`,
     })
   }
   const type = answers['project.type']

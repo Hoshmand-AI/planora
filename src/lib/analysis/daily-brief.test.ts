@@ -108,6 +108,26 @@ describe('daily brief', () => {
     expect(miss.some(m => /commission/i.test(m))).toBe(true)
     expect(miss.some(m => /generator/i.test(m))).toBe(false)
   })
+
+  describe('only a data center is asked for data center scope', () => {
+    const list = (names: string[]) => Array.from({ length: 40 }, (_, i) => ({ name: names[i] ?? `Pour slab ${i}`, wbs: 'Building', activityType: 'task' as const }))
+    const dcItems = (m: string[]) => m.filter(x => /UPS|CRAH|MMR|EPMS|Data hall/.test(x))
+    const hospital = list(['Generator submittal', 'Generator review', 'Generator delivery', 'Install chillers', 'Integrated systems test (IST)', 'UPS for operating rooms'])
+    it('a hospital with a generator, chillers and a UPS, typed or not', () => {
+      expect(dcItems(missingScope(hospital, 'healthcare', 'Riverside Medical Center'))).toEqual([])
+      expect(dcItems(missingScope(hospital, null, 'Riverside Medical Center'))).toEqual([])
+    })
+    it('an office with three chiller activities', () => {
+      expect(dcItems(missingScope(list(['Chiller 1', 'Chiller 2', 'Chiller 3']), null, 'Main Street Offices'))).toEqual([])
+    })
+    it('an untyped data center is still recognised, by its name or by its equipment', () => {
+      expect(dcItems(missingScope(list([]), null, 'Ashburn Data Center 4')).length).toBeGreaterThan(3)
+      expect(dcItems(missingScope(list(['Set CRAH units', 'Install RPPs', 'White space painting']), null, 'Building 7')).length).toBeGreaterThan(1)
+    })
+    it('one word repeated is not enough', () => {
+      expect(dcItems(missingScope(list(['CRAC 1', 'CRAC 2', 'CRAC 3', 'CRAC 4']), null, 'Lab'))).toEqual([])
+    })
+  })
 })
 
 describe('signals from correspondence', () => {

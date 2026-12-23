@@ -1,3 +1,4 @@
+import { finishPosition } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
 import { randomUUID as uuid } from 'crypto'
 import { api, body as readBody } from '@/lib/server/api'
@@ -101,9 +102,9 @@ function summary(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>
   return {
     edits: data.edits, reverted: data.revertedEdits, editedActivityIds: data.editedActivityIds,
     basis: 'scenario' as const, scenarioName: data.editsApplied ? `With RunF9 edits (${data.editsApplied})` : null,
-    forecastFinish: data.analysis.forecastFinish, minFloat: data.analysis.minFloat,
+    forecastFinish: finishPosition(data.analysis).forecast, minFloat: data.analysis.minFloat,
     // The stored headline is the schedule as submitted.
-    submittedForecastFinish: data.submittedForecastFinish,
+    submittedForecastFinish: data.submittedAnalysis ? finishPosition(data.submittedAnalysis).forecast : null,
     editable: data.schedule.sourceType !== 'generated',
     // Pick list for the edit form: open work activities with what an edit would change.
     activities: data.activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone').map(a => ({

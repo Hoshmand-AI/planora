@@ -670,6 +670,31 @@ export function runCpm(input: CpmInput): CpmResult {
     })
     warnings.push(`Activity ${node.a.code}: mandatory ${k.type === 'MSO' ? 'start' : 'finish'} ${k.date} overrules logic by ${over} work day${over === 1 ? '' : 's'}.`)
   }
+  /* ── which links drive ── */
+  // A mandatory constraint, not the predecessors, sets this activity's scheduled date.
+  const isPinned = (q: Node) => q.mand && q.state === 'open' && (q.isMs ? q.es !== q.drvEs : q.ef !== q.drvEf)
+  /**
+   * How far a relationship is from setting its successor's early date once its bound is snapped to the SUCCESSOR's
+   * calendar (0 or less = driving), in instants, and where the successor is (`at`); null when it no longer acts
+   * (progress override ignores FS/SS into started work). The one test behind the longest path, the driving flags
+   * and the float paths.
+   */
+  const drive = (e: number, mode: 'scheduled' | 'logic'): { gap: number; at: number } | null => {
+    const ed = edges[e]
+    const p = nodes[ed.from], q = nodes[ed.to]
+    const startLink = ed.type === 'FS' || ed.type === 'SS'
+    if (q.state === 'progress' && startLink && !retained) return null
+    const logic = mode === 'logic'
+    const b = bound(ed, logic ? p.logicEs : p.es, logic ? p.logicEf : p.ef, q.c)
+    const from = (at: number, reached: number) => ({ gap: at - reached, at })
+    if (q.isMs) return from(logic ? q.logicEs : q.es, msSnap(q, b))
+    if (startLink) {
+      // No work left: its predecessors hold the finish, not a remaining start.
+      if (minute && q.state === 'progress' && q.rem === 0) return from(logic ? q.logicEf : q.ef, endOfWork(b, q.c))
+      return from(q.state === 'progress' ? (logic ? q.logicResume : q.resume) : (logic ? q.logicEs : q.es), q.c.next(b))
+    }
+    return from(logic ? q.logicEf : q.ef, heldFinish(b, q.c))
+  }
   const linkFloat: CpmLinkFloat[] | null = input.linkFloat ? [] : null
   for (let i = 0; i < n; i++) {
     const node = nodes[i]
@@ -686,7 +711,15 @@ export function runCpm(input: CpmInput): CpmResult {
       const fromStart = ed.type === 'SS' || ed.type === 'SF'
       // A start slips to the last work unit that still meets the relationship; a finish (or an instant already set) up to it.
       const rff = fromStart ? wdInstants(node.es, node.state === 'progress' || (node.isMs && !node.startLike) ? until : node.c.prev(until), node.c) : wdInstants(node.ef, until, node.c)
-      if (linkFloat) linkFloat.push({ from: node.a.id, to: q.a.id, type: ed.type, lag: ed.days, freeFloat: inDays(rff, node.c), ...(minute ? { freeFloatMinutes: rff } : {}) })
+      if (linkFloat) {
+        const d = drive(e, 'scheduled')
+        const driving = !!d && d.gap <= 0
+        const short = !d || driving ? 0 : inDays(wdInstants(d.at - d.gap, d.at, q.c), q.c)
+        linkFloat.push({
+          from: node.a.id, to: q.a.id, type: ed.type, lag: ed.days, freeFloat: inDays(rff, node.c), ...(minute ? { freeFloatMinutes: rff } : {}),
+          driving: driving && !isPinned(q), gap: driving ? 0 : Math.max(minute ? 0.01 : 1, short), order: node.tf * 1e6 - node.ef,
+        })
+      }
       // The start of work in progress is history: the relationship is still listed, but it limits nothing.
       if (!(node.state === 'progress' && fromStart)) ff = Math.min(ff, rff)
     }
@@ -705,30 +738,9 @@ export function runCpm(input: CpmInput): CpmResult {
   // constraint, not its predecessors, drives it (P6 longest path). In 'logic' mode mandatory
   // constraints are judged on the logic dates they overrule, so the walk follows the sequence
   // logic alone would produce.
-  const isPinned = (q: Node) => q.mand && q.state === 'open' && (q.isMs ? q.es !== q.drvEs : q.ef !== q.drvEf)
   /** The constraint that can set an early date (P6 ignores start constraints once work has started). */
   const softHold = (q: Node): Held | undefined => q.state === 'complete' ? undefined
     : q.ks.find((k) => EARLY_CONSTRAINTS.has(k.type) && !(q.state === 'progress' && START_CONSTRAINTS.has(k.type)))
-  /**
-   * How far a relationship is from setting its successor's early date (0 or less = driving), in instants;
-   * null when it no longer acts (progress override ignores FS/SS into started work).
-   */
-  const drive = (e: number, mode: 'scheduled' | 'logic'): { gap: number } | null => {
-    const ed = edges[e]
-    const p = nodes[ed.from], q = nodes[ed.to]
-    const startLink = ed.type === 'FS' || ed.type === 'SS'
-    if (q.state === 'progress' && startLink && !retained) return null
-    const logic = mode === 'logic'
-    const b = bound(ed, logic ? p.logicEs : p.es, logic ? p.logicEf : p.ef, q.c)
-    if (q.isMs) return { gap: (logic ? q.logicEs : q.es) - msSnap(q, b) }
-    if (startLink) {
-      // No work left: its predecessors hold the finish, not a remaining start.
-      if (minute && q.state === 'progress' && q.rem === 0) return { gap: (logic ? q.logicEf : q.ef) - endOfWork(b, q.c) }
-      const at = q.state === 'progress' ? (logic ? q.logicResume : q.resume) : (logic ? q.logicEs : q.es)
-      return { gap: at - q.c.next(b) }
-    }
-    return { gap: (logic ? q.logicEf : q.ef) - heldFinish(b, q.c) }
-  }
   /**
    * through = false: P6 longest path (stops where a constraint, not logic, sets the date).
    * through = true: the logic driving path behind it: where a constraint holds an activity (no

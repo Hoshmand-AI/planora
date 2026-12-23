@@ -5,6 +5,8 @@
 import type { Plan, Schedule } from '@/lib/db'
 import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
+import { planFinish } from './published'
+import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDates } from '@/lib/format'
 
 export type AlertSeverity = 'error' | 'warning' | 'info'
@@ -16,7 +18,12 @@ export interface PortfolioRow {
   name: string
   /** Where to open it in the app */
   href: string
+  /** Forecast finish of the measured milestone, else of the project */
   finish: string | null
+  /** The milestone `finish` belongs to, when the last activity finishes on another day; null = the project finish */
+  finishOf?: string | null
+  /** Finish of the last activity, when it is not `finish` */
+  projectFinish?: string | null
   required: string | null
   /** Calendar days after the required date (positive = late) */
   gapDays: number | null
@@ -80,17 +87,21 @@ function statusOf(alerts: PortfolioAlert[], started: boolean): PortfolioRow['sta
   return 'on_track'
 }
 
-export function planRow(p: Plan, today: string, names: Record<string, string> = {}): PortfolioRow {
+/** `published`: the schedule this plan was last published as, whose Overview may set the milestone or the required date. */
+export function planRow(p: Plan, today: string, names: Record<string, string> = {}, published?: Schedule): PortfolioRow {
   const alerts: PortfolioAlert[] = []
   const g = p.generated
   const elic = elicit({ answers: p.answers }, { extraQuestions: p.extraQuestions, today })
-  const finish = g?.cpm?.projectFinish ?? null
-  const required = g?.mustFinishBy ?? null
-  const gapDays = finish && required ? days(required, finish) : null
+  // The same milestone, dates and days as the Overview of the published schedule (published.ts).
+  const pos = planFinish(g, published)
+  const finish = pos?.forecast ?? null
+  const required = pos?.required?.date ?? g?.mustFinishBy ?? null
+  const gapDays = pos?.daysLate ?? null
   if (!g) {
     alerts.push({ code: 'not_generated', severity: 'info', text: `Interview ${elic.readiness}% complete; no schedule generated yet.` })
   } else {
-    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `Forecast finish ${us(finish!)} is ${gapDays} days after the required ${us(required!)}. Recovery options are on the plan.` })
+    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.separate && pos.measured ? `${measuredName(pos.measured)} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
+    else if (pos?.lastAfterRequired) alerts.push({ code: 'last_late', severity: 'error', text: `The last activity${pos.lastActivity ? `, ${measuredName(pos.lastActivity)},` : ''} finishes ${us(pos.projectFinish!)}, ${pos.lastAfterRequired} ${pos.lastAfterRequired === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
     const late = scheduleDateChecks(g).filter(c => c.severity === 'error')
     if (late.length) alerts.push({ code: 'milestone_late', severity: 'error', text: `${late.length} milestone target${late.length > 1 ? 's are' : ' is'} forecast late.` })
     const near = Object.values(g.cpm?.times || {}).filter(t => t.totalFloat > 0 && t.totalFloat <= 5).length
@@ -109,6 +120,7 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
   if (idle > STALE_PLAN_DAYS) alerts.push({ code: 'stale', severity: 'warning', text: `Not updated for ${idle} days.` })
   return {
     kind: 'plan', id: p.id, name: p.name, href: `/dashboard/plan/${p.id}`, finish, required, gapDays, readiness: elic.readiness,
+    finishOf: pos?.separate && pos.measured ? measuredName(pos.measured) : null, projectFinish: pos?.separate ? pos.projectFinish : null,
     updatedAt: isNaN(updated.getTime()) ? p.updatedAt : updated.toISOString(), status: statusOf(alerts, !!g), alerts,
     title: p.name, source: 'built', version: null, start: g?.projectStart ?? null, percentComplete: g ? 0 : null,
     activities: g ? g.activities.length : null, critical: g?.cpm ? Object.values(g.cpm.times).filter(t => t.critical).length : null,
@@ -135,11 +147,14 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     if (age > STALE_DATA_DATE_DAYS && s.percentComplete < 100 && an?.status !== 'complete') alerts.push({ code: 'stale_status', severity: 'warning', text: `Data date ${us(s.dataDate)} is ${age} days old; a status update is overdue.` })
   }
   if (s.warnings.length) alerts.push({ code: 'import_warnings', severity: 'info', text: `${s.warnings.length} import warning${s.warnings.length > 1 ? 's' : ''}.` })
-  const finish = an?.forecastFinish ?? s.projectFinish
+  // The milestone's forecast beside the milestone's required date and variance, never the last activity's (finish-position.ts).
+  const pos = an ? finishPosition(an) : null
+  const finish = pos ? pos.forecast ?? s.projectFinish : s.projectFinish
   // Exactly the analysis status (the overview badge); 'not_started' = not analyzed yet.
   const status: PortfolioRow['status'] = an ? an.status : 'not_started'
   return {
-    kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: an?.mustFinishBy ?? null,
+    kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: pos?.required?.date ?? null,
+    finishOf: pos?.separate && pos.measured ? measuredName(pos.measured) : null, projectFinish: pos?.separate ? pos.projectFinish : null,
     gapDays: v, readiness: null, updatedAt: isNaN(Date.parse(s.uploadedAt)) ? s.uploadedAt : new Date(s.uploadedAt).toISOString(), status, alerts,
     updates, dataDate: s.dataDate, varianceBasis: an ? fmtDates([an.baseline?.header ? `${an.baseline.header}.` : '', an.varianceBasis].filter(Boolean).join(' ')) || null : null,
     title: s.name, source: 'uploaded', version: s.version || null, start: s.projectStart, percentComplete: Number.isFinite(s.percentComplete) ? s.percentComplete : null,
@@ -187,8 +202,9 @@ const RANK: Record<PortfolioRow['status'], number> = { at_risk: 0, attention: 1,
 
 export function buildPortfolio(plans: Plan[], schedules: Schedule[], today = new Date().toISOString().slice(0, 10), names: Record<string, string> = {}): Portfolio {
   // A published plan's generated schedule is represented by the plan row.
+  const byId = new Map(schedules.map(s => [s.id, s]))
   const rows = [
-    ...plans.map(p => planRow(p, today, names)),
+    ...plans.map(p => planRow(p, today, names, p.scheduleId ? byId.get(p.scheduleId) : undefined)),
     ...latestUpdates(schedules).map(({ schedule, updates, first }) => scheduleRow(schedule, today, updates, first, names)),
   ].sort((a, b) => RANK[a.status] - RANK[b.status] || b.alerts.length - a.alerts.length || b.updatedAt.localeCompare(a.updatedAt))
   return {

@@ -15,6 +15,8 @@ const answers = (extra: Record<string, Answer> = {}): Record<string, Answer> => 
 type PlanStub = { id: string; orgId: string; name: string; version: number; answers: Record<string, Answer>; generated: GeneratedSchedule; audit: { at: string; by: string; action: string; detail?: string }[]; reviews: unknown[]; scheduleId?: string | null; workspaceId?: string | null }
 let plan: PlanStub
 const created: unknown[] = []
+let existing: Record<string, unknown>[] = []
+const carried: unknown[][] = []
 
 vi.mock('pg', () => ({ Pool: class { query = async () => ({ rows: [], rowCount: 0 }); connect = async () => ({ query: async () => ({ rows: [] }), release: () => {} }); end = async () => {} } }))
 vi.mock('@/lib/auth', async importOriginal => ({
@@ -29,12 +31,13 @@ vi.mock('./maintenance', () => ({ maybeRunMaintenance: async () => {} }))
 vi.mock('./audit', async importOriginal => ({ ...(await importOriginal<typeof import('./audit')>()), audit: async () => {}, appendAudit: async () => {}, auditQuietly: async () => {} }))
 vi.mock('@/lib/db', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/db')>()),
-  getSchedules: async () => [],
+  getSchedules: async () => existing,
   createSchedule: async (s: Record<string, unknown>) => { created.push(s); return s },
   createActivities: async () => {},
   createRelationships: async () => {},
   savePlan: async (p: PlanStub) => p,
 }))
+vi.mock('./contract-carry', () => ({ carryContractTarget: async (...a: unknown[]) => { carried.push(a); return { requiredFinish: (a[1] as { requiredFinish: string | null }).requiredFinish } } }))
 vi.mock('@/app/api/plans/[id]/context', () => ({
   loadPlanContext: async (_req: Request, _id: string, ctx: unknown) => ({ ctx, plan }),
   planView: async (p: PlanStub) => ({ plan: p }),
@@ -77,5 +80,32 @@ describe('publish confirmation for late plans', () => {
     expect(refused.status).toBe(409)
     expect(refused.data.warnings.map((w: { code: string }) => w.code)).toEqual(['no_template'])
     expect((await publish({ confirm: true })).status).toBe(200)
+  })
+})
+
+describe('what a published schedule is measured against', () => {
+  beforeEach(() => { created.length = 0; carried.length = 0; existing = [] })
+  it('is stored with the required date the plan answered', async () => {
+    plan = stub(answers({ 'project.required_finish': k('2030-01-31') }))
+    expect((await publish()).status).toBe(200)
+    expect(created[0]).toMatchObject({ sourceType: 'generated', analysis: { mustFinishBy: '2030-01-31', finishMilestone: { name: expect.stringMatching(/substantial completion/i) } } })
+    expect(carried).toHaveLength(0) // nothing was published before
+  })
+  it('publishing again keeps an entered date when the version before did not record the plan\'s answer', async () => {
+    for (const analysis of [null, { mustFinishBy: null }]) {
+      created.length = 0; carried.length = 0
+      plan = { ...stub(answers({ 'project.required_finish': k('2030-01-31') })), scheduleId: 'v1' }
+      existing = [{ id: 'v1', planId: 'p1', requiredFinish: '2029-06-01', analysis }]
+      expect((await publish()).data.schedule).toMatchObject({ requiredFinish: '2029-06-01' })
+      expect(created[0]).toMatchObject({ analysis: { planRequired: '2030-01-31' } })
+    }
+  })
+  it('publishing again carries the date entered on the Overview of the version before', async () => {
+    plan = { ...stub(answers()), scheduleId: 'v1' }
+    existing = [{ id: 'v0', planId: 'p1', requiredFinish: '2029-01-01', analysis: null }, { id: 'v1', planId: 'p1', requiredFinish: '2029-06-01', finishMilestoneId: 'A900', analysis: null }]
+    const r = await publish()
+    expect(carried[0][0]).toBe('org_1')
+    expect(carried[0][1]).toMatchObject({ id: 'v1', requiredFinish: '2029-06-01', finishMilestoneId: 'A900' })
+    expect(r.data.schedule).toMatchObject({ version: 'Plan v3', requiredFinish: '2029-06-01' })
   })
 })

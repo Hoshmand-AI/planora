@@ -14,7 +14,7 @@ export async function loadTiaContext(scheduleId: string, orgId: string, basis: S
   const net: TiaNetwork = {
     scheduleId: s.id, scheduleName: s.name, version: s.version, activities: data.activities, relationships: data.relationships,
     calendars: s.calendars, defaultCalendarId: s.defaultCalendarId, projectStart: s.projectStart, dataDate: s.dataDate,
-    mustFinishBy: data.analysis.mustFinishBy ?? null, progressMode: data.analysis.progressMode ?? 'retained', finishMilestoneId: s.finishMilestoneId ?? null, options: s.options ?? null,
+    mustFinishBy: data.analysis.mustFinishBy ?? null, progressMode: data.analysis.progressMode ?? 'retained', finishMilestoneId: s.finishMilestoneId ?? null, enteredRequired: s.requiredFinish ?? null, options: s.options ?? null,
     basis: data.basis, editsApplied: data.basis === 'scenario' ? data.editsApplied : 0,
   }
   let previous: TiaPrevious | null = null

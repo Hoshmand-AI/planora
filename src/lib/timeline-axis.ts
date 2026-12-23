@@ -53,9 +53,11 @@ function label(t: number, unit: AxisUnit, withYear: boolean): string {
  * Calendar-aligned ticks inside [lo, hi]. Month labels carry the year on the first tick and every January,
  * so the ruler stays readable without repeating the year on every label. When the span starts mid-period
  * (months and longer), a leading tick at `lo` names that period so the left edge is never unlabeled.
+ * `perScreen` is how many labels fit the visible chart (its width over a label's), so a narrow chart gets longer periods
+ * instead of overprinted labels.
  */
-export function axisTicks(lo: number, hi: number, zoom = 1): { unit: AxisUnit; ticks: AxisTick[] } {
-  const unit = axisUnit(lo, hi, zoom)
+export function axisTicks(lo: number, hi: number, zoom = 1, perScreen = 10): { unit: AxisUnit; ticks: AxisTick[] } {
+  const unit = axisUnit(lo, hi, zoom, perScreen)
   const ticks: AxisTick[] = []
   if (!(hi > lo)) return { unit, ticks }
   let t = floorTo(lo, unit)

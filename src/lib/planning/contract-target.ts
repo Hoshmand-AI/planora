@@ -13,18 +13,35 @@ export interface ContractTarget {
   milestoneId: string | null
   code: string | null
   name: string | null
-  /** The date to meet (the milestone's FNLT / FO / MFO date, else Must Finish By); null when there is none */
+  /** The date to meet (one entered in RunF9, else the milestone's FNLT / FO / MFO date, else Must Finish By); null when there is none */
   date: string | null
   /** Where the date comes from, in words */
   dateSource: string | null
   designated: boolean
+  /** The date was entered in RunF9 (it wins over the file's) */
+  entered?: boolean
+  /** The file's own date and where it is, when the entered date differs from it */
+  file?: { date: string; source: string } | null
 }
 
 /**
  * The contract finish milestone of an analysis (designated or picked automatically) and the date it
- * must meet: its own finish constraint date (FNLT / FO / MFO), else the schedule's required finish.
+ * must meet: the required date entered in RunF9, else its own finish constraint date (FNLT / FO / MFO), else the
+ * schedule's required finish (Must Finish By). An entered date never hides the file's: `file` carries it.
  */
-export function contractTarget(analysis: Pick<ScheduleAnalysis, 'finishMilestone' | 'mustFinishBy'>): ContractTarget | null {
+export function contractTarget(analysis: Pick<ScheduleAnalysis, 'finishMilestone' | 'mustFinishBy'> & { enteredRequired?: string | null }): ContractTarget | null {
+  const t = fileTarget(analysis)
+  const entered = analysis.enteredRequired?.slice(0, 10)
+  if (!entered) return t
+  const file = t?.date && t.date !== entered ? { date: t.date, source: t.dateSource ?? 'the file' } : null
+  return { ...(t ?? { milestoneId: null, code: null, name: null, designated: false }), date: entered, dateSource: ENTERED_SOURCE, entered: true, file }
+}
+
+/** How a required date typed in RunF9 is named wherever a source is printed. */
+export const ENTERED_SOURCE = 'entered in RunF9'
+
+/** The milestone and the date the schedule file itself gives. */
+function fileTarget(analysis: Pick<ScheduleAnalysis, 'finishMilestone' | 'mustFinishBy'>): ContractTarget | null {
   const fm = analysis.finishMilestone
   if (!fm) return analysis.mustFinishBy ? { milestoneId: null, code: null, name: null, date: analysis.mustFinishBy, dateSource: 'Must Finish By', designated: false } : null
   const c = fm.constraint && FINISH_DATE_CONSTRAINTS.has(fm.constraint.type) && fm.constraint.date ? fm.constraint : null
@@ -39,7 +56,7 @@ export function contractTarget(analysis: Pick<ScheduleAnalysis, 'finishMilestone
  * Milestones a risk analysis reports separately: the contract milestone with its date, and every other
  * open milestone with a finish-date constraint (FNLT / FO / MFO). At most 25.
  */
-export function trackedMilestones(activities: Pick<Activity, 'id' | 'activityId' | 'activityType' | 'actualFinish' | 'status' | 'constraintType' | 'constraintDate'>[], analysis: Pick<ScheduleAnalysis, 'finishMilestone' | 'mustFinishBy'>): SraMilestone[] {
+export function trackedMilestones(activities: Pick<Activity, 'id' | 'activityId' | 'activityType' | 'actualFinish' | 'status' | 'constraintType' | 'constraintDate'>[], analysis: Pick<ScheduleAnalysis, 'finishMilestone' | 'mustFinishBy'> & { enteredRequired?: string | null }): SraMilestone[] {
   const out: SraMilestone[] = []
   const t = contractTarget(analysis)
   if (t?.milestoneId) out.push({ id: t.milestoneId, required: t.date, requiredSource: t.dateSource, contract: true })

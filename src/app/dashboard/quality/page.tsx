@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { CheckGuidance } from '@/lib/analysis/dcma-guidance'
 import { Loader2, ShieldCheck, AlertTriangle, Info, XCircle, CheckCircle2, ChevronRight } from 'lucide-react'
 import { askText } from '@/components/AskText'
@@ -12,6 +12,8 @@ import Link from 'next/link'
 import { StandardsPanel } from './standards-panel'
 import { NoraLogicPanel } from './nora-logic'
 import { ImportExceptions } from '@/components/ImportExceptions'
+import { ActivityTable, type FoundActivity, type FoundLink } from '@/components/ActivityTable'
+import { useUrlTab } from '@/components/useUrlTab'
 import { Disclosure } from '@/components/Disclosure'
 import { MoodTile, Robot, type RobotMood } from '@/components/Robot'
 import type { ExceptionReport } from '@/lib/parsers/exceptions'
@@ -25,6 +27,10 @@ interface Quality {
   guidance: (CheckGuidance & { decision: { response: string; note: string | null } | null })[]
   brief: { summary: string } | null
   review: ReviewState
+  /** Name, float and finish of every activity a check names, by activity ID */
+  offenders?: Record<string, FoundActivity>
+  /** The links behind checks 2 to 4 */
+  offendingLinks?: Record<number, FoundLink[]>
 }
 
 type Dispose = (itemId: string, disposition: FindingDisposition, justification: string) => Promise<string | null>
@@ -33,12 +39,17 @@ const SEV_ICON = { error: XCircle, warning: AlertTriangle, info: Info }
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 export default function QualityPage() {
+  // The open tab is in the address, and reading it on the client needs a boundary.
+  return <Suspense fallback={null}><QualityView /></Suspense>
+}
+
+function QualityView() {
   const { selectedSchedule, setSelectedSchedule, schedules, can, openUpload } = useApp()
   const [data, setData] = useState<Quality | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [hideAnswered, setHideAnswered] = useState(true)
-  const [tab, setTab] = useState<QualityTab>('checks')
+  const [tab, setTab] = useUrlTab<QualityTab>(QUALITY_TABS.map(t => t.id), 'checks')
   const [selected, setSelected] = useState<number | null>(null)
   // The checks grid opens on the ones that need work; the passing and not-applicable ones are one click away.
   const [allChecks, setAllChecks] = useState(false)
@@ -107,7 +118,7 @@ export default function QualityPage() {
       <div className="max-w-6xl mx-auto px-5 md:px-8 pt-4 pb-8 space-y-5">
         <QualityTabs tab={tab} onChange={setTab} />
         <div role="tabpanel" id="quality-panel-standards" aria-labelledby="quality-tab-standards">
-          <StandardsPanel key={selectedSchedule.id} endpoint={`/api/schedules/${encodeURIComponent(selectedSchedule.id)}/standards`} canRecord={can('schedule.write')} />
+          <StandardsPanel key={selectedSchedule.id} scheduleId={selectedSchedule.id} endpoint={`/api/schedules/${encodeURIComponent(selectedSchedule.id)}/standards`} canRecord={can('schedule.write')} />
         </div>
       </div>
     )
@@ -197,7 +208,7 @@ export default function QualityPage() {
                     {!allChecks && selected === c.id && (
                       <div className="mt-2 pl-[58px] text-body text-warm-700">
                         <p>{c.explanation}</p>
-                        {c.offenders.length > 0 && <p className="text-caption text-warm-600 mt-2">Activities ({c.offenders.length}): <span className="font-mono">{c.offenders.slice(0, 40).join(', ')}{c.offenders.length > 40 ? ' …' : ''}</span></p>}
+                        {c.offenders.length > 0 && <Found data={data} check={c} />}
                       </div>
                     )}
                   </li>
@@ -240,9 +251,7 @@ export default function QualityPage() {
                     <span className="text-warm-600 tabular-nums">{selectedCheck.result === 'n/a' ? 'not applicable' : selectedCheck.result} · {selectedCheck.metric} (target {selectedCheck.threshold})</span>
                   </div>
                   <p className="text-body text-warm-700 mt-1.5">{selectedCheck.explanation}</p>
-                  {selectedCheck.offenders.length > 0 && (
-                    <p className="text-caption text-warm-600 mt-2">Activities ({selectedCheck.offenders.length}): <span className="font-mono">{selectedCheck.offenders.slice(0, 40).join(', ')}{selectedCheck.offenders.length > 40 ? ' …' : ''}</span></p>
-                  )}
+                  {selectedCheck.offenders.length > 0 && <Found data={data} check={selectedCheck} />}
                   {guidance.some(g => g.id === selectedCheck.id) && <a href="#what-to-fix-h" onClick={() => setTab('fix')} className="inline-block mt-2 text-body font-semibold text-accent-600 hover:underline">How to fix it</a>}
                 </div>
               )}
@@ -267,7 +276,7 @@ export default function QualityPage() {
           <section aria-labelledby="what-to-fix-h">
             <h2 id="what-to-fix-h" className="text-heading font-semibold text-ink mb-3">What to fix <span className="ml-1 text-body font-normal text-warm-600">{guidance.filter(g => !g.decision).length} of {guidance.length} open</span></h2>
             <div className="space-y-3">
-              {guidance.map((g, i) => <QualityGuide key={g.id} startOpen={i === guidance.findIndex(x => !x.decision)} g={g} check={data.dcma.checks.find(c => c.id === g.id)!} onDecide={decide} canDecide={can('schedule.write')} disposition={dispositionOf(`dcma:${g.id}`)} reviewer={reviewer} onDispose={dispose} />)}
+              {guidance.map((g, i) => <QualityGuide key={g.id} data={data} startOpen={i === guidance.findIndex(x => !x.decision)} g={g} check={data.dcma.checks.find(c => c.id === g.id)!} onDecide={decide} canDecide={can('schedule.write')} disposition={dispositionOf(`dcma:${g.id}`)} reviewer={reviewer} onDispose={dispose} />)}
             </div>
           </section>
         )}
@@ -374,7 +383,7 @@ function EmptyState<S extends { id: string; name: string }>({ schedules, onPick,
   )
 }
 
-function QualityGuide({ g, check, onDecide, canDecide, disposition, reviewer, onDispose, startOpen }: { startOpen: boolean; canDecide: boolean; g: Quality['guidance'][number]; check: DcmaReport['checks'][number]; onDecide: (id: number, r: 'intentional' | 'will_fix', note: string) => void; disposition: ItemDisposition | null; reviewer: boolean; onDispose: Dispose }) {
+function QualityGuide({ data, g, check, onDecide, canDecide, disposition, reviewer, onDispose, startOpen }: { data: Quality; startOpen: boolean; canDecide: boolean; g: Quality['guidance'][number]; check: DcmaReport['checks'][number]; onDecide: (id: number, r: 'intentional' | 'will_fix', note: string) => void; disposition: ItemDisposition | null; reviewer: boolean; onDispose: Dispose }) {
   // Only the first open item starts expanded, so the list reads as a short to-do list.
   const [open, setOpen] = useState(startOpen)
   const [note, setNote] = useState('')
@@ -395,7 +404,7 @@ function QualityGuide({ g, check, onDecide, canDecide, disposition, reviewer, on
           <p className="text-body text-warm-700"><span className="font-semibold text-ink">What it means: </span>{g.meaning}</p>
           {g.whyItMatters && <p className="text-body text-warm-700"><span className="font-semibold text-ink">Why it matters: </span>{g.whyItMatters}</p>}
           {g.steps.length > 0 && <ol className="list-decimal ml-5 text-body text-warm-700 space-y-0.5">{g.steps.map((st, i) => <li key={i}>{st}</li>)}</ol>}
-          {check.offenders.length > 0 && <p className="text-caption text-warm-600">Activities to look at: <span className="font-mono">{check.offenders.slice(0, 20).join(', ')}</span>{check.offenders.length > 20 ? ` and ${check.offenders.length - 20} more` : ''}</p>}
+          {check.offenders.length > 0 && <Found data={data} check={check} />}
           {g.decision && <p className="text-caption text-warm-600 border-l-2 border-status-on-track pl-2">{g.decision.response === 'intentional' ? 'Accepted' : 'Will fix in the source schedule'}{g.decision.note ? ` — “${g.decision.note}”` : ''}</p>}
           {/* One filled button, the way to the fix; the two decisions sit beside it, outlined. */}
           {(g.actions.some(a => a.kind === 'link') || (!g.decision && canDecide)) && (
@@ -416,6 +425,12 @@ function QualityGuide({ g, check, onDecide, canDecide, disposition, reviewer, on
       )}
     </div>
   )
+}
+
+/** What a check found: its activities, or for a check on relationships its links. */
+function Found({ data, check }: { data: Quality; check: DcmaReport['checks'][number] }) {
+  const links = data.offendingLinks?.[check.id]
+  return <ActivityTable scheduleId={data.schedule.id} codes={[...new Set(check.offenders)]} details={data.offenders ?? {}} links={links?.length ? links : undefined} check={check.id} label={`${check.name}: ${links?.length ? 'links' : 'activities'} found`} />
 }
 
 /** A reviewer's disposition of one finding or data question: shown to everyone, editable by reviewers. */

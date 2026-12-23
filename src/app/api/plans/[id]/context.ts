@@ -1,6 +1,6 @@
 import type { AuthContext } from '@/lib/auth'
 import { ApiError, ConflictError } from '@/lib/server/api'
-import { getOrganization, getPlan, type Plan } from '@/lib/db'
+import { getOrganization, getPlan, getScheduleById, type Plan } from '@/lib/db'
 import { normalizeSettings } from '@/lib/server/settings'
 import { elicit, questionBank, HISTORY_USE_QUESTION, type ElicitationContext } from '@/lib/planning/elicitation'
 import { evaluatePlan } from '@/lib/planning/evaluation'
@@ -8,6 +8,7 @@ import { recoveryPlan } from '@/lib/planning/recovery'
 import { adaptiveInterview } from '@/lib/planning/adaptive'
 import { guidanceFor } from '@/lib/analysis/dcma-guidance'
 import { loadFirmHistory } from '@/lib/planning/service'
+import { planFinish } from '@/lib/planning/published'
 import { historyForPlan } from '@/lib/planning/history'
 import { deploymentKind, llmStatus } from '@/lib/llm/provider'
 import { classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, planMarkedClassified } from '@/lib/server/classification'
@@ -54,6 +55,8 @@ export async function planView(plan: Plan, orgId: string) {
   // One finish date everywhere: once a schedule exists, the brief shows its current CPM finish
   // (including scheduler edits), the same date as the plan header.
   if (plan.generated?.cpm?.projectFinish) adaptive.baselineFinish = plan.generated.cpm.projectFinish
+  // The milestone, required date and days late, as the Overview of the published schedule gives them.
+  const finish = planFinish(plan.generated, plan.generated && plan.scheduleId ? await getScheduleById(plan.scheduleId, orgId) : null)
   // Firm history only shapes forecasts and recovery when the team didn't opt out (history.use).
   const planHistory = historyForPlan(history, plan.answers)
   const bank = new Map(questionBank({ answers: plan.answers }, ectx).all.map(q => [q.id, q]))
@@ -80,6 +83,7 @@ export async function planView(plan: Plan, orgId: string) {
   const shown = plan.generated?.undo ? { ...plan, generated: { ...plan.generated, undo: undefined } } : plan
   return {
     plan: shown,
+    finish,
     undo,
     elicitation,
     adaptive,

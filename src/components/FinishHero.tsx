@@ -5,6 +5,7 @@
 // set at the section-heading size: the page title above it stays the largest text on the page.
 
 import { fmtDate } from '@/lib/format'
+import { lateOn, type FinishPosition } from '@/lib/analysis/finish-position'
 
 type Status = 'on_track' | 'attention' | 'at_risk' | 'complete' | 'no_baseline'
 
@@ -20,43 +21,43 @@ const FORECAST = '#4A82D6', TARGET = '#5C5C5C', DATA_DATE = '#2B63C1'
 const day = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86_400_000
 const plural = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 
-export function FinishHero({ status, forecastFinish, mustFinishBy, baselineFinish, projectStart, dataDate, reason, note, deadline, pending }: {
+export function FinishHero({ status, position: p, projectStart, dataDate, reason, note, withEdits, action }: {
   status: Status
-  forecastFinish: string | null
-  mustFinishBy: string | null
-  baselineFinish: string | null
+  /** The one source of the dates and days shown here (src/lib/analysis/finish-position.ts); null while it loads */
+  position: FinishPosition | null
   projectStart: string | null
   dataDate: string | null
   reason?: string | null
   note?: string | null
-  /** The contract milestone's required date and how far behind it the project is (from the daily brief). When given, it is the target. */
-  deadline?: { required: string; daysBehind: number | null; text: string } | null
-  /** The deadline position is still loading: no verdict yet, so the page never shows one answer and then another */
-  pending?: boolean
+  /** The same milestone's forecast with the edits made in RunF9, when they move it */
+  withEdits?: string | null
+  /** The form that sets the milestone and the required date, beside the dates it changes */
+  action?: React.ReactNode
 }) {
-  const target = deadline ? { label: 'Required', date: deadline.required.slice(0, 10) } : mustFinishBy ? { label: 'Required', date: mustFinishBy.slice(0, 10) } : baselineFinish ? { label: 'Baseline', date: baselineFinish.slice(0, 10) } : null
-  const forecast = forecastFinish?.slice(0, 10) ?? null
-  const byDates = target && forecast ? day(forecast) - day(target.date) : null
-  const diff = deadline?.daysBehind ?? byDates
+  const now = new Date()
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const forecast = p?.forecast ?? null
+  const late1 = p ? lateOn(p, todayIso) : { days: null, overdue: false }
+  const target = p?.required ? { label: 'Required', date: p.required.date } : p?.baseline ? { label: 'Baseline', date: p.baseline.date } : null
+  // Required date or baseline: the days are always this forecast against that date.
+  const diff = p?.required ? late1.days : p?.baseline ? p.baseline.days : null
   const what = target?.label === 'Required' ? 'the required' : 'the baseline finish'
   // A required date that has passed with the work unfinished: the file still shows the old date, so the days are counted to today.
-  const overdue = !!deadline && diff != null && diff > 0 && byDates != null && byDates <= 0
+  const overdue = late1.overdue
   const verdict = status === 'complete' ? 'The project is complete.'
-    : pending ? ''
+    : !p ? ''
     : diff == null ? (forecast ? 'No required date or baseline to compare with yet.' : 'No forecast finish yet.')
     : overdue ? `Required ${fmtDate(target!.date)}, not finished`
     : diff > 0 ? `${plural(diff)} after ${what} ${fmtDate(target!.date)}`
     : diff < 0 ? `${plural(-diff)} ahead of ${what} ${fmtDate(target!.date)}`
     : `On ${what} ${fmtDate(target!.date)}`
-  const pill = diff == null && status !== 'complete' ? PILL.no_baseline : deadline && status !== 'complete' ? (diff! > 0 ? PILL.at_risk : PILL.on_track) : PILL[status]
-
-  // A required date that has passed is measured to today, so today is on the ribbon too.
-  const now = new Date()
-  const today = overdue ? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}` : null
-  // Ribbon: start to the latest of forecast, target and data date (and today, when the required date has passed).
+  const pill = diff == null && status !== 'complete' ? PILL.no_baseline : p?.required && status !== 'complete' ? (diff! > 0 ? PILL.at_risk : PILL.on_track) : PILL[status]
+  const today = overdue ? todayIso : null
+  // Ribbon: start to the latest of forecast, target, last activity and data date (and today, when the required date has passed).
   const start = projectStart?.slice(0, 10) ?? null
   const dd = dataDate?.slice(0, 10) ?? null
-  const ends = [forecast, target?.date, dd, today].filter((d): d is string => !!d).map(day)
+  const lastDate = p?.separate ? p.projectFinish : null
+  const ends = [forecast, target?.date, lastDate, dd, today].filter((d): d is string => !!d).map(day)
   const lo = start ? day(start) : null
   const hi = ends.length ? Math.max(...ends) : null
   const span = lo != null && hi != null && hi > lo ? hi - lo : null
@@ -69,10 +70,13 @@ export function FinishHero({ status, forecastFinish, mustFinishBy, baselineFinis
           beside it (under it on a phone). A date that has already passed is not an answer, so then it is how late the work is. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 id="finish-h" className="text-heading font-semibold tabular-nums">
-          {overdue ? `${plural(diff!)} overdue` : <><span className="font-normal text-warm-600">Forecast finish</span> {forecast ? fmtDate(forecast) : '—'}</>}
+          {overdue ? `${plural(diff!)} overdue` : <><span className="font-normal text-warm-600">{p?.separate && p.measured ? `${p.measured.name}${p.finished ? ' finished' : ''}` : p?.finished ? 'Finished' : 'Forecast finish'}</span> {forecast ? fmtDate(forecast) : '—'}</>}
         </h2>
         {verdict && <p role="status" className={`text-body font-semibold leading-snug ${pill === PILL.no_baseline ? '' : 'rounded-lg px-2.5 py-1'} ${pill}`}>{verdict}</p>}
       </div>
+      {/* The last activity finishes on another day: said and named, so neither date is mistaken for the other. */}
+      {p?.separate && <p className="mt-2 text-body text-warm-600">Last activity <span className="font-semibold tabular-nums text-ink">{fmtDate(p.projectFinish)}</span>{p.lastActivity ? ` (${p.lastActivity.code} ${p.lastActivity.name})` : ''}{p.lastAfterRequired ? <>, <span className="font-semibold text-status-at-risk">{plural(p.lastAfterRequired)} after the Must Finish By</span></> : ''}.</p>}
+      {withEdits && forecast && withEdits !== forecast && <p className="mt-2 text-body text-warm-600">With the edits made in RunF9: <span className="font-semibold tabular-nums text-ink">{fmtDate(withEdits)}</span>. The dates here are the schedule as submitted.</p>}
       {/* One line of explanation; the rest is under "Why this status". */}
       {overdue ? <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">The schedule still shows {fmtDate(forecast!)}, a date that has passed. Upload an update or record progress to get a real forecast.</p>
         : reason && <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">{reason}</p>}
@@ -88,17 +92,20 @@ export function FinishHero({ status, forecastFinish, mustFinishBy, baselineFinis
             {dd && <Tick left={at(dd)} color="#262626" />}
             {target && <Tick left={at(target.date)} color={TARGET} />}
             {forecast && !today && <Tick left={at(forecast)} color={FORECAST} />}
+            {lastDate && !today && <Tick left={at(lastDate)} color="#A3A3A3" />}
             {today && <Tick left={at(today)} color="#262626" />}
           </div>
           <dl className="mt-3 grid grid-cols-2 sm:flex sm:flex-wrap gap-x-6 gap-y-2 text-body">
             {start && <Item label="Start" date={start} dot="#A3A3A3" />}
             {dd && <Item label="Data date" date={dd} dot={DATA_DATE} />}
             {target && <Item label={target.label} date={target.date} dot={TARGET} />}
-            {forecast && !today && <Item label="Forecast" date={forecast} dot={FORECAST} />}
+            {forecast && !today && <Item label={p?.finished ? 'Finished' : 'Forecast'} date={forecast} dot={FORECAST} />}
+            {lastDate && !today && <Item label="Last activity" date={lastDate} dot="#A3A3A3" />}
             {today && <Item label="Today" date={today} dot="#A64848" />}
           </dl>
         </div>
       )}
+      {action}
     </section>
   )
 }

@@ -38,6 +38,8 @@ export interface FinishMilestone {
   varianceDays: number | null
   /** True when the scheduler designated this milestone (PATCH /api/schedules finishMilestoneId) */
   designated?: boolean
+  /** It has an actual finish */
+  finished?: boolean
   /** Forecast as scheduled (constraints honoured): the date shown on the activity */
   scheduledFinish?: string | null
   /** Logic-driven forecast (mandatory constraints relaxed) */
@@ -123,7 +125,16 @@ export interface ScheduleAnalysis {
   reportedFinish: string | null
   /** Required finish the file imposes (P6 "Must Finish By"), used as the float anchor */
   mustFinishBy: string | null
+  /**
+   * The plan's answer for the required finish when this schedule was published from it (null: it had none). Absent on an
+   * uploaded file, and on a plan published before RunF9 kept it: unknown, not "no date" (planning/published.ts).
+   */
+  planRequired?: string | null
+  /** Required date for the contract milestone entered in RunF9; it wins over the file's own (contract-target.ts) */
+  enteredRequired?: string | null
   finishMilestone: FinishMilestone | null
+  /** The activity that finishes last (forecastFinish is its date) */
+  lastActivity?: { id: string; code: string; name: string } | null
   /** Calendar days the forecast is late (+) or early (-) against the baseline; null when unknown */
   varianceDays: number | null
   /** Plain-language statement of what the variance was measured against */
@@ -191,6 +202,8 @@ export function analyzeSchedule(input: {
   dataDate?: string | null
   /** Contract milestone the scheduler designated (activity id or activity code) */
   finishMilestoneId?: string | null
+  /** Required date for the contract milestone entered in RunF9 */
+  enteredRequired?: string | null
   /** The series' Baseline upload, when this upload is a later update of the same project (legacy; prefer `baseline`) */
   seriesBaseline?: SeriesBaseline | null
   /**
@@ -237,6 +250,9 @@ export function analyzeSchedule(input: {
   }
   const finishes = work.map(forecastOf).filter((d): d is string => !!d).sort()
   const forecastFinish = cpm?.logicFinish && finishes.length ? [cpm.logicFinish, finishes[finishes.length - 1]].sort()[1] : (finishes[finishes.length - 1] ?? null)
+  // The activity that finishes last: the completion milestone on a tie, else a milestone, so the date is named by what it means.
+  const lastDay = finishes[finishes.length - 1]?.slice(0, 10)
+  const last = lastDay ? work.filter(a => forecastOf(a)?.slice(0, 10) === lastDay).sort((x, y) => Number(y.activityType === 'milestone') - Number(x.activityType === 'milestone'))[0] : undefined
   const scheduledFinish = cpm?.projectFinish ?? work.map(a => (isOpen(a) ? a.earlyFinish : a.actualFinish || a.earlyFinish)).filter((d): d is string => !!d).sort().pop() ?? null
   const logicFinish = cpm?.logicFinish ?? forecastFinish
   const forecastBasis: 'scheduled' | 'logic' = forecastFinish && scheduledFinish && forecastFinish > scheduledFinish && (cpm?.violations.length ?? 0) > 0 ? 'logic' : 'scheduled'
@@ -251,6 +267,7 @@ export function analyzeSchedule(input: {
       constraint: fm.constraintType && fm.constraintDate ? { type: fm.constraintType, date: fm.constraintDate } : null,
       varianceDays: f && fm.baselineFinish ? calDays(fm.baselineFinish, f) : null,
       designated: !!want && (want === fm.id.toLowerCase() || want === fm.activityId.toLowerCase()),
+      finished: !isOpen(fm),
       scheduledFinish: isOpen(fm) ? fm.earlyFinish : fm.actualFinish || fm.earlyFinish,
       logicFinish: isOpen(fm) ? (logicTimes?.[fm.id]?.earlyFinish ?? f) : f,
       basis: logicDates[fm.id] ? 'logic' : 'scheduled',
@@ -264,6 +281,8 @@ export function analyzeSchedule(input: {
   // project forecast against the latest baseline finish, but only when most activities carry a
   // baseline (a few baselined activities do not describe the project's baseline finish).
   let varianceDays: number | null = null
+  // An achieved milestone has a date, not a forecast.
+  const now = finishMilestone?.finished ? 'finished' : 'forecast'
   let varianceBasis = rb?.source === 'none' && rb.note ? `${rb.note} Variance cannot be measured.` : 'The file has no baseline dates, so variance cannot be measured.'
   const baselined = work.filter(a => a.baselineFinish)
   const sbFinish = fromBaseline && finishMilestone ? rb!.finishes[finishMilestone.code] ?? null : null
@@ -273,11 +292,11 @@ export function analyzeSchedule(input: {
     finishMilestone.varianceDays = calDays(sbFinish, finishMilestone.forecastFinish)
     varianceDays = finishMilestone.varianceDays
     varianceBasis = rb!.source === 'baseline_upload'
-      ? `${finishMilestone.code} ${finishMilestone.name}: forecast ${fmtDate(finishMilestone.forecastFinish)} vs ${fmtDate(sbFinish)} in the Baseline upload "${rb!.label}"${rb!.dataDate ? ` (data date ${fmtDate(rb!.dataDate)})` : ''} (calendar days).`
-      : `${finishMilestone.code} ${finishMilestone.name}: forecast ${fmtDate(finishMilestone.forecastFinish)} vs ${fmtDate(sbFinish)} in the P6 project baseline "${rb!.label}" embedded in the file (calendar days).`
+      ? `${finishMilestone.code} ${finishMilestone.name}: ${now} ${fmtDate(finishMilestone.forecastFinish)} vs ${fmtDate(sbFinish)} in the Baseline upload "${rb!.label}"${rb!.dataDate ? ` (data date ${fmtDate(rb!.dataDate)})` : ''} (calendar days).`
+      : `${finishMilestone.code} ${finishMilestone.name}: ${now} ${fmtDate(finishMilestone.forecastFinish)} vs ${fmtDate(sbFinish)} in the P6 project baseline "${rb!.label}" embedded in the file (calendar days).`
   } else if (finishMilestone?.varianceDays != null) {
     varianceDays = finishMilestone.varianceDays
-    varianceBasis = `${finishMilestone.code} ${finishMilestone.name}: forecast ${fmtDate(finishMilestone.forecastFinish)} vs baseline ${fmtDate(finishMilestone.baselineFinish)} (calendar days).`
+    varianceBasis = `${finishMilestone.code} ${finishMilestone.name}: ${now} ${fmtDate(finishMilestone.forecastFinish)} vs baseline ${fmtDate(finishMilestone.baselineFinish)} (calendar days).`
   } else if (baselined.length && forecastFinish) {
     if (baselined.length >= work.length * 0.8) {
       const latest = baselined.map(a => a.baselineFinish!).sort().pop()!
@@ -358,17 +377,28 @@ export function analyzeSchedule(input: {
         : `The driving path is traced through ${c.code}, whose ${label} constraint ${fmtDate(c.date)} holds it ${c.effect} than logic; the longest path stops there in P6.`)
     }
     if (openEnd) bump('attention', `${openEnd.code} has no successor but drives the project finish (an open end): tie it to the completion milestone.`)
-    if (varianceDays != null && varianceDays > 14) bump('at_risk', `Forecast finish is ${varianceDays} calendar days behind baseline.`)
-    else if (varianceDays != null && varianceDays > 0) bump('attention', `Forecast finish is ${varianceDays} calendar day${varianceDays === 1 ? '' : 's'} behind baseline.`)
+    // When the milestone is not the last activity, the reason names it, so it is not read against the project's finish.
+    const measured = finishMilestone?.varianceDays != null && finishMilestone.forecastFinish && forecastFinish && day(finishMilestone.forecastFinish) !== day(forecastFinish) ? `${finishMilestone.code} ${finishMilestone.name}` : 'Forecast finish'
+    const moved = finishMilestone?.finished && measured !== 'Forecast finish' ? 'finished' : 'is'
+    if (varianceDays != null && varianceDays > 14) bump('at_risk', `${measured} ${moved} ${varianceDays} calendar days behind baseline.`)
+    else if (varianceDays != null && varianceDays > 0) bump('attention', `${measured} ${moved} ${varianceDays} calendar day${varianceDays === 1 ? '' : 's'} behind baseline.`)
     // Required completion is compared with the contract (finish) milestone, so a required date equal
     // to Substantial Completion is met even when a punch list and Final Completion follow it.
     const completion = finishMilestone?.forecastFinish ?? forecastFinish
-    if (input.mustFinishBy && completion && day(completion) > day(input.mustFinishBy)) {
-      bump('at_risk', finishMilestone?.forecastFinish
-        ? `${finishMilestone.code} ${finishMilestone.name} is forecast for ${fmtDate(completion)}, after the required finish ${fmtDate(input.mustFinishBy)}.`
-        : `Forecast finish ${fmtDate(completion)} is after the required finish ${fmtDate(input.mustFinishBy)}.`)
+    const required = input.enteredRequired ?? input.mustFinishBy
+    if (required && completion && day(completion) > day(required)) {
+      const ms = finishMilestone?.forecastFinish ? `${finishMilestone.code} ${finishMilestone.name}` : null
+      const by = `the required finish ${fmtDate(required)}${input.enteredRequired ? ' entered in RunF9' : ''}`
+      const over = calDays(required, completion)
+      bump('at_risk', !ms ? `Forecast finish ${fmtDate(completion)} is after ${by}.`
+        : finishMilestone!.finished ? `${ms} finished ${fmtDate(completion)}, ${over} calendar day${over === 1 ? '' : 's'} after ${by}.`
+          : `${ms} is forecast for ${fmtDate(completion)}, after ${by}.`)
     }
-    if (input.today && forecastFinish && day(forecastFinish) < day(input.today)) bump('at_risk', `Forecast finish ${fmtDate(forecastFinish)} has already passed.`)
+    if (input.today && forecastFinish && day(forecastFinish) < day(input.today)) {
+      // Named when it is not the milestone's date, so it is not read as a second forecast for the milestone.
+      const apart = finishMilestone?.forecastFinish && day(finishMilestone.forecastFinish) !== day(forecastFinish) && last
+      bump('at_risk', apart ? `The forecast for the last activity, ${last.activityId} ${last.name}, ${fmtDate(forecastFinish)}, has already passed.` : `Forecast finish ${fmtDate(forecastFinish)} has already passed.`)
+    }
     // Without logic there is no float or critical path to judge: say so instead of looking healthy.
     const workIds = new Set(work.map(a => a.id))
     if (work.length > 1 && !input.links.some(l => workIds.has(l.from) && workIds.has(l.to))) {
@@ -387,7 +417,7 @@ export function analyzeSchedule(input: {
   }
 
   // Nothing to be on track against: no baseline variance and no required finish.
-  if (status === 'on_track' && varianceDays == null && !input.mustFinishBy) status = 'no_baseline'
+  if (status === 'on_track' && varianceDays == null && !input.mustFinishBy && !input.enteredRequired) status = 'no_baseline'
 
   let recalc: ScheduleAnalysis['recalc'] = null
   if (input.fileValues && input.fileValues.size) {
@@ -440,6 +470,7 @@ export function analyzeSchedule(input: {
   return {
     version: 1, progressMode: cpm?.progressMode ?? 'retained', fileProgressMode: input.fileProgressMode ?? null, forecastFinish, reportedFinish: input.reportedFinish, mustFinishBy: input.mustFinishBy,
     forecastBasis, scheduledFinish, logicFinish, logicDates, drivingPath,
+    enteredRequired: input.enteredRequired?.slice(0, 10) ?? null, lastActivity: last ? { id: last.id, code: last.activityId, name: last.name } : null,
     finishMilestone, varianceDays, varianceBasis, baseline: rb ? summarizeBaseline(rb) : null, minFloat, minFloatAt, negativeFloatCount, violations, longestPath: cpm?.longestPath ?? [],
     ...(cpm?.longestPathSet ? { longestPathSet: cpm.longestPathSet } : {}),
     status, statusReasons: reasons, recalc,

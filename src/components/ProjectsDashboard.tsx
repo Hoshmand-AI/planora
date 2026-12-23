@@ -406,7 +406,7 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
           </td>
         )
       }
-      case 'finish': return <td key={c} className="px-3 py-3 text-right tabular-nums text-ink font-medium whitespace-nowrap">{fmtDate(r.finish)}</td>
+      case 'finish': return <td key={c} className="px-3 py-3 text-right tabular-nums text-ink font-medium whitespace-nowrap">{fmtDate(r.finish)}{r.finishOf && <span className="block max-w-[180px] truncate text-caption font-normal text-warm-600" title={`${r.finishOf}. The last activity finishes ${fmtDate(r.projectFinish)}.`}>{r.finishOf.replace(/ \([^()]*\)$/, '')}</span>}</td>
       case 'required': return <td key={c} className="px-3 py-3 text-right tabular-nums text-warm-700 whitespace-nowrap">{r.required ? fmtDate(r.required) : '—'}</td>
       case 'variance': return <td key={c} className={`px-3 py-3 text-right whitespace-nowrap font-medium ${v?.cls ?? 'text-warm-600'}`}>{v?.text ?? '—'}</td>
       case 'dataDate': return <td key={c} className={`px-3 py-3 text-right tabular-nums whitespace-nowrap ${isStale(r) ? 'text-status-attention font-semibold' : 'text-warm-700'}`}>{r.dataDate ? fmtDate(r.dataDate) : '—'}</td>

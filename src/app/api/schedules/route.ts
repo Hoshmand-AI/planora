@@ -7,7 +7,7 @@ import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule } from '@/lib/db'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
 import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
@@ -23,11 +23,14 @@ import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { classifySchedule, normalizeCalendar } from '@/lib/semantic/taxonomy'
 import { checkInputs } from '@/lib/analysis/input-checks'
+import { finishPosition, headerFinishNote } from '@/lib/analysis/finish-position'
+import { carryContractTarget } from '@/lib/server/contract-carry'
 import { nearTermOutlook } from '@/lib/analysis/near-term'
 import { recalcWarning } from '@/lib/analysis/recalc-warning'
 import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 import { analyzableFromDb, basisFrom, basisLabel, FIRST_UPLOAD_LABEL, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
+import { flagLinks } from '@/lib/planning/driving'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import { PROJECT_TYPES, projectTypeError } from '@/lib/planning/types'
@@ -39,6 +42,8 @@ type ScheduleClassification = typeof CLASSIFICATIONS[number]
 const isClassification = (v: unknown): v is ScheduleClassification => typeof v === 'string' && (CLASSIFICATIONS as readonly string[]).includes(v)
 const ORIGINS = ['own', 'third_party'] as const
 const isOrigin = (v: unknown): v is 'own' | 'third_party' => typeof v === 'string' && (ORIGINS as readonly string[]).includes(v)
+/** 2026-02-30 is well formed and not a day. */
+const isRealDate = (d: string) => { const t = Date.parse(d + 'T00:00:00Z'); return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d }
 /** Activities that must carry an actual finish for an as-built schedule (not LOE or WBS summaries). */
 const workCounts = (acts: { activityType: string; actualFinish: string | null }[]) => {
   const work = acts.filter(a => a.activityType !== 'loe' && a.activityType !== 'summary')
@@ -101,10 +106,13 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     // Duration-weighted physical % complete of the work (src/lib/analysis/progress.ts)
     const percentComplete = schedulePercentComplete(activities)
 
+    // Each link with its free float and whether it drives, from the engine (never worked out from date gaps in the browser).
+    const logic = flagLinks(relationships, data.cpm?.linkFloat, { progressMode: analysis.progressMode, inProgress: new Set(activities.filter(a => a.actualStart && !a.actualFinish).map(a => a.id)) }).map(({ order: _, ...l }) => l)
+
     // Every difference stays in storage for the QA/QC report; one copy of the first ones is sent.
     const recalc = analysis.recalc ? { ...analysis.recalc, samples: analysis.recalc.samples.slice(0, MAX_SAMPLES_SENT) } : analysis.recalc
     const full = {
-      schedule: { ...schedule, analysis: { ...analysis, recalc: recalc ? { ...recalc, samples: [] } : recalc } }, activities, relationships, wbsNodes, brief, analysis: { ...analysis, recalc }, edits, editedActivityIds,
+      schedule: { ...schedule, analysis: { ...analysis, recalc: recalc ? { ...recalc, samples: [] } : recalc } }, activities, relationships: logic, wbsNodes, brief, analysis: { ...analysis, recalc }, edits, editedActivityIds,
       basis, basisLabel: basisLabel(basis, editsApplied), scenarioActivityIds: data.scenarioActivityIds,
       metrics: {
         totalActivities: activities.length,
@@ -125,6 +133,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
         forecastBasis: analysis.forecastBasis ?? 'scheduled',
         scheduledFinish: analysis.scheduledFinish ?? null,
         logicFinish: analysis.logicFinish ?? null,
+        // The one source for the Overview: the measured milestone, its forecast, required date, days late and baseline.
+        finish: finishPosition(analysis),
         reportedFinish: analysis.reportedFinish,
         // For the overview's timeline ribbon: first start, the required finish (if any) and the finish milestone's baseline.
         projectStart: activities.map(a => a.actualStart || a.earlyStart).filter((d): d is string => !!d).sort()[0] ?? null,
@@ -396,9 +406,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     })
     const recalcNote = recalcWarning(analysis.recalc)
     if (recalcNote) warnings.unshift(recalcNote)
-    if (reportedFinish && analysis.forecastFinish && reportedFinish !== analysis.forecastFinish) {
-      warnings.unshift(`The file's header finish is ${fmtDate(reportedFinish)}; RunF9's recalculated forecast finish is ${fmtDate(analysis.forecastFinish)}. RunF9 reports its own forecast.`)
-    }
+    const headerNote = headerFinishNote(finishPosition(analysis), reportedFinish)
+    if (headerNote) warnings.unshift(`${headerNote} RunF9 reports its own dates.`)
     const varianceDays = analysis.varianceDays
     const percentComplete = schedulePercentComplete(parsed.activities)
     // Firm history: own as-built projects by default; never a RunF9 re-import or a third-party schedule.
@@ -494,6 +503,9 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     }
     turn.done()
 
+    // The contract milestone and required date set on the previous update apply to this one too.
+    Object.assign(schedule, await carryContractTarget(ctx.orgId, latestInSeries, schedule))
+
     const dataQuestions = checkInputs(analyzableFromDb(schedule, parsed.activities, parsed.relationships))
     await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, dataDate: parsed.dataDate, dataDateEntered, updateOf: joined ? { id: joined.id, version: joined.version, fileProject } : null, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
 
@@ -532,13 +544,14 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
  * Tag a schedule so it can ground future plans: { id, projectType, region, grossSqft }; include it in
  * firm history { inHistory, historyOverride (include although not as-built), origin: own | third_party };
  * choose progress handling { progressMode }; designate the contract / finish milestone
- * { finishMilestoneId: activity id or activity code, or null for automatic }; relabel the upload
+ * { finishMilestoneId: activity id or activity code, or null for automatic } and the date it must meet
+ * { requiredFinish: YYYY-MM-DD, or null for the file's own }; relabel the upload
  * { version }; give the data date of a file that has none { dataDate: YYYY-MM-DD or null };
  * choose the earlier upload it is measured against { baselineScheduleId, or null for the upload
  * labelled Baseline }; or set its security classification { classification: unclassified | cui | classified }.
  * Every change is audited; `warnings` explains settings that will not behave as the caller may expect.
  */
-const PATCH_FIELDS = new Set(['id', 'projectType', 'region', 'grossSqft', 'inHistory', 'historyOverride', 'origin', 'progressMode', 'finishMilestoneId', 'version', 'dataDate', 'baselineScheduleId', 'classification'])
+const PATCH_FIELDS = new Set(['id', 'projectType', 'region', 'grossSqft', 'inHistory', 'historyOverride', 'origin', 'progressMode', 'finishMilestoneId', 'requiredFinish', 'version', 'dataDate', 'baselineScheduleId', 'classification'])
 export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
   const body = await jsonObject(req)
   const s = body.id ? await getScheduleById(String(body.id), ctx.orgId) : undefined
@@ -638,6 +651,17 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
       await audit({ action: 'schedule.finish_milestone', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before, after: next, milestone: label, previousAutomatic: before ? null : s.analysis?.finishMilestone?.code ?? null } })
     }
   }
+  if ('requiredFinish' in body) {
+    // A date typed here wins over the file's own, which stays visible beside it (src/lib/planning/contract-target.ts).
+    const raw = body.requiredFinish
+    const next = raw === null || raw === '' ? null : typeof raw === 'string' ? raw.trim() : undefined
+    if (next === undefined || (next && (!/^(19|20)\d{2}-\d{2}-\d{2}$/.test(next) || !isRealDate(next)))) return NextResponse.json({ error: 'The required date must be a calendar date, or empty to use the one in the file.' }, { status: 400 })
+    const before = s.requiredFinish ?? null
+    if (before !== next) {
+      await setScheduleRequiredFinish(s.id, ctx.orgId, next)
+      await audit({ action: 'schedule.required_finish', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before, after: next } })
+    }
+  }
   if ('baselineScheduleId' in body) {
     // The earlier upload of this series that variance, BEI, missed tasks, reports and the trend
     // measure against; null returns to the upload labelled Baseline.
@@ -670,7 +694,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     await updateScheduleProfile(s.id, ctx.orgId, profile)
     await audit({ action: 'schedule.tag', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: { projectType: s.projectType, region: s.region, grossSqft: s.grossSqft }, after: profile } })
   }
-  if ('finishMilestoneId' in body || 'baselineScheduleId' in body || 'dataDate' in body) {
+  if ('finishMilestoneId' in body || 'requiredFinish' in body || 'baselineScheduleId' in body || 'dataDate' in body) {
     // Recalculate now so the stored headline (lists, portfolio) reflects the designated milestone.
     const data = await loadScheduleData(s.id, ctx.orgId)
     return NextResponse.json({ schedule: data?.schedule ?? await getScheduleById(s.id, ctx.orgId), analysis: data?.analysis ?? null, warnings })
