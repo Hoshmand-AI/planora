@@ -50,11 +50,15 @@ export const WITHHELD_NAME = '[name withheld: it reads like an instruction to an
  * data: any activity, WBS or project name that reads like an instruction to an AI is withheld before
  * the schedule facts are written into a prompt.
  */
-export function screenScheduleText<T extends Pick<ScheduleContext, 'schedule' | 'activities'>>(context: T): T {
+export function screenScheduleText<T extends Pick<ScheduleContext, 'schedule' | 'activities' | 'brief'>>(context: T): T {
   const bad = (t: string | null | undefined) => !!t && detectInjection(t).length > 0
   if (!bad(context.schedule.name) && !context.activities.some(a => bad(a.name) || bad(a.wbs))) return context
+  // The overview is written from the names as they are in the file, so they are withheld in it too.
+  const names = [...new Set([context.schedule.name, ...context.activities.map(a => a.name)].filter(bad))].sort((a, b) => b.length - a.length)
+  const clean = (t: string) => names.reduce((out, n) => out.split(n).join(WITHHELD_NAME), t)
   return {
     ...context,
+    ...(context.brief ? { brief: { ...context.brief, summary: clean(context.brief.summary), text: clean(context.brief.text) } } : {}),
     schedule: bad(context.schedule.name) ? { ...context.schedule, name: WITHHELD_NAME } : context.schedule,
     activities: context.activities.map(a => (bad(a.name) || bad(a.wbs) ? { ...a, name: bad(a.name) ? WITHHELD_NAME : a.name, wbs: bad(a.wbs) ? '' : a.wbs } : a)),
   }
@@ -92,12 +96,13 @@ function askFacts({ schedule, activities, dcma, ...context }: ScheduleContext) {
   const pos = an && finishPosition(an)
   const open = (a: Activity) => a.status !== 'complete' && !a.actualFinish
   /** Where an overruled mandatory constraint holds a date, the one logic gives: the same dates as the Overview. */
-  const dates = (a: Activity) => (open(a) && an?.logicDates?.[a.id]) || { start: a.actualStart || a.earlyStart, finish: a.actualFinish || a.earlyFinish }
+  const held = (a: Activity) => (open(a) && an?.logicDates?.[a.id]) || null
+  const dates = (a: Activity) => held(a) ?? { start: a.actualStart || a.earlyStart, finish: a.actualFinish || a.earlyFinish }
 
   // The path that sets the finish. Work before a constraint that holds it later than its logic has float: it drives nothing.
   const ids = an?.drivingPath?.ids.length ? an.drivingPath.ids : an?.longestPath ?? []
-  const held = new Set((an?.drivingPath?.constraints ?? []).filter(c => c.effect === 'later').map(c => c.id))
-  const from = ids.reduce((at, id, i) => (held.has(id) ? i : at), 0)
+  const holds = new Set((an?.drivingPath?.constraints ?? []).filter(c => c.effect === 'later').map(c => c.id))
+  const from = ids.reduce((at, id, i) => (holds.has(id) ? i : at), 0)
   const driving = ids.slice(from).map(id => byId.get(id)).filter((a): a is Activity => !!a && open(a))
 
   const milestones = activities.filter(a => a.activityType === 'milestone' && a.baselineFinish)
@@ -106,7 +111,7 @@ function askFacts({ schedule, activities, dcma, ...context }: ScheduleContext) {
     .map(({ a, finish }) => `${a.activityId} ${a.name}: baseline ${fmtDate(a.baselineFinish)}, ${open(a) ? 'forecast' : 'finished'} ${fmtDate(finish)}, ${lateText(calendarDays(a.baselineFinish!, finish))}`)
   const reasons = (an?.statusReasons ?? []).filter(safe).join(' ')
   return {
-    dates, driving, milestones, open,
+    dates, held, driving, milestones, open,
     status: an ? `${STATUS[an.status] ?? an.status}.${reasons ? ` ${reasons}` : ''}` : null,
     finish: pos ? [
       ...finishRows(pos).map(([k, v]) => `${k}: ${v}`),
@@ -199,7 +204,7 @@ MILESTONES AGAINST THEIR BASELINE:
 ${list(facts.milestones) || '- No milestone has a baseline date'}
 ${facts.quality.length ? `\nSCHEDULE QUALITY:\n${list(facts.quality)}\n` : ''}
 NEAR-TERM ACTIVITIES (next 20 by start date):
-${nearTermActivities.map(a => `- ${a.activityId}: ${a.name} | Duration: ${a.duration}d | Float: ${a.totalFloat}d | Start: ${a.earlyStart} | Finish: ${a.earlyFinish} | Status: ${a.status} | Critical: ${a.isCritical}`).join('\n')}
+${nearTermActivities.map(a => `${row(a)} | Critical: ${a.isCritical}`).join('\n')}
 `
 
   // Check for specific activity queries
@@ -209,6 +214,7 @@ ${nearTermActivities.map(a => `- ${a.activityId}: ${a.name} | Duration: ${a.dura
     if (found) {
       const preds = relationships.filter(r => r.successorId === found.id || r.successorId === found.activityId)
       const succs = relationships.filter(r => r.predecessorId === found.id || r.predecessorId === found.activityId)
+      const held = facts.held(found)
       
       extraContext = `\nSPECIFIC ACTIVITY DETAIL:
 Activity ID: ${found.activityId}
@@ -216,7 +222,7 @@ Name: ${found.name}
 WBS: ${found.wbs}
 Duration: ${found.duration} days | Remaining: ${found.remainingDuration} days
 % Complete: ${found.percentComplete}%
-Early Start: ${found.earlyStart} | Early Finish: ${found.earlyFinish}
+Early Start: ${found.earlyStart} | Early Finish: ${found.earlyFinish}${held ? ` (as scheduled, held by a mandatory constraint; logic-driven: ${held.start} to ${held.finish})` : ''}
 Late Start: ${found.lateStart} | Late Finish: ${found.lateFinish}
 Actual Start: ${found.actualStart} | Actual Finish: ${found.actualFinish}
 Baseline Start: ${found.baselineStart} | Baseline Finish: ${found.baselineFinish}
