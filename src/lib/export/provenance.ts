@@ -6,6 +6,7 @@
 // CSV exports deliberately carry no provenance row (a comment row breaks re-import); provenance goes
 // in report headers and in XLSX workbook metadata plus a "Provenance" sheet.
 
+import { criticalRuleText, isMinutePrecise, lagCalendarText } from '@/lib/planning/cpm-input'
 import type ExcelJS from 'exceljs'
 import type { Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
@@ -64,13 +65,16 @@ export function runf9Release(env: Record<string, string | undefined> = process.e
 const MODE_TEXT: Record<ProgressMode, string> = { retained: 'Retained logic', override: 'Progress override' }
 
 /** The calculation settings RunF9 applied to one schedule, in plain language. */
-export function calculationSettings(s: Pick<Schedule, 'calendars' | 'defaultCalendarId'>, analysis: Pick<ScheduleAnalysis, 'progressMode' | 'mustFinishBy' | 'finishMilestone'> | null, rules?: Partial<DcmaRules> | null): string[] {
+export function calculationSettings(s: Pick<Schedule, 'calendars' | 'defaultCalendarId' | 'options'>, analysis: Pick<ScheduleAnalysis, 'progressMode' | 'mustFinishBy' | 'finishMilestone'> | null, rules?: Partial<DcmaRules> | null): string[] {
   const cal = s.calendars?.find(c => c.id === s.defaultCalendarId) ?? s.calendars?.[0]
   const r = { ...DEFAULT_DCMA_RULES, ...(rules || {}) }
   const fm = analysis?.finishMilestone
   return [
     `CPM recalculation by RunF9 (dates and float from logic, durations, calendars and constraints, not from the file); out-of-sequence progress: ${MODE_TEXT[analysis?.progressMode ?? 'retained']}`,
-    'Total float: most critical of start and finish float, in work days of each activity\'s own calendar; relationship lag on the predecessor\'s calendar',
+    'Total float: most critical of start and finish float, in work days of each activity\'s own calendar; relationship lag on ' + lagCalendarText(s.options),
+    // Said only where the schedule sets them, so the statement of an older schedule does not change.
+    ...(isMinutePrecise(s.options) ? ['Durations and dates are calculated to the minute on each calendar\'s own working hours; days shown are hours ÷ the calendar\'s hours per day'] : []),
+    ...(s.options?.criticalRule ? [`Critical: ${criticalRuleText(s.options.criticalRule)}`] : []),
     `Float anchor: ${analysis?.mustFinishBy ? `required finish ${fmtDate(analysis.mustFinishBy)} (Must Finish By)` : 'project early finish'}`,
     `Finish milestone: ${fm ? `${fm.code} ${fm.name} (${fm.designated ? 'designated by the scheduler' : 'picked automatically'})` : 'none (project forecast finish)'}`,
     `Default calendar: ${cal ? cal.name : 'standard 5-day'}`,

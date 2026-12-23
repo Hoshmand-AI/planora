@@ -112,7 +112,7 @@ export function exportXer(s: GeneratedSchedule, projectName: string, opts: { exp
 
   const PROJ = 1
   const calId = calendarIds(s.calendars)
-  const driving = new Set(s.cpm?.longestPath ?? [])
+  const driving = new Set(s.cpm?.longestPathSet ?? s.cpm?.longestPath ?? [])
   const hoursOf = (calendarId?: string) => s.calendars.find(c => c.id === (calendarId || s.defaultCalendarId))?.hoursPerDay || 8
 
   table('CALENDAR', ['clndr_id', 'default_flag', 'clndr_name', 'proj_id', 'base_clndr_id', 'last_chng_date', 'clndr_type', 'day_hr_cnt', 'week_hr_cnt', 'month_hr_cnt', 'year_hr_cnt', 'rsrc_private', 'clndr_data'],
@@ -232,7 +232,7 @@ export interface XerTaskUpdate {
 
 /** Recalculated values keyed by P6 task_id, from an uploaded schedule's activities and RunF9's CPM. */
 export function xerUpdatesFrom(activities: { id: string; sourceId?: string | null }[], cpm: CpmResult): Map<string, XerTaskUpdate> {
-  const driving = new Set(cpm.longestPath)
+  const driving = new Set(cpm.longestPathSet ?? cpm.longestPath)
   const out = new Map<string, XerTaskUpdate>()
   for (const a of activities) {
     const t = cpm.times[a.id]

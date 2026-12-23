@@ -22,7 +22,7 @@ export interface CompareSide {
   schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate'> & { forecastFinish: string | null; projectKey?: string | null }
   activities: Activity[]
   relationships: Relationship[]
-  /** Activity ids on the longest path */
+  /** Activity ids on the longest path: every driving branch (longestPathSet) where there are several */
   longestPath?: string[]
   finishMilestone?: { code: string; forecastFinish: string | null } | null
   /** The schedule's calendars; activity calendars are compared by calendar name, not by internal id */

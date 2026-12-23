@@ -33,7 +33,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   if (!data.cpm) return NextResponse.json({ error: 'This schedule has no activity relationships, so a risk analysis of its network is not possible.' }, { status: 400 })
   const inputs = await getScheduleRiskInputs(data.schedule.id, auth.orgId)
   const milestones = trackedMilestones(data.activities, data.analysis)
-  const key = `${data.schedule.id}:${basis}:${data.analysis.progressMode}:${basis === 'scenario' ? editsFingerprint(data.edits) : ''}:${inputs.updatedAt ?? ''}:${milestones.map(m => `${m.id}@${m.required}`).join(',')}`
+  const key = `${data.schedule.id}:${basis}:${data.analysis.progressMode}:${JSON.stringify(data.schedule.options ?? null)}:${basis === 'scenario' ? editsFingerprint(data.edits) : ''}:${inputs.updatedAt ?? ''}:${milestones.map(m => `${m.id}@${m.required}`).join(',')}`
   let result = cache.get(key)
   if (!result) {
     const g = uploadedToGenerated(data.schedule, data.activities, data.relationships, data.cpm, data.analysis, basis === 'scenario' ? data.edits : [], { assumeFinishOfCompleted: true })

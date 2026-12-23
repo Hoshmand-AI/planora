@@ -176,3 +176,10 @@ describe('XER export built from RunF9\'s model', () => {
     expect(readXerTables(exportXer({ ...g, activities: g.activities.map(x => ({ ...x, overrides: undefined })) }, 'No memo'))['TASKMEMO']).toBeUndefined()
   })
 })
+
+it('every tied driving branch gets the driving path flag, as P6 sets it', () => {
+  const t = (over: object) => ({ earlyStart: '', earlyFinish: '', lateStart: '', lateFinish: '', totalFloat: 0, freeFloat: 0, critical: true, ...over })
+  const cpm = { times: { a: t({}), b: t({}), c: t({}) }, longestPath: ['a'], longestPathSet: ['a', 'b'] } as unknown as Parameters<typeof xerUpdatesFrom>[1]
+  const u = xerUpdatesFrom(['a', 'b', 'c'].map(id => ({ id, sourceId: id })), cpm)
+  expect([...u.values()].map(x => x.driving)).toEqual([true, true, false])
+})

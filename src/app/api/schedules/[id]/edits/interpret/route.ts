@@ -50,7 +50,7 @@ export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async 
   const base = evaluateNetwork(net, [])
   const after = changes.length ? evaluateNetwork(net, changes) : base
   const code = new Map(data.activities.map(a => [a.id, a.activityId]))
-  const pathB = new Set(base.longestPath), pathA = new Set(after.longestPath)
+  const pathB = new Set(base.longestPathSet), pathA = new Set(after.longestPathSet)
   const delta = base.measured && after.measured ? Math.round((Date.parse(after.measured) - Date.parse(base.measured)) / 86_400_000) : null
 
   await audit({ action: 'schedule.edit_previewed', targetType: 'schedule', targetId: data.schedule.id, detail: {

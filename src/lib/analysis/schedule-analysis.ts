@@ -134,6 +134,8 @@ export interface ScheduleAnalysis {
   violations: CpmResult['violations']
   /** Activity ids of the longest (driving) path, start to finish */
   longestPath: string[]
+  /** Every activity on a driving path, when tied branches make it more than longestPath */
+  longestPathSet?: string[]
   status: ScheduleStatus
   statusReasons: string[]
   /**
@@ -412,6 +414,7 @@ export function analyzeSchedule(input: {
     version: 1, progressMode: cpm?.progressMode ?? 'retained', fileProgressMode: input.fileProgressMode ?? null, forecastFinish, reportedFinish: input.reportedFinish, mustFinishBy: input.mustFinishBy,
     forecastBasis, scheduledFinish, logicFinish, logicDates, drivingPath,
     finishMilestone, varianceDays, varianceBasis, baseline: rb ? summarizeBaseline(rb) : null, minFloat, minFloatAt, negativeFloatCount, violations, longestPath: cpm?.longestPath ?? [],
+    ...(cpm?.longestPathSet ? { longestPathSet: cpm.longestPathSet } : {}),
     status, statusReasons: reasons, recalc,
   }
 }

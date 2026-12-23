@@ -294,7 +294,7 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
   const taskCal = new Map<string, WorkCalendar>()    // RunF9 activity id -> calendar
   const rowOf = new Map<string, SpdTaskScheduleData>()
   const allocTask = idAllocator()
-  const driving = s.cpm?.longestPath ? new Set(s.cpm.longestPath) : null
+  const driving = s.cpm?.longestPath ? new Set(s.cpm.longestPathSet ?? s.cpm.longestPath) : null
   const seenActivity = new Set<string>()
   const noDates: string[] = [], renamed: string[] = [], unnamed: string[] = [], badCal: string[] = []
   const noActualStart: string[] = [], noActualFinish: string[] = [], partBaseline: string[] = [], loe: string[] = []
