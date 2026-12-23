@@ -13,6 +13,7 @@ import { REPORT_TITLES } from '@/lib/export/reports'
 import { isDocumentFormat, preparedLine, renderDocument } from '@/lib/export/doc'
 import { fmtDate } from '@/lib/format'
 import { jsonObject } from '../../../json-body'
+import { attachment } from '@/lib/content-disposition'
 
 const TITLES: Record<string, string> = { ...REPORT_TITLES, time_impact: 'Time Impact Analysis' }
 
@@ -39,5 +40,5 @@ export const POST = api<{ id: string }>({ permission: 'read' }, async (req, { pa
   const slug = `${schedule.name}-${schedule.version}-${reportType}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 100) || 'report'
   const file = `${slug}.${doc.ext}`
   await audit({ action: 'schedule.report_download', targetType: 'schedule', targetId: schedule.id, detail: { schedule: schedule.name, version: schedule.version, reportType, format, file, marking: marking?.banner ?? null, sha256: createHash('sha256').update(doc.body).digest('hex') } })
-  return streamed(doc.body, { headers: { 'Content-Type': doc.type, 'Content-Disposition': `attachment; filename="${file}"` } })
+  return streamed(doc.body, { headers: { 'Content-Type': doc.type, 'Content-Disposition': attachment(file) } })
 })

@@ -6,6 +6,7 @@
 import { useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 import { Popover } from './Popover'
+import { fileNameOf } from '@/lib/content-disposition'
 
 export type ExportBasis = 'submitted' | 'scenario'
 const FORMATS: { id: string; label: string; unmarkedOnly?: boolean }[] = [
@@ -27,7 +28,7 @@ function useDownload() {
     try {
       const r = await fetch(url)
       if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error || 'The file could not be made. Try again.'); return }
-      const name = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1] ?? 'schedule'
+      const name = fileNameOf(r.headers.get('content-disposition')) ?? 'schedule'
       const href = URL.createObjectURL(await r.blob())
       const a = document.createElement('a')
       a.href = href; a.download = name; a.click()

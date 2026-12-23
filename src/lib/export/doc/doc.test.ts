@@ -21,7 +21,7 @@ _Prepared by RunF9._
 
 ## 1. Findings
 
-Impact = after − before; float ≥ 5 → watch, see [RFI 42](https://example.com/rfi?a=1&b=2).
+Impact = after − before; float ≥ 5 → watch, see [the guide](https://runf9.hoshmand.ai/guide?a=1&b=2) and [RFI 42](https://example.com/rfi).
 
 - **#3 Lags** & <leads>
 - second
@@ -98,7 +98,11 @@ describe('Word', () => {
     expect(d).toContain('&amp; &lt;leads&gt;')
     expect(d).toContain('Pipe a | b')
     expect(d).toContain('after − before; float ≥ 5 → watch')
-    expect(await read('word/_rels/document.xml.rels')).toContain('https://example.com/rfi?a=1&amp;b=2')
+    // A link to any site used to stay a link; one from a name in someone else's file did too. Only RunF9's own pages do now.
+    const rels = await read('word/_rels/document.xml.rels')
+    expect(rels).toContain('https://runf9.hoshmand.ai/guide?a=1&amp;b=2')
+    expect(rels).not.toContain('example.com')
+    expect(d).toContain('[RFI 42](https://example.com/rfi)')
     expect(await read('word/footer1.xml')).toMatch(/ PAGE [\s\S]* NUMPAGES /)
     expect(await read('word/header1.xml')).not.toContain('CUI')
   })

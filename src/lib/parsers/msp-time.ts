@@ -4,11 +4,11 @@
 import type { WorkCalendar } from '@/lib/planning/types'
 import { addCalendarDays, countWorkDaysInclusive, isWorkDay, weekdayOf } from '@/lib/planning/calendar'
 import { isoDatePrefix, round2 } from './types'
+import { firstXmlBlock, withoutXmlBlocks, xmlBlocks } from './xml-blocks'
 
 /* ─── splits ────────────────────────────────────────────── */
 
-const blocks = (xml: string, tag: string) => Array.from(xml.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g')), m => m[1])
-const text = (xml: string, tag: string) => new RegExp(`<${tag}(?:\\s[^>]*)?>([^<]*)</${tag}>`).exec(xml)?.[1].trim() ?? ''
+const text = (xml: string, tag: string) => firstXmlBlock(xml, tag)?.trim() ?? ''
 const minutes = (t: string) => { const m = /(\d{1,2}):(\d{2})/.exec(t); return m ? +m[1] * 60 + +m[2] : null }
 
 /** Working minutes of each weekday (0 = Sunday) as [from, to] periods; null for a day the calendar leaves to its default. */
@@ -17,20 +17,20 @@ const STANDARD_DAY: [number, number][] = [[480, 720], [780, 1020]]
 
 /** The working periods of every calendar in the file, day by day (a Friday can be shorter than the other days). */
 export function weekPeriods(xml: string): Map<string, WeekPeriods> {
-  const raw = new Map(blocks(/<Calendars(?:\s[^>]*)?>([\s\S]*?)<\/Calendars>/.exec(xml)?.[1] ?? '', 'Calendar').map(b => {
+  const raw = new Map(xmlBlocks(firstXmlBlock(xml, 'Calendars') ?? '', 'Calendar').map(b => {
     const week: WeekPeriods = Array(7).fill(null)
     const named = b.split(/<Exceptions[\s>]/)[0]
-    for (const wd of blocks(/<WeekDays(?:\s[^>]*)?>([\s\S]*?)<\/WeekDays>/.exec(named)?.[1] ?? '', 'WeekDay')) {
+    for (const wd of xmlBlocks(firstXmlBlock(named, 'WeekDays') ?? '', 'WeekDay')) {
       const day = parseInt(text(wd, 'DayType'), 10)
       if (!(day >= 1 && day <= 7)) continue
-      const periods = blocks(wd, 'WorkingTime').flatMap((w): [number, number][] => {
+      const periods = xmlBlocks(wd, 'WorkingTime').flatMap((w): [number, number][] => {
         const f = minutes(text(w, 'FromTime')), t = minutes(text(w, 'ToTime'))
         return f === null || t === null ? [] : [[f, t <= f ? 1440 : t]]
       })
       week[day - 1] = text(wd, 'DayWorking') === '1' ? (periods.length ? periods : STANDARD_DAY) : []
     }
     const uid = text(b, 'UID')
-    return [uid, { week, base: text(named.replace(/<WeekDays[\s\S]*?<\/WeekDays>/, ''), 'BaseCalendarUID') }] as const
+    return [uid, { week, base: text(withoutXmlBlocks(named, ['WeekDays']), 'BaseCalendarUID') }] as const
   }))
   const out = new Map<string, WeekPeriods>()
   for (const uid of raw.keys()) {
@@ -44,11 +44,14 @@ export function weekPeriods(xml: string): Map<string, WeekPeriods> {
 
 /** Calendars of the resources assigned to each task (task UID → calendar UIDs). */
 export function resourceCalendars(xml: string): Map<string, string[]> {
-  const calOf = new Map(blocks(/<Resources(?:\s[^>]*)?>([\s\S]*?)<\/Resources>/.exec(xml)?.[1] ?? '', 'Resource').map(b => [text(b, 'UID'), text(b, 'CalendarUID')]))
+  const calOf = new Map(xmlBlocks(firstXmlBlock(xml, 'Resources') ?? '', 'Resource').map(b => [text(b, 'UID'), text(b, 'CalendarUID')]))
   const out = new Map<string, string[]>()
-  for (const b of blocks(/<Assignments(?:\s[^>]*)?>([\s\S]*?)<\/Assignments>/.exec(xml)?.[1] ?? '', 'Assignment')) {
+  for (const b of xmlBlocks(firstXmlBlock(xml, 'Assignments') ?? '', 'Assignment')) {
     const cal = calOf.get(text(b, 'ResourceUID'))
-    if (cal && cal !== '-1') out.set(text(b, 'TaskUID'), [...(out.get(text(b, 'TaskUID')) ?? []), cal])
+    if (!cal || cal === '-1') continue
+    const uid = text(b, 'TaskUID'), have = out.get(uid)
+    if (!have) out.set(uid, [cal])
+    else if (!have.includes(cal)) have.push(cal)
   }
   return out
 }

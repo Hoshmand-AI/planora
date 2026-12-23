@@ -5,6 +5,7 @@ import { fmtDate } from '@/lib/format'
 import { isDay, MASTER_REPORTS, reportTable, type MasterReport } from '@/lib/analysis/master-schedule'
 import { loadMaster } from '@/lib/server/programs'
 import { isRestrictedClassification } from '@/lib/server/classification'
+import { attachment } from '@/lib/content-disposition'
 
 /**
  * A master schedule printout as a CSV file.
@@ -32,5 +33,5 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const lines = [csvField(head), ...reportTable(master, report, d => (d ? fmtDate(d) : '')).map(r => r.map(csvField).join(','))]
   await audit({ action: 'program.exported', targetType: 'program', targetId: program.id, detail: { program: program.name, report, asOf: master.asOf, projects: t.projects } })
   const slug = program.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'program'
-  return new Response(lines.join('\r\n') + '\r\n', { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}-${report}-${master.asOf}.csv"` } })
+  return new Response(lines.join('\r\n') + '\r\n', { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}-${report}-${master.asOf}.csv`) } })
 })

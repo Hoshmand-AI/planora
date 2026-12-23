@@ -7,6 +7,7 @@ import { beginEnrollment, confirmEnrollment, consumeSecondFactor, disableMfa, re
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { sendVerificationEmail } from '@/lib/server/email-verification'
 import { feedbackOf } from '@/lib/server/feedback'
+import { loadHelpState } from '@/lib/server/help'
 import { appOrigin, emailConfigured } from '@/lib/server/email'
 
 /** Your account: profile, active sessions and two-step verification status. */
@@ -109,12 +110,13 @@ export const POST = api({ permission: 'read', allowMfaSetup: true }, async (req,
     }
     case 'export_my_data': {
       // Data subject access: everything RunF9 holds about this person as an individual.
-      const [sessions, events, chats, feedback] = await Promise.all([listSessions(user.id), listAudit(auth.orgId, { actorId: user.id, limit: 5000 }), getChatMessagesForUser(user.id), feedbackOf(auth.orgId, user.id)])
+      const [sessions, events, chats, feedback, help, briefs] = await Promise.all([listSessions(user.id), listAudit(auth.orgId, { actorId: user.id, limit: 5000 }), getChatMessagesForUser(user.id), feedbackOf(auth.orgId, user.id), loadHelpState(user.id),
+        query('SELECT project_key, schedule_id, audience, created_at, last_sent_on FROM brief_subscriptions WHERE org_id=$1 AND user_id=$2 ORDER BY created_at', [auth.orgId, user.id]).then(r => r.rows)])
       await audit({ action: 'privacy.personal_data_exported', targetType: 'user', targetId: user.id })
       return json({
         exportedAt: new Date().toISOString(),
-        account: { id: user.id, email: user.email, name: user.name, role: user.role, organization: auth.orgName, createdAt: user.createdAt, twoStepVerification: !!user.mfaEnabledAt },
-        sessions, askAiMessages: chats, feedback,
+        account: { id: user.id, email: user.email, name: user.name, role: user.role, organization: auth.orgName, createdAt: user.createdAt, emailVerifiedAt: user.emailVerifiedAt, twoStepVerification: !!user.mfaEnabledAt },
+        sessions, askAiMessages: chats, feedback, helpState: help.state, briefSubscriptions: briefs,
         activity: events.map(e => ({ at: e.at, action: e.action, targetType: e.targetType, targetId: e.targetId, ip: e.ip, userAgent: e.userAgent })),
         note: 'Project data (plans, schedules) belongs to your organization; an admin can export it under Organization → Data.',
       })

@@ -6,14 +6,15 @@ import { compactSchedule } from '@/lib/schedule-compact'
 import { registerKey } from '@/lib/server/register'
 import { getScheduleRoles } from '@/lib/server/schedule-roles'
 import { api, ApiError } from '@/lib/server/api'
-import { audit } from '@/lib/server/audit'
+import { appendAudit, audit, type AuditInput } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Exec, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
 import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
 import { NO_DATA_DATE_ALERT } from '@/lib/parsers/excel-parser'
+import { storableText } from '@/lib/parsers/text-decode'
 import { addDaysIso } from '@/lib/parsers/types'
 import { shiftHoursIfDifferent } from '@/lib/parsers/p6-common'
 import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from '@/lib/storage/upload-source'
@@ -206,7 +207,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
   try { for (;;) {
     const picked = formData.get('file')
     const requestedName = (picked && typeof picked !== 'string' ? picked.name : String(formData.get('sourceKey') || '').split('/').pop()) || null
-    const versionInput = ((formData.get('version') as string) || '').trim().slice(0, 40)
+    const versionInput = storableText(((formData.get('version') as string) || '').trim().slice(0, 40))
     const progressInput = formData.get('progressMode')
     const chosenMode = progressInput === 'override' || progressInput === 'retained' ? progressInput : null
     const inHistoryInput = formData.get('inHistory')
@@ -284,6 +285,9 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (joined?.sourceType === 'generated') return NextResponse.json({ error: 'This project was built in RunF9, so an uploaded file cannot be an update of it. Upload the file as a separate project.', code: 'series_not_uploaded' }, { status: 400 })
     // A project whose earlier upload named none gets a key of its own when its first update arrives.
     const unnamedBefore = !!joined && !joined.projectKey
+    // An update lives where its project does: a different workspace asked for beside seriesOf is refused, never ignored.
+    const askedWorkspace = joined && typeof workspaceInput === 'string' && workspaceInput.trim() ? await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput) : null
+    if (askedWorkspace && askedWorkspace !== (joined!.workspaceId ?? null)) return NextResponse.json({ error: `${joined!.name} is ${joined!.workspaceId ? 'in another workspace' : 'not in this workspace: everyone in the organization can see it'}, and an update is stored with its project. Move the project to the workspace first, or leave workspaceId out.`, code: 'workspace_mismatch' }, { status: 409 })
     // Explicit workspace: the updates of this project inside it. Otherwise the project's own workspace.
     const chosenWorkspace = workspaceInput && !joined ? await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput) : undefined
     const decision = await chooseSeries({
@@ -625,10 +629,12 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     if (s.sourceType === 'generated') return NextResponse.json({ error: 'This schedule was built in RunF9; change its plan instead.', code: 'edit_plan_instead' }, { status: 400 })
   }
   const warnings: string[] = []
+  // Everything is checked before anything is stored, and stored as one: a refused request changes nothing.
+  const writes: ((q: Exec) => Promise<void>)[] = [], events: Omit<AuditInput, 'targetType' | 'targetId'>[] = []
+  const change = (write: (q: Exec) => Promise<void>, action: string, detail: Record<string, unknown>) => { writes.push(write); events.push({ action, detail: { name: s.name, ...detail } }) }
 
   if ('dataDate' in body && (s.dataDate?.slice(0, 10) ?? null) !== body.dataDate) {
-    await setScheduleDataDate(s.id, ctx.orgId, body.dataDate)
-    await audit({ action: 'schedule.data_date', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before: s.dataDate ?? null, after: body.dataDate } })
+    change(q => setScheduleDataDate(s.id, ctx.orgId, body.dataDate, q), 'schedule.data_date', { version: s.version, before: s.dataDate ?? null, after: body.dataDate })
     if (s.projectKey && body.dataDate) {
       const order = seriesDataDateWarning((await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)).filter(x => x.id !== s.id), body.dataDate, s.version)
       if (order) warnings.push(order)
@@ -637,23 +643,20 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
   // Typing "Baseline" on an upload RunF9 labelled so (or that dates from before it was recorded who did) makes it the chosen one.
   const confirmsBaseline = version !== null && version === s.version && isBaselineVersion(version) && s.versionTyped !== true
   if (version !== null && (version !== s.version || confirmsBaseline)) {
-    await setScheduleVersion(s.id, ctx.orgId, version)
-    await audit({ action: 'schedule.relabel', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.version, after: version, ...(confirmsBaseline ? { confirmed: true } : {}) } })
+    change(q => setScheduleVersion(s.id, ctx.orgId, version!, q), 'schedule.relabel', { before: s.version, after: version, ...(confirmsBaseline ? { confirmed: true } : {}) })
     // Relabeling can make (or stop making) this upload the series Baseline; the next read re-measures variance.
     if (s.projectKey) {
       const series = await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)
       if (series.some(x => x.id !== s.id && x.version.trim().toLowerCase() === version!.toLowerCase())) warnings.push(`Another upload of this project is also labelled "${version}".`)
     }
   }
-  if ('classification' in body && body.classification !== (s.classification ?? null)) {
-    await updateScheduleMeta(s.id, ctx.orgId, { classification: body.classification })
-    await audit({ action: 'schedule.classification', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.classification ?? null, after: body.classification } })
-    if (body.classification !== 'unclassified') warnings.push('CUI and classified schedules are never sent to a cloud AI model, every export carries the banner and designation markings, and CSV exports are refused.')
-    if (s.projectKey || s.planId) warnings.push(...await otherMarkings(s, ctx.orgId, body.classification))
+  const newMarking = 'classification' in body && body.classification !== (s.classification ?? null) ? body.classification as ScheduleClassification : null
+  if (newMarking) {
+    change(q => updateScheduleMeta(s.id, ctx.orgId, { classification: newMarking }, q), 'schedule.classification', { before: s.classification ?? null, after: newMarking })
+    if (newMarking !== 'unclassified') warnings.push('CUI and classified schedules are never sent to a cloud AI model, every export carries the banner and designation markings, and CSV exports are refused.')
   }
   if ('origin' in body && (body.origin ?? null) !== (s.uploadOrigin ?? null)) {
-    await updateScheduleMeta(s.id, ctx.orgId, { uploadOrigin: body.origin ?? null })
-    await audit({ action: 'schedule.origin', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.uploadOrigin ?? null, after: body.origin ?? null } })
+    change(q => updateScheduleMeta(s.id, ctx.orgId, { uploadOrigin: body.origin ?? null }, q), 'schedule.origin', { before: s.uploadOrigin ?? null, after: body.origin ?? null })
   }
   if (typeof body.inHistory === 'boolean' || typeof body.historyOverride === 'boolean') {
     const requested = typeof body.inHistory === 'boolean' ? body.inHistory : (s.inHistory ?? true)
@@ -663,15 +666,15 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     })
     warnings.push(...decision.warnings)
     if (decision.inHistory !== (s.inHistory ?? true) || decision.historyOverride !== !!s.historyOverride) {
-      await setScheduleInHistory(s.id, ctx.orgId, decision.inHistory)
-      await updateScheduleMeta(s.id, ctx.orgId, { historyOverride: decision.historyOverride })
-      await audit({ action: 'schedule.history', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.inHistory ?? true, after: decision.inHistory, requested, historyOverride: decision.historyOverride } })
+      change(async q => { await setScheduleInHistory(s.id, ctx.orgId, decision.inHistory, q); await updateScheduleMeta(s.id, ctx.orgId, { historyOverride: decision.historyOverride }, q) },
+        'schedule.history', { before: s.inHistory ?? true, after: decision.inHistory, requested, historyOverride: decision.historyOverride })
     }
   }
   if ((body.progressMode === 'retained' || body.progressMode === 'override') && s.analysis && s.analysis.progressMode !== body.progressMode) {
     // Store the choice; the next read recalculates with it.
-    await updateScheduleAnalysis(s.id, ctx.orgId, { analysis: { ...s.analysis, progressMode: body.progressMode, forecastFinish: null }, projectFinish: s.projectFinish, varianceDays: s.varianceDays, criticalCount: s.criticalCount })
-    await audit({ action: 'schedule.progress_mode', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.analysis.progressMode, after: body.progressMode, fileProgressMode: s.analysis.fileProgressMode ?? null } })
+    const analysis = { ...s.analysis, progressMode: body.progressMode as typeof s.analysis.progressMode, forecastFinish: null }
+    change(q => updateScheduleAnalysis(s.id, ctx.orgId, { analysis, projectFinish: s.projectFinish, varianceDays: s.varianceDays, criticalCount: s.criticalCount }, q),
+      'schedule.progress_mode', { before: s.analysis.progressMode, after: body.progressMode, fileProgressMode: s.analysis.fileProgressMode ?? null })
     const w = progressModeWarning(body.progressMode, s.analysis.fileProgressMode)
     if (w) warnings.push(w)
   }
@@ -690,8 +693,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     }
     const before = s.finishMilestoneId ?? null
     if (before !== next) {
-      await setScheduleFinishMilestone(s.id, ctx.orgId, next)
-      await audit({ action: 'schedule.finish_milestone', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before, after: next, milestone: label, previousAutomatic: before ? null : s.analysis?.finishMilestone?.code ?? null } })
+      change(q => setScheduleFinishMilestone(s.id, ctx.orgId, next, q), 'schedule.finish_milestone', { before, after: next, milestone: label, previousAutomatic: before ? null : s.analysis?.finishMilestone?.code ?? null })
     }
   }
   if ('requiredFinish' in body) {
@@ -701,8 +703,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     if (next === undefined || (next && (!/^(19|20)\d{2}-\d{2}-\d{2}$/.test(next) || !isRealDate(next)))) return NextResponse.json({ error: 'The required date must be a calendar date, or empty to use the one in the file.' }, { status: 400 })
     const before = s.requiredFinish ?? null
     if (before !== next) {
-      await setScheduleRequiredFinish(s.id, ctx.orgId, next)
-      await audit({ action: 'schedule.required_finish', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before, after: next } })
+      change(q => setScheduleRequiredFinish(s.id, ctx.orgId, next, q), 'schedule.required_finish', { version: s.version, before, after: next })
     }
   }
   if ('baselineScheduleId' in body) {
@@ -722,8 +723,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     }
     const before = s.baselineScheduleId ?? null
     if (before !== next) {
-      await setScheduleBaseline(s.id, ctx.orgId, next)
-      await audit({ action: 'schedule.baseline', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before, after: next, baseline: chosen, previous: s.analysis?.baseline?.header ?? null } })
+      change(q => setScheduleBaseline(s.id, ctx.orgId, next, q), 'schedule.baseline', { version: s.version, before, after: next, baseline: chosen, previous: s.analysis?.baseline?.header ?? null })
     }
   }
   if ('projectType' in body || 'region' in body || 'grossSqft' in body) {
@@ -734,9 +734,12 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
       ...('region' in body ? { region: typeof body.region === 'string' && body.region.trim() ? body.region.toUpperCase().slice(0, 12) : null } : {}),
       ...('grossSqft' in body ? { grossSqft: Number(body.grossSqft) || null } : {}),
     }
-    await updateScheduleProfile(s.id, ctx.orgId, profile)
-    await audit({ action: 'schedule.tag', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: { projectType: s.projectType, region: s.region, grossSqft: s.grossSqft }, after: profile } })
+    change(q => updateScheduleProfile(s.id, ctx.orgId, profile, q), 'schedule.tag', { before: { projectType: s.projectType, region: s.region, grossSqft: s.grossSqft }, after: profile })
   }
+  if (writes.length) await withTransaction(async q => { for (const w of writes) await w(q) })
+  await appendAudit(events.map(e => ({ ...e, targetType: 'schedule', targetId: s.id })))
+  // Read after the change: what the new marking means for the project as a whole.
+  if (newMarking && (s.projectKey || s.planId)) warnings.push(...await otherMarkings(s, ctx.orgId, newMarking))
   if ('finishMilestoneId' in body || 'requiredFinish' in body || 'baselineScheduleId' in body || 'dataDate' in body) {
     // Recalculate now so the stored headline (lists, portfolio) reflects the designated milestone.
     const data = await loadScheduleData(s.id, ctx.orgId)

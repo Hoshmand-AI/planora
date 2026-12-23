@@ -108,10 +108,9 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
   // the code): the code leads other codes, or no row with a duration has a code like it.
   const durated = r.has('duration') ? rows.filter(x => x.code && r.text(x.row, 'duration') !== '') : []
   const workShapes = new Set(durated.map(x => shape(x.code)))
-  const parentsOf = (code: string) => { const p = code.split('.'); return p.slice(1).map((_, i) => p.slice(0, i + 1).join('.')) }
   const undurated = durated.length >= 2 ? rows.filter(x => !headings.has(x) && x.code && x.name && r.text(x.row, 'duration') === '' && !hasLogic(x, r) && r.text(x.row, 'type') === '' && !refs.has(x.code.toLowerCase())) : []
   const leads = new Map<string, number>()
-  for (const x of undurated) for (const p of parentsOf(x.code)) leads.set(p, (leads.get(p) ?? 0) + 1)
+  for (const x of undurated) for (const p of codesAbove(x.code)) leads.set(p, (leads.get(p) ?? 0) + 1)
   const coded = new Set(undurated.filter(x => leads.has(x.code) || !workShapes.has(shape(x.code))))
   const heading = rows.map(x => headings.has(x) || coded.has(x) || (mostlyBoth && (!x.code || !x.name)))
   const isBand = (x: SheetRow, i: number): 'plain' | 'coded' | 'guess' | null => {
@@ -120,7 +119,7 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
     if (r.has('duration') && blankWork(x) && !hasLogic(x, r)) return 'plain'
     // One activity below is proof enough when the code belongs to the same tree as another band's.
     if (coded.has(x)) {
-      const inTree = leads.has(x.code) || parentsOf(x.code).some(p => (leads.get(p) ?? 0) >= 2)
+      const inTree = leads.has(x.code) || codesAbove(x.code).some(p => (leads.get(p) ?? 0) >= 2)
       return rollsUp(rows, i, r, heading, inTree) ? (inTree ? 'coded' : 'guess') : null
     }
     if (!mostlyBoth || (x.code && x.name)) return null
@@ -165,10 +164,12 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
   return out
 }
 
+/** No real WBS code is longer or deeper; a crafted one would make as many codes above it as it has levels, each as long as itself. */
+const MAX_CODE = 120, MAX_LEVELS = 30
 /** The outline number in a WBS cell: "1.2" of "1.2", "1.2." and "1.2.0"; '' when the cell holds something else. */
-const outlineNumber = (t: string) => (/^[A-Za-z]{0,3}\d*(\.\d+)*\.?$/.test(t) && /\d/.test(t) ? t.replace(/\.$/, '').replace(/(\.0+)+$/, '') : '')
+const outlineNumber = (t: string) => (t.length <= MAX_CODE && /^[A-Za-z]{0,3}\d*(\.\d+)*\.?$/.test(t) && /\d/.test(t) ? t.replace(/\.$/, '').replace(/(\.0+)+$/, '') : '')
 /** "1", "1.2" for "1.2.3" */
-const codesAbove = (code: string) => { const p = code.split('.'); return p.slice(1).map((_, i) => p.slice(0, i + 1).join('.')) }
+const codesAbove = (code: string) => { const p = code.length > MAX_CODE ? [] : code.split('.'); return p.length > MAX_LEVELS ? [] : p.slice(1).map((_, i) => p.slice(0, i + 1).join('.')) }
 
 /**
  * Headings of a sheet whose WBS column numbers its rows ("1 Site", "1.1 Clear", "1.2 Dig"), with their numbers: the

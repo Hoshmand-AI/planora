@@ -23,9 +23,11 @@ const DECIMAL_COMMA = /^\s*[+-]?\s*(?:\d+,\d{1,2}|0,\d+)\s*(?:%|[a-z]+\.?)?\s*\?
 const GROUPED = /^\s*[+-]?\s*[1-9]\d{0,2}(?:,\d{3})+\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
 /** "1.250" is one and a quarter, unless the file has shown that it writes decimals with a comma. */
 const POINT_GROUPED = /^\s*[+-]?\s*[1-9]\d{0,2}(?:\.\d{3})+\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
-export const usesDecimalComma = (s: string) => DECIMAL_COMMA.test(s)
-export const looksGrouped = (s: string) => GROUPED.test(s)
-export const looksPointGrouped = (s: string) => POINT_GROUPED.test(s)
+/** A number with its unit is short. A longer cell is no number, and long runs of spaces or digits would take these patterns minutes. */
+const number = (s: string, re: RegExp) => { const t = s.trim(); return t.length <= 60 && re.test(t) }
+export const usesDecimalComma = (s: string) => number(s, DECIMAL_COMMA)
+export const looksGrouped = (s: string) => number(s, GROUPED)
+export const looksPointGrouped = (s: string) => number(s, POINT_GROUPED)
 
 /** How a file writes numbers. */
 export interface NumberStyle {
@@ -137,8 +139,8 @@ function ymd(y: number, m: number, d: number): string | null {
   return isoFromUtcDate(dt)
 }
 
-/** P6 marks actual dates with "A" and constrained ones with "*"; MS Project prints the weekday first. */
-const bareDateText = (s: string) => s.trim().replace(/\s+A$/, '').replace(/\*+$/, '').trim().replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/i, '')
+/** P6 marks actual dates with "A" and constrained ones with "*"; MS Project prints the weekday first. A date is short: of a longer cell (a date and a remark) only the start is read. */
+const bareDateText = (s: string) => s.trim().slice(0, 60).replace(/\s+A$/, '').replace(/\*+$/, '').trim().replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/i, '')
 
 /** The parts of an all-number date whose day/month order the text alone does not settle. */
 function numericDate(s: string): { first: number; second: number; year: number; dots: boolean } | null {

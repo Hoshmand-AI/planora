@@ -1,5 +1,6 @@
 import { api, json, body, ApiError } from '@/lib/server/api'
 import { dataLocation } from '@/lib/server/data-location'
+import { streamed } from '@/lib/server/stream-response'
 import { getOrganization, listMembers, query, exportOrganization, deleteOrganization, getUserById, countUploadedSchedules } from '@/lib/db'
 import { verifyPassword, clearSessionCookie } from '@/lib/auth'
 import { audit } from '@/lib/server/audit'
@@ -143,7 +144,7 @@ export const POST = api({ permission: 'org.manage' }, async (req, { auth }) => {
       requireVerifiedEmail(auth)
       const data = await exportOrganization(auth.orgId)
       await audit({ action: 'privacy.organization_exported', targetType: 'organization', targetId: auth.orgId, detail: { plans: data.plans.length, schedules: data.schedules.length, projectDocuments: data.projectDocuments.length, siteCaptures: data.siteCaptures.length, auditEvents: data.auditEvents.length } })
-      return new Response(JSON.stringify(data, null, 2), { headers: { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="runf9-organization-export-${new Date().toISOString().slice(0, 10)}.json"` } })
+      return streamed(JSON.stringify(data, null, 2), { headers: { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="runf9-organization-export-${new Date().toISOString().slice(0, 10)}.json"` } })
     }
     case 'delete_org': {
       if (actorRole !== 'owner') throw new ApiError(403, 'Only an owner can delete the organization.')

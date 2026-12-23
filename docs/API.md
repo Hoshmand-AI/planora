@@ -70,7 +70,8 @@ they never see walled workspaces.** List responses include `workspaceId` (null =
 | GET | `/api/workspaces` | any member (session only) | Workspaces the caller can see. Owners and admins also get members, limited members and every schedule and plan with its workspace |
 | POST | `/api/workspaces` | owner / admin | `{ "action": "create", "name", "walled" }`, `update` (`workspaceId`, `name`, `walled`), `delete` (empty workspaces only), `add_member` / `remove_member` (`workspaceId`, `userId`), `set_restricted` (`userId`, `restricted`), `assign` (`itemType`: `schedule` or `plan`, `itemId`, `workspaceId` or null). Moving a schedule moves its whole update series; moving a plan moves the schedules published from it. All audited as `workspace.*` |
 
-`POST /api/plans` and `POST /api/schedules` (upload) accept an optional `workspaceId`. A member
+`POST /api/plans` and `POST /api/schedules` (upload) accept an optional `workspaceId`. With `seriesOf`, an update is stored
+with its project: a different `workspaceId` is refused (409 `workspace_mismatch`), never ignored. A member
 limited to their workspaces must give one when they belong to more than one (`400`
 `workspace_required`); an upload to an existing update series goes into that series' workspace by
 default.

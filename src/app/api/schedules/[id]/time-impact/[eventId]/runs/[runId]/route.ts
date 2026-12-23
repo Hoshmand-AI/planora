@@ -13,6 +13,7 @@ import { fmtDate } from '@/lib/format'
 import { projectClassification } from '@/lib/server/classification'
 import { exportTiaXlsx, tiaMarkdown, type TiaReportInput } from '@/lib/export/tia-report'
 import { tiaNarrativeWithAi } from '@/lib/export/tia-ai'
+import { attachment } from '@/lib/content-disposition'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -52,7 +53,7 @@ export const GET = api<{ id: string; eventId: string; runId: string }>({ permiss
     body = doc.body; type = doc.type; file = `${slug}.${doc.ext}`
   }
   await audit({ action: 'tia.report', targetType: 'schedule', targetId: schedule.id, detail: { delayEventId: event.id, runId: run.id, format, file, inputsHash: run.inputsHash, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
-  return new NextResponse(body as BodyInit, { headers: { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"` } })
+  return new NextResponse(body as BodyInit, { headers: { 'Content-Type': type, 'Content-Disposition': attachment(file) } })
 })
 
 export const POST = api<{ id: string; eventId: string; runId: string }>({ permission: 'ai.use' }, async (_req, { params, auth }) => {

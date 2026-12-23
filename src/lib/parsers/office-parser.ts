@@ -17,6 +17,8 @@ import { matchHeader, type Field } from './sheet-header'
 
 const MAX_SLIDES = 400
 const MAX_TABLE_ROWS = 20_000
+/** Every table is compared with those before it; no schedule is spread over this many, or over tables this wide. */
+const MAX_TABLES = 5000, MAX_JOINED_COLS = 200
 // All the slides of a deck together may unpack to this much; one Word body is already capped by the ZIP reader.
 const MAX_DECK_XML_BYTES = 60 * 1024 * 1024
 
@@ -33,25 +35,26 @@ const decode = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos)
  * The outermost `<tag …>…</tag>` elements of `xml`, in order; an element of the same tag nested inside one stays
  * inside it. One pass over the text, whatever it holds: an element that is never closed gives nothing.
  */
-function elements(xml: string, tag: string): string[] {
-  const out: string[] = []
-  const re = new RegExp(`<(/?)${tag}(?=[\\s>/])[^>]*>`, 'g')
+function spans(xml: string, tag: string): [from: number, to: number][] {
+  const out: [number, number][] = []
+  const re = new RegExp(`<(/?)${tag}(?=[\\s>/])[^<>]*>`, 'g')
   let depth = 0, start = 0
   for (let m = re.exec(xml); m; m = re.exec(xml)) {
     if (m[1]) {
-      if (depth > 0 && --depth === 0) out.push(xml.slice(start, m.index + m[0].length))
+      if (depth > 0 && --depth === 0) out.push([start, m.index + m[0].length])
     } else if (!m[0].endsWith('/>')) {
       if (depth++ === 0) start = m.index
     }
   }
   return out
 }
+const elements = (xml: string, tag: string) => spans(xml, tag).map(([from, to]) => xml.slice(from, to))
 /** What an element holds, without its own opening and closing tags. */
 const inner = (el: string) => el.slice(el.indexOf('>') + 1, el.lastIndexOf('<'))
 
 /** The text runs of one paragraph, in order; a tab mark becomes a tab when `tabs` is set. One pass. */
 function runText(p: string, ns: 'w' | 'a', tabs: boolean): string {
-  const re = new RegExp(`<${ns}:t(?=[\\s>/])[^>]*>|</${ns}:t>|<${ns}:tab/>`, 'g')
+  const re = new RegExp(`<${ns}:t(?=[\\s>/])[^<>]*>|</${ns}:t>|<${ns}:tab/>`, 'g')
   let out = '', from = -1
   for (let m = re.exec(p); m; m = re.exec(p)) {
     if (m[0][1] === '/') { if (from >= 0) { out += decode(p.slice(from, m.index)); from = -1 } }
@@ -76,9 +79,10 @@ export function ooxmlTables(xml: string, ns: 'w' | 'a', depth = 0, minRows = 2):
       for (const c of elements(inner(r), `${ns}:tc`)) {
         let body = inner(c)
         // A table inside this cell is read on its own, and its text is not this cell's text.
-        const inside = elements(body, `${ns}:tbl`)
+        const inside = spans(body, `${ns}:tbl`)
         if (inside.length) {
-          for (const n of inside) { body = body.replace(n, ''); if (depth < 4) for (const nt of ooxmlTables(n, ns, depth + 1, minRows)) nested.push(nt) }
+          if (depth < 4) for (const [from, to] of inside) for (const nt of ooxmlTables(body.slice(from, to), ns, depth + 1, minRows)) nested.push(nt)
+          body = [...inside.map(([from], i) => body.slice(i ? inside[i - 1][1] : 0, from)), body.slice(inside[inside.length - 1][1])].join('')
         }
         cells.push(cellText(body, ns))
         // Word writes a cell merged across columns once, with its span; PowerPoint writes the covered cells itself.
@@ -114,9 +118,10 @@ const isScheduleHeader = (f: (Field | null)[]) => (f.includes('code') || f.inclu
 /** The rows of `next`, moved under the columns of `into`; a column `into` lacks is added to it. */
 function appendByColumn(into: string[][], next: string[][]): void {
   const keyOf = (label: string, f: Field | null) => f ?? `"${label.toLowerCase()}"`
-  const keys = into[0].map((c, i) => keyOf(c, fieldsOf(into[0])[i]))
+  const have = fieldsOf(into[0]), next0 = fieldsOf(next[0])
+  const keys = into[0].map((c, i) => keyOf(c, have[i]))
   const target = next[0].map((c, i) => {
-    const key = keyOf(c, fieldsOf(next[0])[i])
+    const key = keyOf(c, next0[i])
     const at = keys.indexOf(key)
     if (at >= 0 || !c) return at
     keys.push(key)
@@ -153,6 +158,7 @@ function continues(into: string[][], next: string[][]): boolean {
 export function joinContinuedTables(tables: string[][][]): string[][][] {
   const joined: string[][][] = [], byHeader = new Map<string, string[][]>()
   let last: string[][] | null = null
+  if (tables.length > MAX_TABLES) throw new Error(`This document has more than ${MAX_TABLES.toLocaleString('en-US')} tables, so its schedule cannot be read. Upload the schedule as a spreadsheet.`)
   for (const t of tables) {
     const key = headerKey(t[0])
     const first = byHeader.get(key)
@@ -166,6 +172,7 @@ export function joinContinuedTables(tables: string[][][]): string[][][] {
     const fields = fieldsOf(t[0])
     if (isScheduleHeader(fields) && t.length > 1) {
       const into: string[][] | undefined = joined.find(j => {
+        if (j[0].length + t[0].length > MAX_JOINED_COLS) return false
         const mine = fieldsOf(j[0])
         if (!isScheduleHeader(mine) || mine.includes('code') !== fields.includes('code')) return false
         const id: Field = mine.includes('code') ? 'code' : 'name'

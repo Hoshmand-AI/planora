@@ -20,6 +20,7 @@ export function readZipEntry(buf: Buffer, name: string): Buffer | null {
   if (eocd < 0) throw new DocxReadError('This file is not a valid .docx (ZIP) document.')
   const entries = buf.readUInt16LE(eocd + 10)
   let p = buf.readUInt32LE(eocd + 16)
+  const want = Buffer.from(name, 'utf8')
   for (let n = 0; n < entries; n++) {
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new DocxReadError('This .docx file is damaged (bad central directory).')
     const method = buf.readUInt16LE(p + 10)
@@ -29,8 +30,7 @@ export function readZipEntry(buf: Buffer, name: string): Buffer | null {
     const extraLen = buf.readUInt16LE(p + 30)
     const commentLen = buf.readUInt16LE(p + 32)
     const localOffset = buf.readUInt32LE(p + 42)
-    const entryName = buf.toString('utf8', p + 46, p + 46 + nameLen)
-    if (entryName === name) {
+    if (nameLen === want.length && want.equals(buf.subarray(p + 46, p + 46 + nameLen))) {
       if (size > MAX_XML_BYTES) throw new DocxReadError('This .docx document is too large to index.')
       if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) throw new DocxReadError('This .docx file is damaged (bad local header).')
       const start = localOffset + 30 + buf.readUInt16LE(localOffset + 26) + buf.readUInt16LE(localOffset + 28)
@@ -53,19 +53,33 @@ const decode = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos)
   return ENTITIES[e.toLowerCase()] ?? ''
 })
 
+/** The paragraphs of a Word body, each up to its first closing tag. One pass, whatever the text holds. */
+function* paragraphs(xml: string): Generator<string> {
+  const open = /<w:p(?:\s[^<>]*)?\/?>/g
+  for (let m = open.exec(xml); m; m = open.exec(xml)) {
+    if (m[0].endsWith('/>')) { yield m[0]; continue }
+    const end = xml.indexOf('</w:p>', open.lastIndex)
+    if (end < 0) return
+    yield xml.slice(m.index, end + 6)
+    open.lastIndex = end + 6
+  }
+}
+
 /** Paragraph text from word/document.xml. Heading paragraphs are prefixed with "#"s. */
 export function docxXmlToText(xml: string): string {
   const out: string[] = []
-  const paras = xml.match(/<w:p[\s>][\s\S]*?<\/w:p>|<w:p\/>/g) || []
-  for (const p of paras) {
+  for (const p of paragraphs(xml)) {
     const style = /<w:pStyle\s+w:val="([^"]+)"/.exec(p)?.[1] || ''
     const level = /^(?:Heading|heading)\s*(\d)$/.exec(style)?.[1] ?? (/^Title$/i.test(style) ? '1' : null)
     let text = ''
-    for (const m of p.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\/>|<w:br\/>|<w:cr\/>/g)) {
-      if (m[1] !== undefined) text += decode(m[1])
+    let from = -1
+    for (const m of p.matchAll(/<w:t(?:\s[^<>]*)?>|<\/w:t>|<w:tab\/>|<w:br\/>|<w:cr\/>/g)) {
+      if (m[0] === '</w:t>') { if (from >= 0) text += decode(p.slice(from, m.index)); from = -1 }
+      else if (from >= 0) continue
+      else if (/^<w:t[\s>]/.test(m[0])) { if (!m[0].endsWith('/>')) from = m.index + m[0].length }
       else text += m[0] === '<w:tab/>' ? '\t' : '\n'
     }
-    text = text.replace(/[ \t]+$/gm, '')
+    text = text.split('\n').map(l => l.trimEnd()).join('\n')
     if (!text.trim()) { out.push(''); continue }
     out.push(level ? `${'#'.repeat(Math.min(Number(level), 6))} ${text.trim()}` : text)
     out.push('')

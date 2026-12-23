@@ -7,6 +7,7 @@ import { ParsedSchedule, makeActivity, isoDatePrefix, addDaysIso, round2 } from 
 import { calendarFrom, isoAt, minutesOf, orderWbs, spanHours, spansOf, type Span } from './p6-common'
 import { mspResourceData } from './resources'
 import { exactLag, resourceCalendars, splitSpanDays, weekPeriods } from './msp-time'
+import { decodeXmlText, firstXmlBlock, withoutXmlBlocks, xmlBlocks } from './xml-blocks'
 import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
 
 /** Field id of Text1, which exportMspXml (and many P6→MSP exports) use for the activity code. */
@@ -17,44 +18,9 @@ const MSP_CONSTRAINTS: Record<string, ConstraintType | 'ALAP' | null> = {
 }
 const MSP_LINK_TYPES: Record<string, Relationship['type']> = { '0': 'FF', '1': 'FS', '2': 'SF', '3': 'SS' }
 
-/* ─── tiny XML helpers (no dependency) ─────────────────── */
-
-/** A numeric character reference; one outside Unicode (a damaged or crafted file) is dropped, not thrown. */
-const codePoint = (n: number) => (n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '')
-
-function decodeXml(s: string): string {
-  return s
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => codePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => codePoint(parseInt(d, 10)))
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-}
-
-/** All inner contents of <tag>…</tag> (exact tag name, non-greedy; tags we use are not self-nesting). */
-function allBlocks(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g')
-  const out: string[] = []
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xml)) !== null) out.push(m[1])
-  return out
-}
-
-function firstBlock(xml: string, tag: string): string | null {
-  const m = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))
-  return m ? m[1] : null
-}
-
-/** Remove nested child blocks so that tag lookups only see an element's own fields. */
-function stripBlocks(xml: string, tags: string[]): string {
-  let out = xml
-  for (const t of tags) out = out.replace(new RegExp(`<${t}(?:\\s[^>]*)?>[\\s\\S]*?</${t}>`, 'g'), '')
-  return out
-}
-
 function tagText(xml: string, tag: string): string {
-  const b = firstBlock(xml, tag)
-  return b === null ? '' : decodeXml(b.trim())
+  const b = firstXmlBlock(xml, tag)
+  return b === null ? '' : decodeXmlText(b.trim())
 }
 
 /* ─── durations ─────────────────────────────────────────── */
@@ -88,7 +54,7 @@ function timeToMin(t: string): number | null {
 
 /** A day's WorkingTime periods (ToTime 00:00 = midnight). */
 function workingSpans(block: string): Span[] {
-  return allBlocks(block, 'WorkingTime').flatMap(wt => {
+  return xmlBlocks(block, 'WorkingTime').flatMap(wt => {
     const f = timeToMin(tagText(wt, 'FromTime')), t = timeToMin(tagText(wt, 'ToTime'))
     return f === null || t === null ? [] : spansOf(f, t)
   })
@@ -110,9 +76,9 @@ function expandRange(from: string | null, to: string | null, max = 366): string[
 }
 
 function buildCalendars(xml: string, warnings: string[], ex: ExceptionCollector): { calendars: Map<string, WorkCalendar>; baseIds: Set<string> } {
-  const calsBlock = firstBlock(xml, 'Calendars') || ''
-  const raws: RawCal[] = allBlocks(calsBlock, 'Calendar').map(block => {
-    const own = stripBlocks(block, ['WeekDays', 'Exceptions', 'WorkWeeks'])
+  const calsBlock = firstXmlBlock(xml, 'Calendars') || ''
+  const raws: RawCal[] = xmlBlocks(calsBlock, 'Calendar').map(block => {
+    const own = withoutXmlBlocks(block, ['WeekDays', 'Exceptions', 'WorkWeeks'])
     return {
       uid: tagText(own, 'UID'),
       name: tagText(own, 'Name'),
@@ -147,22 +113,22 @@ function buildCalendars(xml: string, warnings: string[], ex: ExceptionCollector)
     /** The times of an exception: none when it is off, its own, or null when it works without saying when. */
     const timesOf = (block: string, working: boolean): Span[] | null => { const own = workingSpans(block); return working ? (own.length ? own : null) : [] }
 
-    const weekDays = firstBlock(r.block, 'WeekDays') || ''
-    for (const wd of allBlocks(weekDays, 'WeekDay')) {
+    const weekDays = firstXmlBlock(r.block, 'WeekDays') || ''
+    for (const wd of xmlBlocks(weekDays, 'WeekDay')) {
       const type = tagText(wd, 'DayType')
       const working = tagText(wd, 'DayWorking') === '1'
       if (type === '0') {
         // MSP 2003-style exception inside WeekDays
-        const tp = firstBlock(wd, 'TimePeriod') || ''
+        const tp = firstXmlBlock(wd, 'TimePeriod') || ''
         addException(tagText(tp, 'FromDate'), tagText(tp, 'ToDate'), timesOf(wd, working), 'exception')
         continue
       }
       const n = parseInt(type, 10)
       if (n >= 1 && n <= 7) week[n - 1] = working ? timesOf(wd, true) ?? STANDARD_DAY : []
     }
-    for (const exc of allBlocks(firstBlock(r.block, 'Exceptions') || '', 'Exception')) {
-      const tp = firstBlock(exc, 'TimePeriod') || ''
-      const own = stripBlocks(exc, ['TimePeriod', 'WorkingTimes'])
+    for (const exc of xmlBlocks(firstXmlBlock(r.block, 'Exceptions') || '', 'Exception')) {
+      const tp = firstXmlBlock(exc, 'TimePeriod') || ''
+      const own = withoutXmlBlocks(exc, ['TimePeriod', 'WorkingTimes'])
       const type = tagText(own, 'Type')
       if (type && type !== '1') {
         warnings.push(`Calendar "${r.name}": recurring exception "${tagText(own, 'Name')}" (type ${type}) not expanded`)
@@ -214,8 +180,8 @@ const MSP_COLLECTIONS: [string, string, ExceptionEntity, ExceptionSeverity, stri
  * dated rate changes, availability periods, timephased assignment data and work contours.
  */
 function resourceExceptions(xml: string, keptCalendars: Set<string>, ex: ExceptionCollector) {
-  const resources = allBlocks(firstBlock(xml, 'Resources') || '', 'Resource')
-    .map(b => ({ b, own: stripBlocks(b, ['Baseline', 'ExtendedAttribute', 'AvailabilityPeriods', 'Rates', 'TimephasedData', 'WorkingTimes']) }))
+  const resources = xmlBlocks(firstXmlBlock(xml, 'Resources') || '', 'Resource')
+    .map(b => ({ b, own: withoutXmlBlocks(b, ['Baseline', 'ExtendedAttribute', 'AvailabilityPeriods', 'Rates', 'TimephasedData', 'WorkingTimes']) }))
     .filter(r => tagText(r.own, 'UID') !== '0' && tagText(r.own, 'IsNull') !== '1')
   const label = (r: { own: string }) => tagText(r.own, 'Name') || tagText(r.own, 'UID')
   const ownCal = resources.filter(r => { const c = tagText(r.own, 'CalendarUID'); return c && c !== '-1' && !keptCalendars.has(c) })
@@ -223,18 +189,18 @@ function resourceExceptions(xml: string, keptCalendars: Set<string>, ex: Excepti
   // MS Project writes rate tables A–E for every resource; only tables B–E with a rate, or more than
   // one dated rate in table A, carry anything beyond the costs it already calculated.
   const rated = resources.filter(r => {
-    const rates = allBlocks(firstBlock(r.b, 'Rates') || '', 'Rate')
+    const rates = xmlBlocks(firstXmlBlock(r.b, 'Rates') || '', 'Rate')
     const priced = (x: string) => ['StandardRate', 'OvertimeRate', 'CostPerUse'].some(f => (parseFloat(tagText(x, f)) || 0) !== 0)
     return rates.filter(x => (tagText(x, 'RateTable') || '0') === '0').length > 1 || rates.some(x => (tagText(x, 'RateTable') || '0') !== '0' && priced(x))
   })
   if (rated.length) ex.add({ severity: 'info', entity: 'resource', field: 'Resource.Rates', disposition: 'dropped', count: rated.length, examples: rated.map(label), message: 'Cost rate tables and dated rate changes are not used; earned value reads the costs MS Project calculated (task and assignment cost fields)' })
-  const avail = resources.filter(r => allBlocks(firstBlock(r.b, 'AvailabilityPeriods') || '', 'AvailabilityPeriod').length > 1)
+  const avail = resources.filter(r => xmlBlocks(firstXmlBlock(r.b, 'AvailabilityPeriods') || '', 'AvailabilityPeriod').length > 1)
   if (avail.length) ex.add({ severity: 'info', entity: 'resource', field: 'Resource.AvailabilityPeriods', disposition: 'dropped', count: avail.length, examples: avail.map(label), message: 'Availability that changes over time is not modeled; resource analysis uses the resource\'s Max Units' })
-  const asg = allBlocks(firstBlock(xml, 'Assignments') || '', 'Assignment').filter(b => tagText(b, 'ResourceUID') !== '-1' && tagText(b, 'ResourceUID') !== '-65535')
+  const asg = xmlBlocks(firstXmlBlock(xml, 'Assignments') || '', 'Assignment').filter(b => tagText(b, 'ResourceUID') !== '-1' && tagText(b, 'ResourceUID') !== '-65535')
   const asgLabel = (b: string) => `Task ${tagText(b, 'TaskUID')} / resource ${tagText(b, 'ResourceUID')}`
   const phased = asg.filter(b => /<TimephasedData[\s>]/.test(b))
   if (phased.length) ex.add({ severity: 'info', entity: 'assignment', field: 'Assignment.TimephasedData', disposition: 'dropped', count: phased.length, examples: phased.map(asgLabel), message: 'Timephased assignment work is not used; resource analysis spreads each assignment\'s work evenly over the activity\'s working days' })
-  const contoured = asg.filter(b => { const c = tagText(stripBlocks(b, ['Baseline', 'TimephasedData', 'ExtendedAttribute']), 'WorkContour'); return c !== '' && c !== '0' })
+  const contoured = asg.filter(b => { const c = tagText(withoutXmlBlocks(b, ['Baseline', 'TimephasedData', 'ExtendedAttribute']), 'WorkContour'); return c !== '' && c !== '0' })
   if (contoured.length) ex.add({ severity: 'info', entity: 'assignment', field: 'Assignment.WorkContour', disposition: 'converted', count: contoured.length, examples: contoured.map(asgLabel), message: 'Work contours are not modeled; the work is spread evenly (flat contour)' })
 }
 
@@ -247,11 +213,11 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   // opener (minutes on a large file), so it is refused here with a plain message.
   for (const t of ['Calendars', 'Tasks', 'Resources', 'Assignments', 'ExtendedAttributes', 'OutlineCodes', 'WBSMasks', 'Views', 'Filters', 'Groups', 'Tables', 'Maps', 'Reports', 'Task', 'PredecessorLink', 'Calendar', 'Resource', 'Assignment']) {
     // Openers with attributes count too (<Task a="1">): each unclosed one would rescan to the end of the file.
-    if ((xml.match(new RegExp(`<${t}(?:\\s[^>]*)?(?<!/)>`, 'g'))?.length ?? 0) !== xml.split(`</${t}>`).length - 1) throw new Error(`This MS Project XML file is damaged: a <${t}> section is not closed. Export it again from MS Project (File → Save As → XML).`)
+    if ((xml.match(new RegExp(`<${t}(?:\\s[^<>]*)?(?<!/)>`, 'g'))?.length ?? 0) !== xml.split(`</${t}>`).length - 1) throw new Error(`This MS Project XML file is damaged: a <${t}> section is not closed. Export it again from MS Project (File → Save As → XML).`)
   }
 
   // Project-level fields only (exclude nested collections that also contain <Name>, <Start>, …)
-  const header = stripBlocks(xml, ['Calendars', 'Tasks', 'Resources', 'Assignments', 'ExtendedAttributes', 'OutlineCodes', 'WBSMasks', 'Views', 'Filters', 'Groups', 'Tables', 'Maps', 'Reports'])
+  const header = withoutXmlBlocks(xml, ['Calendars', 'Tasks', 'Resources', 'Assignments', 'ExtendedAttributes', 'OutlineCodes', 'WBSMasks', 'Views', 'Filters', 'Groups', 'Tables', 'Maps', 'Reports'])
   const title = tagText(header, 'Title')
   const fileName = tagText(header, 'Name').replace(/\.(xml|mpp)$/i, '')
   const projectStart = isoDatePrefix(tagText(header, 'StartDate'))
@@ -265,7 +231,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const projectCalUid = tagText(header, 'CalendarUID')
 
   // Is Text1 used as an activity code?
-  const extAttrs = allBlocks(firstBlock(xml, 'ExtendedAttributes') || '', 'ExtendedAttribute')
+  const extAttrs = xmlBlocks(firstXmlBlock(xml, 'ExtendedAttributes') || '', 'ExtendedAttribute')
   const codeFieldIds = new Set<string>()
   const typeFieldIds = new Set<string>()
   for (const ea of extAttrs) {
@@ -277,7 +243,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const fieldLabel = new Map(extAttrs.map(ea => [tagText(ea, 'FieldID'), tagText(ea, 'Alias') || tagText(ea, 'FieldName') || tagText(ea, 'FieldID')]))
   // Project-level collections RunF9 does not model.
   for (const [coll, item, entity, severity, message] of MSP_COLLECTIONS) {
-    const items = allBlocks(firstBlock(xml, coll) || '', item)
+    const items = xmlBlocks(firstXmlBlock(xml, coll) || '', item)
       .filter(b => !(item === 'Resource' && tagText(b, 'UID') === '0') && !(item === 'Assignment' && tagText(b, 'ResourceUID') === '-1'))
     if (items.length) ex.add({ severity, entity, field: coll, disposition: 'dropped', count: items.length, examples: items.map(b => tagText(b, 'Name') || tagText(b, 'Alias') || tagText(b, 'UID')), message })
   }
@@ -291,8 +257,8 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   // One "day" in MS Project is the project's minutes per day, whatever hours the project calendar works.
   if (defaultCalendarId) calMap.set(defaultCalendarId, { ...calMap.get(defaultCalendarId)!, hoursPerDay: defaultHpd })
 
-  const tasksBlock = firstBlock(xml, 'Tasks') || ''
-  const taskBlocks = allBlocks(tasksBlock, 'Task')
+  const tasksBlock = firstXmlBlock(xml, 'Tasks') || ''
+  const taskBlocks = xmlBlocks(tasksBlock, 'Task')
   const activities: Activity[] = []
   const byUid = new Map<string, Activity>()
   const hpdByUid = new Map<string, number>()
@@ -315,7 +281,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const workMinutes = new Map<string, number>()
 
   for (const block of taskBlocks) {
-    const own = stripBlocks(block, ['PredecessorLink', 'ExtendedAttribute', 'Baseline', 'TimephasedData'])
+    const own = withoutXmlBlocks(block, ['PredecessorLink', 'ExtendedAttribute', 'Baseline', 'TimephasedData'])
     const uid = tagText(own, 'UID')
     const name = tagText(own, 'Name')
     const outlineLevel = tagText(own, 'OutlineLevel')
@@ -409,7 +375,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
 
     let code = ''
     let loe = false
-    for (const ea of allBlocks(block, 'ExtendedAttribute')) {
+    for (const ea of xmlBlocks(block, 'ExtendedAttribute')) {
       const fid = tagText(ea, 'FieldID')
       if (!codeFieldIds.has(fid) && !typeFieldIds.has(fid) && tagText(ea, 'Value') !== '') ex.add({ severity: 'warning', entity: 'udf', field: `Task.ExtendedAttribute[${fieldLabel.get(fid) || fid}]`, disposition: 'dropped', example: name, message: 'Custom field value not modeled' })
       if (!code && codeFieldIds.has(fid)) code = tagText(ea, 'Value')
@@ -420,20 +386,20 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
 
     let baselineStart: string | null = null
     let baselineFinish: string | null = null
-    for (const bl of allBlocks(block, 'Baseline')) {
+    for (const bl of xmlBlocks(block, 'Baseline')) {
       const num = tagText(bl, 'Number')
       if (num === '0') {
         baselineStart = isoDatePrefix(tagText(bl, 'Start'))
         baselineFinish = isoDatePrefix(tagText(bl, 'Finish'))
       } else ex.add({ severity: 'warning', entity: 'baseline', field: `Task.Baseline[${num || '?'}]`, disposition: 'dropped', example: name, message: 'Only Baseline (0) is imported; other saved baselines are not' })
     }
-    const timephased = allBlocks(block, 'TimephasedData').length
+    const timephased = xmlBlocks(block, 'TimephasedData').length
     if (timephased) ex.add({ severity: 'info', entity: 'other', field: 'Task.TimephasedData', disposition: 'dropped', count: timephased, example: name, message: 'Timephased data is not imported' })
-    for (const oc of allBlocks(block, 'OutlineCode')) if (tagText(oc, 'ValueID') || tagText(oc, 'Value')) ex.add({ severity: 'warning', entity: 'code', field: 'Task.OutlineCode', disposition: 'dropped', example: name, message: 'Outline code values are not modeled' })
+    for (const oc of xmlBlocks(block, 'OutlineCode')) if (tagText(oc, 'ValueID') || tagText(oc, 'Value')) ex.add({ severity: 'warning', entity: 'code', field: 'Task.OutlineCode', disposition: 'dropped', example: name, message: 'Outline code values are not modeled' })
     // Simple fields RunF9 does not read that carry data.
     const simple = /<([A-Za-z][\w]*)>([^<]*)<\/\1>/g
     let fm: RegExpExecArray | null
-    const ownFlat = stripBlocks(own, ['OutlineCode', 'TimephasedData'])
+    const ownFlat = withoutXmlBlocks(own, ['OutlineCode', 'TimephasedData'])
     while ((fm = simple.exec(ownFlat)) !== null) {
       if (MSP_TASK_READ.has(fm[1]) || MSP_EMPTYISH.test(fm[2].trim())) continue
       const entity: ExceptionEntity = /Work|Cost|Overtime|BCWS|BCWP|ACWP|CV|SV|VAC|EAC|Fixed/.test(fm[1]) ? 'assignment' : fm[1] === 'Notes' || fm[1] === 'Hyperlink' || fm[1] === 'HyperlinkAddress' ? 'other' : 'activity'
@@ -511,7 +477,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     if (deadline && !isSummary) deadlines.push({ a, date: deadline, at: isoAt(tagText(own, 'Deadline')) })
     byUid.set(uid, a)
     hpdByUid.set(uid, hpd)
-    for (const link of allBlocks(block, 'PredecessorLink')) pendingLinks.push({ succUid: uid, block: link })
+    for (const link of xmlBlocks(block, 'PredecessorLink')) pendingLinks.push({ succUid: uid, block: link })
   }
 
   // A row number can equal another task's own code (row 1010 and activity A1010): the row then takes its Unique ID too.

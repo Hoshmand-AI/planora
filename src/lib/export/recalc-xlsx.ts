@@ -4,6 +4,7 @@
 
 import type ExcelJSType from 'exceljs'
 import ExcelJS from 'exceljs'
+import { workbookBytes } from './workbook'
 import type { Activity, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { describeDifference } from '@/lib/analysis/recalc-warning'
@@ -68,5 +69,5 @@ export async function exportRecalcXlsx(rc: Recalc | null, activities: Activity[]
   ].map(n => ({ n })))
   addProvenance(wb, prov, `File vs RunF9 recalculation — ${schedule.name} (${schedule.version})`)
   if (marking) wb.worksheets.forEach(ws => { markFilledSheet(ws, marking) })
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }

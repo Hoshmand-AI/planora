@@ -5,6 +5,7 @@
 //     level colors, indented names, collapsible outline, critical/non-critical bars, month/week scale.
 
 import ExcelJS from 'exceljs'
+import { workbookBytes } from './workbook'
 import type { ConstraintType, GeneratedSchedule, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { buildWbs, type WbsRow } from './wbs'
 import { fmtDate } from '@/lib/format'
@@ -208,7 +209,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   // Provenance last, so the import sheets keep their positions.
   if (prov) markFilledSheet(addProvenance(wb, prov, `${projectName} — import workbook`), mk)
 
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }
 
 /* ─── 2. P6-look layout ──────────────────────────────── */
@@ -371,5 +372,5 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
     markFilledSheet(addProvenance(wb, prov, `${projectName} — P6 layout`), opts.marking)
   }
 
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }

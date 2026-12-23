@@ -23,8 +23,8 @@ function crc32(buf: Buffer): number {
   return (c ^ 0xffffffff) >>> 0
 }
 
-/** Pack the entries, in the order given. */
-export function zipFiles(entries: ZipEntry[]): Buffer {
+/** Pack the entries, in the order given. `level` 0 stores them as they are (for an archive that is read again at once). */
+export function zipFiles(entries: ZipEntry[], level?: number): Buffer {
   if (entries.length > 0xffff) throw new Error('Too many files for a ZIP archive.')
   const FLAGS = 0x0800, METHOD = 8, VERSION = 20, DOS_TIME = 0, DOS_DATE = 0x0021
   const local: Buffer[] = [], central: Buffer[] = []
@@ -33,7 +33,7 @@ export function zipFiles(entries: ZipEntry[]): Buffer {
     if (!name || /[\\\u0000]/.test(name) || name.startsWith('/')) throw new Error(`Invalid ZIP entry name: ${JSON.stringify(name)}`)
     const nameBuf = Buffer.from(name, 'utf8')
     const data = typeof raw === 'string' ? Buffer.from(raw, 'utf8') : Buffer.from(raw)
-    const comp = deflateRawSync(data)
+    const comp = deflateRawSync(data, level === undefined ? {} : { level })
     const crc = crc32(data)
     if (data.length > 0xfffffffe || comp.length > 0xfffffffe || offset > 0xfffffffe) throw new Error('The files are too large for a ZIP archive without ZIP64.')
     const lh = Buffer.alloc(30)

@@ -4,14 +4,14 @@
 import type { Activity, Relationship } from '@/lib/db'
 import type { Weekday, WorkCalendar } from '@/lib/planning/types'
 import { countWorkDaysInclusive } from '@/lib/planning/calendar'
-import ExcelJS from 'exceljs'
+import type ExcelJS from 'exceljs'
 import { randomUUID as uuid } from 'crypto'
 import { ParsedSchedule, makeActivity, round2, constraintFromLabel } from './types'
 import { spreadsheetResourceData } from './resources'
 import { isCostColumn } from './costs'
 import { ExceptionCollector } from './exceptions'
 import { decodeText, storableText } from './text-decode'
-import { zipEntries } from './zip-directory'
+import { MAX_SHEET_COLS, MAX_SHEET_ROWS, openWorkbook } from './workbook'
 import {
   agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
   usesDecimalComma, weekdaysInclusive, type Cell, type DateSample, type NumberStyle,
@@ -163,7 +163,7 @@ function splitList(v: string): string[] {
 /* ─── calendars from names ──────────────────────────────── */
 
 function inferCalendar(name: string): WorkCalendar {
-  const n = name.toLowerCase()
+  const n = name.slice(0, 200).toLowerCase()
   let workDays: Weekday[] = [1, 2, 3, 4, 5]
   if (/\b7\s*-?\s*d(ay)?\b|seven|24\s*\/\s*7/.test(n)) workDays = [0, 1, 2, 3, 4, 5, 6]
   else if (/\b6\s*-?\s*d(ay)?\b|six/.test(n)) workDays = [1, 2, 3, 4, 5, 6]
@@ -199,61 +199,40 @@ function errorIn(v: object): string {
   return 'formula'
 }
 
-/** Rows and columns read from one worksheet; anything beyond is reported, never dropped silently. */
-export const MAX_SHEET_ROWS = 50000
-export const MAX_SHEET_COLS = 200
-/** Unpacked size of a workbook's sheets and shared text above which it is refused before loading (no real schedule comes close). */
-export const MAX_WORKBOOK_XML_BYTES = 200 * 1024 * 1024
-
-/**
- * Unpacked size of the worksheets and shared strings of an .xlsx, read from the ZIP directory without
- * unpacking anything; null when the directory cannot be read (the loader then reports the file).
- */
-export function workbookXmlBytes(buffer: Buffer): number | null {
-  // 0xFFFFFFFF marks a ZIP64 entry: over 4 GB, far beyond the limit.
-  return zipEntries(buffer)?.reduce((total, e) => total + (/^xl\/(worksheets\/[^/]+\.xml|sharedstrings\.xml)$/.test(e.name) ? (e.size === 0xffffffff ? Number.MAX_SAFE_INTEGER / 4 : e.size) : 0), 0) ?? null
-}
+export { MAX_SHEET_COLS, MAX_SHEET_ROWS, MAX_WORKBOOK_XML_BYTES, workbookXmlBytes } from './workbook'
 
 interface LoadedSheet { name: string; grid: Cell[][]; hidden?: boolean; /** Rows whose first filled cell is bold */ bold?: Set<Cell[]>; cut?: { rows: number; cols: number }; /** A CSV separated by semicolons (written where the comma is the decimal sign) */ semicolons?: boolean; /** Cells with an error (#REF!) or a formula that was never calculated: they hold no value */ noValue?: { col: number; row: number; what: string }[] }
+
+class NoValue { constructor(readonly what: string) {} }
+/** Cells without a value that are listed: far more than a report shows, few enough to hold. */
+const MAX_ERRORS = 1_000_000
 
 async function loadSheets(buffer: Buffer, isCsv: boolean): Promise<LoadedSheet[]> {
   if (isCsv) {
     const text = decodeText(buffer)
     return [{ name: 'CSV', grid: parseCsv(text), semicolons: detectDelimiter(text) === ';' }]
   }
-  const xmlBytes = workbookXmlBytes(buffer)
-  if (xmlBytes !== null && xmlBytes > MAX_WORKBOOK_XML_BYTES) {
-    throw new Error(`This workbook is too large to import: its sheets unpack to about ${Math.round(xmlBytes / (1024 * 1024)).toLocaleString('en-US')} MB (the limit is ${MAX_WORKBOOK_XML_BYTES / (1024 * 1024)} MB). Delete unused rows, columns and sheets, or export only the schedule table, and upload again.`)
-  }
-  const wb = new ExcelJS.Workbook()
-  try { await wb.xlsx.load(buffer as unknown as ArrayBuffer) } catch {
-    // The ZIP reader's own message is about archives and means nothing to a scheduler.
-    throw new Error('This Excel workbook could not be opened. It may be damaged or only partly downloaded. Open it in Excel, save it again as .xlsx and upload that copy.')
-  }
-  const sheets: LoadedSheet[] = []
-  wb.eachSheet(ws => {
+  let errors = 0
+  return (await openWorkbook(buffer)).map(ws => {
     const grid: Cell[][] = []
     const noValue: NonNullable<LoadedSheet['noValue']> = []
     const bold = new Set<Cell[]>()
-    const rows = Math.min(ws.rowCount, MAX_SHEET_ROWS)
-    const cols = Math.min(ws.columnCount, MAX_SHEET_COLS)
-    for (let r = 1; r <= rows; r++) {
-      const row = ws.getRow(r)
-      const out: Cell[] = []
-      for (let c = 1; c <= cols; c++) {
-        const v = row.getCell(c).value
-        const cell = normalizeExcelValue(v)
-        out.push(cell)
-        if (cell === null && v && typeof v === 'object') noValue.push({ col: c - 1, row: r, what: errorIn(v) })
-      }
+    let width = 0
+    // An error stands in the row as itself until it is noted: a merged one counts for every row it covers.
+    for (const row of ws.rows<Cell | NoValue>(v => normalizeExcelValue(v) ?? (v && typeof v === 'object' ? new NoValue(errorIn(v)) : null), null)) {
+      const out = row.cells.map((c, col) => {
+        if (!(c instanceof NoValue)) return c
+        if (errors++ < MAX_ERRORS) noValue.push({ col, row: row.r, what: c.what })
+        return null
+      })
       grid.push(out)
+      width = Math.max(width, row.width)
       const first = out.findIndex(v => cellText(v) !== '')
-      if (first >= 0 && row.getCell(first + 1).font?.bold) bold.add(out)
+      if (first >= 0 && row.bold(first)) bold.add(out)
     }
-    const cut = ws.rowCount > rows || ws.columnCount > cols ? { rows: ws.rowCount - rows, cols: ws.columnCount - cols } : undefined
-    sheets.push({ name: ws.name, grid, noValue, bold, hidden: ws.state === 'hidden' || ws.state === 'veryHidden', ...(cut ? { cut } : {}) })
+    const cut = { rows: Math.max(0, ws.lastRow - MAX_SHEET_ROWS), cols: Math.max(0, width - MAX_SHEET_COLS) }
+    return { name: ws.name, grid, noValue, bold, hidden: ws.hidden, ...(cut.rows || cut.cols ? { cut } : {}) }
   })
-  return sheets
 }
 
 /* ─── relationship sheets (P6 TASKPRED) ─────────────────── */
@@ -269,7 +248,7 @@ const REL_SYNONYMS: Record<RelField, string[]> = {
 const REL_LOOKUP = new Map<string, RelField>()
 for (const [f, list] of Object.entries(REL_SYNONYMS) as [RelField, string[]][]) for (const x of list) REL_LOOKUP.set(x, f)
 function matchRelHeader(raw: string): RelField | null {
-  if (!raw.trim()) return null
+  if (!raw.trim() || raw.length > 120) return null
   return REL_LOOKUP.get(normHeader(raw)) ?? REL_LOOKUP.get(normHeader(raw.replace(/\([^)]*\)|\[[^\]]*\]/g, ' '))) ?? null
 }
 
@@ -514,7 +493,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     warn(0, `Numbers such as ${grouped[0].v.trim()} were read with a decimal comma (${parseNumber(grouped[0].v.replace(/[^\d.,+-]/g, ''), numbers)}), like the rest of this file. Check them if the comma is a thousands separator.`)
     ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Decimal comma or thousands', disposition: 'converted', count: grouped.length, examples: grouped.map(c => `${txt(c.r, 'code') || txt(c.r, 'name')} (${c.v.trim()})`), message: 'A comma before three digits was read as a decimal sign, because the rest of the file uses one' })
   }
-  const LAG_POINT = /(?:FS|SS|FF|SF)[\s:]*[+-]?\s*[1-9]\d{0,2}\.\d{3}(?!\d)|[+-]\s*[1-9]\d{0,2}\.\d{3}(?!\d)/i
+  const LAG_POINT = /(?:FS|SS|FF|SF)[\s:]{0,5}[+-]?\s{0,5}[1-9]\d{0,2}\.\d{3}(?!\d)|[+-]\s{0,5}[1-9]\d{0,2}\.\d{3}(?!\d)/i
   const lagTexts = numbers.pointGroups ? dataRows.flatMap(r => (['preds', 'succs', 'predDetails', 'succDetails'] as Field[]).map(f => ({ r, v: txt(r, f) }))).filter(c => LAG_POINT.test(c.v)) : []
   const pointed = numbers.pointGroups ? [...numberTexts.filter(c => looksPointGrouped(c.v)), ...lagTexts] : []
   if (pointed.length) {
@@ -581,7 +560,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     if (typeof v === 'number') return pctIsFraction ? round2(v * 100) : v
     const s = cellText(v).replace('%', '')
     const n = parseNumber(s, numbers) ?? parseFloat(s)
-    return isNaN(n) ? 0 : n
+    return isFinite(n) ? n : 0
   }
 
   /* rows: drop repeated titles and deleted rows, then tell work from the headings above it */
@@ -683,7 +662,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     }
     const pct = parsePct(get(row, 'pct'))
     // P6 exports mark actual dates in the Start/Finish columns with a trailing " A"
-    const actualMark = (c: Cell) => typeof c === 'string' && /\s+A\s*$/.test(c)
+    const actualMark = (c: Cell) => typeof c === 'string' && /\sA$/.test(c.trim())
     const actualStart = date(row, 'actualStart') ?? (actualMark(get(row, 'start')) ? start : null)
     const actualFinish = date(row, 'actualFinish') ?? (actualMark(get(row, 'finish')) ? finish : null)
     let status: Activity['status'] = parseStatusLabel(txt(row, 'status')) ?? 'not_started'

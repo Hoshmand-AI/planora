@@ -111,7 +111,8 @@ function splitLong(text: string, max: number): string[] {
   for (const s of sentences) {
     if (s.length > max) {
       push()
-      const words = s.split(/\s+/)
+      // A "word" longer than a passage (a run of digits or dots) is cut: a passage is read by search and by patterns.
+      const words = s.split(/\s+/).flatMap(w => (w.length > max - 200 ? w.match(new RegExp(`.{1,${max - 200}}`, 'gsu')) ?? [] : [w]))
       for (const w of words) {
         if (cur.length + w.length + 1 > max - 200) push()
         cur += (cur ? ' ' : '') + w

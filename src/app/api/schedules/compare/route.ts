@@ -16,6 +16,7 @@ import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
 import { isRestrictedClassification, mostRestrictive, projectClassification } from '@/lib/server/classification'
 import { exportComparisonXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
+import { attachment } from '@/lib/content-disposition'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -102,12 +103,12 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
     const prov = await loadProvenance(auth.orgId, [{ role: 'Earlier update', schedule: b.schedule, analysis: b.analysis, editsApplied: basis === 'scenario' ? b.editsApplied : 0 }, { role: 'Later update', schedule: a.schedule, analysis: a.analysis, editsApplied: basis === 'scenario' ? a.editsApplied : 0 }], auth.settings.quality)
     const buf = await exportComparisonXlsx(comparison, prov, marking)
-    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
   if (format === 'csv') {
     // A CSV cannot carry CUI markings: refused when the project is CUI or classified.
     if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
-    return streamed(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
+    return streamed(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}.csv`) } })
   }
   return streamedJson({ series: seriesOut, comparison, basis, kept, csv: !isRestrictedClassification(classification) })
 })

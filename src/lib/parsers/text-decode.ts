@@ -61,6 +61,25 @@ export function sniffFile(data: Buffer): FileKind {
   return 'text'
 }
 
+/** P6 and MS Project keep names under 260 characters. A longer one is a mistake or an attack, and every report, search and export reads names. */
+const MAX_NAME = 2000, MAX_WARNING = 5000
+const cut = (s: string, max: number) => (s.length > max ? storableText(`${s.slice(0, max)}…`) : s)
+
+/** Cuts names no schedule needs to a length that can be shown, in place, and records it. */
+function cutLongNames(parsed: ParsedSchedule): void {
+  const long = parsed.activities.filter(a => a.name.length > MAX_NAME || (a.wbs?.length ?? 0) > MAX_NAME)
+  for (const a of long) { a.name = cut(a.name, MAX_NAME); if (a.wbs) a.wbs = cut(a.wbs, MAX_NAME) }
+  for (const n of parsed.wbsNodes ?? []) n.name = cut(n.name, MAX_NAME)
+  parsed.projectName = cut(parsed.projectName, MAX_NAME)
+  parsed.warnings = parsed.warnings.map(w => cut(w, MAX_WARNING))
+  if (!long.length) return
+  const report = parsed.exceptions ??= emptyReport('import', parsed.sourceType)
+  report.records.unshift({
+    direction: 'import', format: report.format, severity: 'loss', entity: 'activity', field: 'Long names', count: long.length, examples: long.slice(0, 5).map(a => a.activityId.slice(0, 80)), disposition: 'converted',
+    message: `Names or WBS paths longer than ${MAX_NAME.toLocaleString('en-US')} characters were cut`,
+  })
+}
+
 /**
  * Removes characters the database cannot store from every text of a parsed file, in place, and records it. `source` is
  * the text file it was read from: decodeText has already removed some there, which are counted with their activities.
@@ -97,6 +116,7 @@ export function cleanParsedText<T extends ParsedSchedule>(parsed: T, source?: Bu
   }
   for (const a of parsed.activities) clean(a, storableText(String(a.activityId ?? '')))
   for (const k of Object.keys(parsed) as (keyof ParsedSchedule)[]) if (k !== 'activities') (parsed as unknown as Record<string, unknown>)[k] = clean(parsed[k])
+  cutLongNames(parsed)
   if (!removed) return parsed
   const report = parsed.exceptions ?? emptyReport('import', parsed.sourceType)
   report.records.unshift({

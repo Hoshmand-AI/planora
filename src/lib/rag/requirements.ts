@@ -126,6 +126,7 @@ const RULES: Rule[] = [
     return m && /\bschedul|activit/i.test(s) ? `${(m[1] || 'cost').toLowerCase()}-loaded schedule` : null
   } },
   { kind: 'weather_days', test: s => {
+    if (!/\b(?:weather|rain)/i.test(s)) return null
     const m = new RegExp(String.raw`${NUM}\s*(?:\w+\s+)?(?:adverse\s+)?(?:weather|rain)\s+days?`, 'i').exec(s)
     return m ? `${num(m[1])} weather days` : (/\b(?:adverse|anticipated|normal)\s+weather\b/i.test(s) && /\bschedul|days?\b/i.test(s) ? 'anticipated weather days to be included' : null)
   } },
