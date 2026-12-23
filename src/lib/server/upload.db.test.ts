@@ -142,13 +142,14 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       const other = xer(named('OTHER'), WORK.map((t, i) => ({ ...t, id: `Z${i}` })))
       expect((await send('z.xer', other, { seriesOf: first.id })).status).toBe(409)
       const asked = await send('z.xer', other, { seriesOf: first.id, ask: 'true' })
-      expect(asked.data).toMatchObject({ needsAnswer: true, questions: { updateOf: { scheduleId: first.id, reason: 'low_match', codes: 0 } } })
+      expect(asked.data).toMatchObject({ needsAnswer: true, questions: { updateOf: { reason: 'low_match', choices: [{ scheduleId: first.id, codes: 0 }], suggested: null } } })
       expect((await send('z.xer', other, { seriesOf: first.id, confirmSeries: 'true' })).data.schedule.projectKey).toBe(p.toLowerCase())
     })
     it('suggests the project from Home, and never joins without being told', async () => {
       const copy = xer(named('COPY'), WORK, { dataDate: '2026-03-16' })
       const asked = await send('c.xer', copy, { ask: 'true' })
-      expect(asked.data.questions.updateOf).toMatchObject({ reason: 'suggested', codes: 1, names: 1 })
+      expect(asked.data.questions.updateOf).toMatchObject({ reason: 'suggested', choices: [{ codes: 1, names: 1 }] })
+      expect(asked.data.questions.updateOf.suggested).toBe(asked.data.questions.updateOf.choices[0].scheduleId)
       expect(await stored(named('COPY'))).toEqual([])
       expect((await send('c.xer', copy)).data.schedule).toMatchObject({ version: 'Baseline', projectKey: named('COPY').toLowerCase() })
       // Default P6 numbering alone is no reason: same IDs, other work.
@@ -167,6 +168,138 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       expect((await send('1.xer', xer(p, WORK), { ask: 'true' })).data.schedule.version).toBe('Baseline')
     })
   })
+
+  // P6 numbers every project A1000, A1010, …: the IDs of these are all the same, the work is not.
+  const p6 = (work: string, n = 30, from = 0): Task[] => Array.from({ length: n }, (_, i): Task => ({ id: `A${1000 + (from + i) * 10}`, name: `${work} ${from + i}`, days: 2 }))
+  const question = (r: { data: { needsAnswer?: boolean; questions?: { updateOf?: unknown } } }) => (r.data.needsAnswer ? r.data.questions!.updateOf : null) as { reason: string; suggested: string | null; fileProject: string; choices: { scheduleId: string; name: string; codes: number; names: number }[] } | null
+
+  describe('two projects with the default P6 activity IDs', () => {
+    const T = named('TWR'), G = named('BRG')
+    const update = () => xer(G, p6('Girder'), { dataDate: '2026-03-09' })
+    let tower: { id: string }, bridge: { id: string }
+    beforeAll(async () => {
+      org = A
+      tower = (await send('t.xer', xer(T, p6('Floor', 60)))).data.schedule
+      bridge = (await send('b.xer', xer(G, p6('Girder')))).data.schedule
+    })
+
+    it("asks before adding one project's update to the other, and points to the right one", async () => {
+      const refused = await send('b2.xer', update(), { seriesOf: tower.id })
+      expect(refused).toMatchObject({ status: 409, data: { code: 'other_project' } })
+      expect(refused.data.error).toContain(G)
+      const q = question(await send('b2.xer', update(), { seriesOf: tower.id, ask: 'true' }))
+      expect(q).toMatchObject({ reason: 'other_project', fileProject: G, suggested: bridge.id })
+      expect(q!.choices.map(c => c.scheduleId)).toEqual([bridge.id, tower.id])
+      expect(await stored(T)).toHaveLength(1)
+      const r = await send('b2.xer', update(), { seriesOf: q!.suggested!, confirmSeries: 'true', ask: 'true' })
+      expect(r.data.schedule).toMatchObject({ name: G, version: 'Update 1', projectKey: G.toLowerCase() })
+    })
+    it('asks when the IDs match but the names do not, whatever Project ID the file has', async () => {
+      const q = question(await send('x.xer', xer(named('PIER'), p6('Pile')), { seriesOf: tower.id, ask: 'true' }))
+      expect(q).toMatchObject({ reason: 'low_match', suggested: null, choices: [{ scheduleId: tower.id, codes: 1, names: 0 }] })
+      expect((await send('x.xer', xer(named('PIER'), p6('Pile')), { seriesOf: tower.id })).data.code).toBe('low_match')
+    })
+    it('says the Project ID is in use before it starts a second project with it', async () => {
+      const next = xer(G, p6('Girder'), { dataDate: '2026-03-16' })
+      const q = question(await send('b3.xer', next, { separate: 'true', ask: 'true' }))
+      expect(q).toMatchObject({ reason: 'id_in_use', suggested: null })
+      expect(q!.choices).toHaveLength(1)
+      expect((await send('b3.xer', next, { separate: 'true', confirmSeries: 'true', ask: 'true' })).data.schedule).toMatchObject({ version: 'Baseline', projectKey: expect.stringMatching(/^brg-.*#[0-9a-f]{12}$/) })
+    })
+    it('an own update needs no question, also when it grew a lot or is a small part', async () => {
+      expect((await send('t1.xer', xer(T, p6('Floor', 300), { dataDate: '2026-03-09' }), { seriesOf: tower.id, ask: 'true' })).data.schedule?.version).toBe('Update 1')
+      expect((await send('t2.xer', xer(T, p6('Floor', 12), { dataDate: '2026-03-16' }), { ask: 'true' })).data.schedule?.version).toBe('Update 2')
+      // The newest upload counts, not only the one the dialog was opened from.
+      const renumbered = p6('Floor', 40).map(t => ({ ...t, id: `N${t.id}` }))
+      await send('t3.xer', xer(T, renumbered, { dataDate: '2026-03-23' }), { seriesOf: tower.id, confirmSeries: 'true' })
+      expect((await send('t4.xer', xer(T, renumbered, { dataDate: '2026-03-30' }), { seriesOf: tower.id, ask: 'true' })).data.schedule?.version).toBe('Update 4')
+    })
+  })
+
+  it('does not suggest a project because of a handful of shared activities', async () => {
+    org = B
+    const milestone: Task = { id: 'A1000', name: 'Notice to proceed', days: 1 }
+    await send('small.xer', xer(named('SMALL'), [milestone, ...p6('Trial', 5, 1)]))
+    expect((await send('big.xer', xer(named('LARGE'), [milestone, ...p6('Build', 2999, 1)]), { ask: 'true' })).data.schedule?.version).toBe('Baseline')
+    // All of a small one is in the large one, which is still no update of it.
+    await send('part.xer', xer(named('PIECE'), p6('Build', 6, 1)))
+    const q = question(await send('big2.xer', xer(named('LARGE-B'), [milestone, ...p6('Build', 2999, 1)], { dataDate: '2026-03-09' }), { ask: 'true' }))
+    expect(q!.choices.map(c => c.name)).toEqual([named('LARGE')])
+    expect(q!.choices[0]).toMatchObject({ codes: 1, names: 1 })
+  }, 60_000)
+
+  it('a new project sent twice as a separate one is stored once', async () => {
+    for (const [id, ask] of [['ONCE', {}], ['ONCE-ASK', { ask: 'true' }]] as const) {
+      const text = xer(named(id), p6(id)), o = { separate: 'true', ...ask }
+      const one = await send('n.xer', text, o)
+      expect(one.data.schedule.projectKey).toBe(named(id).toLowerCase())
+      expect((await send('n.xer', text, o)).data).toMatchObject({ duplicate: true, schedule: { id: one.data.schedule.id } })
+      const both = xer(named(`${id}-PAR`), p6(`${id} par`))
+      const r = await Promise.all([1, 2, 3].map(() => send('n.xer', both, o)))
+      expect(new Set(r.map(x => x.data.schedule.id)).size).toBe(1)
+      expect(r.filter(x => x.data.duplicate)).toHaveLength(2)
+      // Asked for expressly, it is stored again: as a project of its own each time.
+      const again = [await send('n.xer', text, { ...o, confirmSeries: 'true', allowDuplicate: 'true' }), await send('n.xer', text, { ...o, confirmSeries: 'true', allowDuplicate: 'true' })]
+      expect(again.map(x => x.data.schedule.version)).toEqual(['Baseline', 'Baseline'])
+      expect(new Set(again.map(x => x.data.schedule.projectKey)).size).toBe(2)
+    }
+  })
+
+  it('two different files kept separate under one new Project ID at once stay two projects', async () => {
+    const id = named('RACE')
+    const r = await Promise.all([send('1.xer', xer(id, p6('Pump')), { separate: 'true' }), send('2.xer', xer(id, p6('Valve')), { separate: 'true' })])
+    expect(r.map(x => x.data.schedule.version)).toEqual(['Baseline', 'Baseline'])
+    expect(new Set(r.map(x => x.data.schedule.projectKey)).size).toBe(2)
+  })
+
+  it('asks which of two projects with one Project ID an update belongs to', async () => {
+    const id = named('P1'), other = (t: Task[]) => t.map(a => ({ ...a, id: `Y${a.id}` }))
+    const x = (await send('x.xer', xer(id, p6('Xylo')))).data.schedule
+    const y = (await send('y.xer', xer(id, other(p6('Yard'))), { separate: 'true' })).data.schedule
+    const y1 = xer(id, other(p6('Yard')), { dataDate: '2026-03-09' })
+    const q = question(await send('y1.xer', y1, { ask: 'true' }))
+    expect(q).toMatchObject({ reason: 'same_id', suggested: y.id })
+    expect(q!.choices.map(c => c.scheduleId)).toEqual([y.id, x.id])
+    const added = (await send('y1.xer', y1, { ask: 'true', seriesOf: y.id, confirmSeries: 'true' })).data.schedule
+    expect(added).toMatchObject({ version: 'Update 1', projectKey: y.projectKey })
+    // Opened from the wrong one of the two, it asks as well; from the right one it does not.
+    expect(question(await send('y2.xer', xer(id, other(p6('Yard')), { dataDate: '2026-03-16' }), { ask: 'true', seriesOf: x.id }))).toMatchObject({ reason: 'other_project', suggested: added.id })
+    expect((await send('y2.xer', xer(id, other(p6('Yard')), { dataDate: '2026-03-16' }), { ask: 'true', seriesOf: y.id })).data.schedule).toMatchObject({ version: 'Update 2', projectKey: y.projectKey })
+    expect((await send('x1.xer', xer(id, p6('Xylo'), { dataDate: '2026-03-09' }), { ask: 'true' })).data.schedule).toMatchObject({ version: 'Update 1', projectKey: id.toLowerCase() })
+    // The same file again is found where it was kept.
+    expect((await send('y1.xer', y1, { ask: 'true' })).data).toMatchObject({ duplicate: true, schedule: { projectKey: y.projectKey } })
+  })
+
+  it('follows MS Project tasks whose row numbers moved', async () => {
+    const work = ['Excavate', 'Footings', 'Steel', 'Roofing', 'Framing', 'Drywall']
+    // Every row moves down by one, the way MS Project numbers them after a row is inserted at the top.
+    const msp = (title: string, rows: { uid: number; name: string }[]) => `<?xml version="1.0"?><Project xmlns="http://schemas.microsoft.com/project"><Title>${title}</Title><StartDate>2026-03-02T08:00:00</StartDate><Tasks>${rows
+      .map((t, i) => `<Task><UID>${t.uid}</UID><ID>${i + 1}</ID><Name>${t.name}</Name><Duration>PT40H0M0S</Duration><OutlineLevel>1</OutlineLevel></Task>`).join('')}</Tasks></Project>`
+    const rows = work.map((name, i) => ({ uid: i + 1, name }))
+    const first = await send('m.xml', msp(named('MSP'), rows))
+    expect(first.data.schedule?.activityCount).toBe(6)
+    const r = await send('m2.xml', msp(named('MSP-copy'), [{ uid: 50, name: 'Mobilize' }, ...rows]), { seriesOf: first.data.schedule.id, ask: 'true' })
+    expect(r.data.schedule?.version).toBe('Update 1')
+  })
+
+  it('stores every one of many updates sent at once, from two servers', async () => {
+    const id = named('MANY')
+    await send('0.xer', xer(id, p6('Slab')))
+    const here = route.POST
+    vi.resetModules()
+    const there = (await import('@/app/api/schedules/route')).POST // a second server: queues of its own
+    expect(there).not.toBe(here)
+    const post = async (handler: typeof here, day: number) => {
+      const form = new FormData()
+      form.set('file', new File([xer(id, p6('Slab'), { dataDate: `2026-04-${String(day).padStart(2, '0')}` })], `${day}.xer`))
+      const res = await handler(new NextRequest('http://localhost/api/schedules', { method: 'POST', body: form }))
+      return { status: res.status, version: (await res.json()).schedule?.version }
+    }
+    const r = await Promise.all(Array.from({ length: 16 }, (_, i) => post(i % 2 ? here : there, i + 1)))
+    expect(r.map(x => x.status)).toEqual(Array(16).fill(200))
+    expect(new Set(r.map(x => x.version)).size).toBe(16)
+    expect(await stored(id)).toHaveLength(17)
+  }, 60_000)
 
   describe('a file with progress and no data date', () => {
     const csv = (tag: string) => ['Activity ID,Activity Name,Duration,Remaining Duration,Actual Start,Actual Finish,Predecessors',

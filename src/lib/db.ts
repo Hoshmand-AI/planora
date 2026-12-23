@@ -485,6 +485,17 @@ export async function getScheduleSeries(orgId: string, projectKey: string, works
   return res.rows.map(rowToSchedule)
 }
 
+/** The Project ID part of project_key, without the ending of a project kept separate (baseProjectKey in upload-keys.ts). */
+export const BASE_KEY_SQL = `left(regexp_replace(project_key, '#[0-9a-f]{12}(-[0-9]+)?$', ''), 100)`
+/** The visible uploads of every project filed under one Project ID, those kept separate included; same order as a series. */
+export async function getScheduleFamily(orgId: string, baseKey: string): Promise<Schedule[]> {
+  await initSchema()
+  const ws = await workspaceScope('workspace_id', 3)
+  const res = await query(`SELECT * FROM schedules WHERE org_id=$1 AND ${BASE_KEY_SQL} = $2 AND source_type <> 'generated'${ws.and}
+    ORDER BY data_date NULLS FIRST, uploaded_at`, [orgId, baseKey, ...ws.params])
+  return res.rows.map(rowToSchedule)
+}
+
 export async function saveScheduleFile(f: { scheduleId: string; orgId: string; fileName: string; sha256: string; content: Buffer; kept?: { connectionId: string; objectKey: string } | null; from?: { connectionId: string; key: string } | null }, q?: Exec): Promise<void> {
   if (!q) await initSchema()
   // Kept in the firm's own storage: RunF9 records only where it is (content left empty).

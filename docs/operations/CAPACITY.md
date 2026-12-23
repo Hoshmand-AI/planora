@@ -30,7 +30,7 @@ Measured 12/23/2026 over HTTP against a production build with PostgreSQL on the 
 
 **Supported limits:**
 - Uploaded schedules: 25 MB everywhere (project documents: 15 MB self-hosted). On Vercel every request body is capped at 4.5 MB by the platform. The browser compresses text schedules (XER, P6 XML, MS Project XML, CSV) before sending them, about 12 times smaller, and the server unpacks at most 25 MB, so those reach the full limit. PDF, Excel, Word and PowerPoint files are already packed: on Vercel they stay limited to about 4.4 MB when uploaded from a computer. A file imported from connected cloud storage never passes through the request, so it gets the full limit there too (`src/lib/upload-limit.ts`, `src/lib/storage/upload-source.ts`).
-- An upload is saved in one transaction: other readers see all of it or none. Uploads of one project are saved one after the other (a transaction-scoped advisory lock, so it works through a connection pooler).
+- An upload is saved in one transaction: other readers see all of it or none. Uploads of one project are saved one after the other (a transaction-scoped advisory lock, so it works through a connection pooler). Uploads of one project that arrive together wait for each other, up to two minutes; past that the answer is 409 `series_busy` and nothing is stored.
 - Schedules: up to 100,000 activities per schedule.
 - Monte Carlo iterations: reduced automatically for large networks, with a minimum of 200.
 
