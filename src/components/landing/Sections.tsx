@@ -455,7 +455,7 @@ export function Integrations() {
 const SECURITY = [
   { icon: Building2, title: 'Your firm’s data stays yours', text: 'Every record is scoped to your organization, and an automated suite tries to reach another firm’s data on every code change.' },
   { icon: KeyRound, title: 'Sign-in your IT team controls', text: 'Single sign-on with SAML or OpenID Connect, SCIM provisioning, and two-step verification that an admin can require.' },
-  { icon: Users, title: 'Roles and workspaces', text: 'Five roles from Owner to Viewer. Workspaces wall off projects from members who are not assigned to them.' },
+  { icon: Users, title: 'Roles and workspaces', text: 'Six roles from Owner to Viewer. Workspaces wall off projects from members who are not assigned to them.' },
   { icon: ScrollText, title: 'An audit log you can check', text: 'Material actions are recorded in a hash-chained log, so a removed or altered entry can be detected.' },
   { icon: EyeOff, title: 'AI is off until you turn it on', text: 'An admin switches AI on for the organization. Projects marked CUI or classified are never sent to a model.' },
   { icon: Database, title: 'Export and delete on your terms', text: 'Export your organization’s data, set how long records are kept and delete them. Connections are encrypted with TLS.' },

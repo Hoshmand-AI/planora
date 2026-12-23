@@ -1,6 +1,6 @@
 # RunF9 security overview
 
-_For customers' security reviews and procurement. Last updated 10/06/2026._
+_For customers' security reviews and procurement. Last updated 12/23/2026._
 
 ## Architecture
 
@@ -25,7 +25,7 @@ The scheduling engine (interview, CPM, DCMA checks, Monte Carlo risk analysis, r
   - the email (configurable attribute, else the common ones, else an email NameID) is in one of the organization's DNS-verified domains.
 
   Members are signed in, or created just-in-time in that organization only, with the default role or a role mapped from IdP groups (the most privileged match; owners are never changed). An email that already belongs to another organization is refused. SAML sessions follow the same rules as OIDC sessions, including the MFA policy (the identity provider's MFA applies) and "Require single sign-on", which blocks password sign-in for everyone except owners. Admins can run a **test sign-in** that checks the whole response and reports the result without signing anyone in. Configuration changes, sign-ins, failures and tests are audited, without assertion content.
-- **SCIM 2.0 provisioning** (Enterprise plan; `src/lib/server/scim.ts`, `/api/scim/v2`): the identity provider can create, update, deactivate and delete members. The service supports `ServiceProviderConfig`, `ResourceTypes`, `Schemas` and `Users` (list with `filter=userName eq "…"` (also `emails.value`, `externalId`, `id`) and `startIndex`/`count` paging; get; POST; PUT; PATCH; DELETE). Responses use the RFC 7643/7644 shapes, including the SCIM error schema. Groups and bulk operations are not supported; roles come from the User's `roles` attribute (admin, scheduler, reviewer or viewer; never owner).
+- **SCIM 2.0 provisioning** (Enterprise plan; `src/lib/server/scim.ts`, `/api/scim/v2`): the identity provider can create, update, deactivate and delete members. The service supports `ServiceProviderConfig`, `ResourceTypes`, `Schemas` and `Users` (list with `filter=userName eq "…"` (also `emails.value`, `externalId`, `id`) and `startIndex`/`count` paging; get; POST; PUT; PATCH; DELETE). Responses use the RFC 7643/7644 shapes, including the SCIM error schema. Groups and bulk operations are not supported; roles come from the User's `roles` attribute (admin, scheduler, reviewer, field or viewer; never owner).
   - **Authentication:** per-organization bearer tokens created by an admin, shown once, stored as SHA-256 only, revocable at once, last use tracked, rate-limited per token. A token works only on SCIM endpoints and only on its own organization's members; session cookies and API keys are not accepted there. An automated test requires every SCIM route to use the dedicated `scimApi()` wrapper.
   - **Safeguards:** provisioned emails must be in the organization's verified SSO domains, and an address that already belongs to another organization is refused. SCIM can't deactivate owners or change their role or email.
   - **Deprovisioning:** `active=false` or DELETE disables the account and revokes all its sessions in the same transaction, so access ends on the next request. Project data stays with the firm.
@@ -35,7 +35,7 @@ The scheduling engine (interview, CPM, DCMA checks, Monte Carlo risk analysis, r
   - Sign-in: 10 attempts per 15 minutes per account (email), and the account locks for 15 minutes after 8 consecutive failures. Per network, only **failed** sign-ins count, up to 300 per 15 minutes per IP, so offices and job sites behind one shared IP aren't locked out by their own successful sign-ins.
   - Also limited: sign-up, two-step codes, API calls (600 per minute per user), uploads (60 per hour per organization), exports, and AI (daily organization quota plus 20 per minute per user).
   - Sign-in errors are generic and timing-equalized.
-- **Roles (least privilege):** Owner, Admin, Scheduler, Reviewer, Viewer. Every API route declares the permission it needs. An automated test fails the build if a route skips the check or a new public endpoint appears.
+- **Roles (least privilege):** Owner, Admin, Scheduler, Reviewer, Field (reads everything and adds site captures), Viewer. Every API route declares the permission it needs. An automated test fails the build if a route skips the check or a new public endpoint appears.
 - **Separation of duties (optional policies):** the person who built a plan can't approve it, and publishing a baseline requires an independent approving review of that exact version. Each review is bound to a SHA-256 fingerprint of the generated schedule's content. Any later override, regeneration or other change makes the approval stale, and publishing is refused until a fresh independent review (`src/lib/server/approval.ts`).
 - **Email verification:** self sign-ups confirm their address with a single-use, 48-hour link (token stored as SHA-256). Until then they can't invite people, create API keys or webhooks, or export organization data. Invited and SSO members are confirmed on creation. Active when an email provider is configured.
 - **API keys (integrations):** organization keys with a viewer or scheduler role (never admin), optional expiry, revocable, stored as SHA-256 only, last use tracked, accepted only by endpoints that opt in, rate-limited per key, and audited. See [docs/API.md](../API.md).
@@ -53,7 +53,8 @@ Inside an organization, **workspaces** separate client matters or engagements (e
 
 - Content Security Policy (`frame-ancestors 'none'`, same-origin resources), HSTS, `nosniff`, `X-Frame-Options: DENY`, strict referrer policy, restrictive Permissions-Policy, COOP/CORP.
 - Cross-site request forgery: SameSite cookies plus Origin / Sec-Fetch-Site checks on every write.
-- Input limits: 25 MB uploads, a whitelist of parsers (XER, MSP XML, Excel/CSV, PDF), and the original files are not stored.
+- Input limits: 25 MB uploads, a whitelist of parsers (P6 XER and XML, MS Project XML, Excel/CSV, PDF, Word, PowerPoint).
+- Original files: the original schedule file is kept with its SHA-256 for chain of custody, in RunF9's database or, when the uploader chooses, only in the firm's own connected storage. For project documents only the extracted text is kept, unless the uploader chooses the firm's own connected storage.
 - Spreadsheet formula injection is neutralized in CSV exports.
 - Optimistic locking on plans: concurrent edits get 409 Conflict instead of overwriting each other.
 - Errors return a request id, never stack traces.
@@ -77,7 +78,7 @@ Every material event is appended to `audit_events`: sign-ins (and failures), mem
 ## Secure development
 
 - **CI on every change:**
-  - typecheck and 380+ unit tests, including the RFC test vectors for 2-step codes, the RBAC route guard and the CPM performance budgets;
+  - typecheck and 2,300+ unit tests, including the RFC test vectors for 2-step codes, the RBAC route guard and the CPM performance budgets;
   - a production build;
   - an end-to-end flow against PostgreSQL, plus 100+ security and governance checks;
   - a backup + restore drill;

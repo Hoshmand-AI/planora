@@ -221,6 +221,8 @@ Resources:
             - { Name: DATABASE_URL, Value: !Sub 'postgres://runf9@${Database.Endpoint.Address}:${Database.Endpoint.Port}/runf9' }
             - { Name: PGSSLROOTCERT, Value: /app/certs/aws-rds-global-bundle.pem }
             - { Name: RUNF9_DEPLOYMENT, Value: onprem }
+            # The load balancer adds the visitor's address to X-Forwarded-For; count one proxy, or a visitor could name any address.
+            - { Name: RUNF9_TRUSTED_PROXY_HOPS, Value: '1' }
             - { Name: RUNF9_DATA_LOCATION, Value: !Sub 'Your AWS account · ${AWS::Region}' }
             - { Name: RUNF9_SIGNUP, Value: !If [OpenSignup, open, ''] }
             - { Name: APP_URL, Value: !If [HasAppUrl, !Ref AppUrl, !If [UseHttps, !Sub 'https://${LoadBalancer.DNSName}', !Sub 'http://${LoadBalancer.DNSName}']] }

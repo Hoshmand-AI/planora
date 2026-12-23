@@ -58,6 +58,8 @@ RUN groupadd --system --gid 10001 runf9 \
 # cache directory is writable.
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
+# The standalone server does not include public/ (product pictures, email logo, deploy templates).
+COPY --from=build /app/public ./public
 COPY --from=build /app/sbom.cdx.json /app/sbom.cdx.json
 # Amazon RDS certificate bundle, so a database on Amazon RDS is verified (PGSSLROOTCERT points here in
 # deploy/aws). Other managed databases (Azure, Google) use certificates Node already trusts.
