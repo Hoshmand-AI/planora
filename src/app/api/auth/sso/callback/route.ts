@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import { publicApi, ApiError } from '@/lib/server/api'
+import { appOrigin } from '@/lib/server/email'
 import { finishSso } from '@/lib/server/sso'
 import { createSession, setSessionCookie, hashPassword } from '@/lib/auth'
 import { createUser, getUserByEmail } from '@/lib/db'
@@ -17,7 +18,7 @@ const SSO_COOKIE = 'runf9-sso'
 export const GET = publicApi(async req => {
   const url = new URL(req.url)
   const fail = (message: string) => {
-    const res = NextResponse.redirect(new URL(`/auth?sso_error=${encodeURIComponent(message)}`, url.origin), 303)
+    const res = NextResponse.redirect(new URL(`/auth?sso_error=${encodeURIComponent(message)}`, appOrigin(req)), 303)
     res.cookies.set(SSO_COOKIE, '', { path: '/api/auth/sso', maxAge: 0 })
     return res
   }
@@ -41,7 +42,7 @@ export const GET = publicApi(async req => {
     await assertBetaAccess(user, 'sso')
     const { token, expiresAt, sessionId } = await createSession(user.id, 'sso')
     await audit({ orgId: id.orgId, action: 'auth.signin', targetType: 'user', targetId: user.id, detail: { method: 'sso', issuer: id.config.issuer, subject: id.subject, sessionId } })
-    const res = NextResponse.redirect(new URL('/dashboard', url.origin), 303)
+    const res = NextResponse.redirect(new URL('/dashboard', appOrigin(req)), 303)
     setSessionCookie(res, token, expiresAt)
     res.cookies.set(SSO_COOKIE, '', { path: '/api/auth/sso', maxAge: 0 })
     return res

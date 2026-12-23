@@ -182,12 +182,6 @@ export async function availableProjects(orgId: string, programId: string): Promi
   }).sort((a, b) => a.name.localeCompare(b.name) || (a.projectCode ?? '').localeCompare(b.projectCode ?? ''))
 }
 
-/** The register key of a schedule the reader can see, for adding its project to a program. */
-export async function projectKeyOfSchedule(orgId: string, scheduleId: string): Promise<string | null> {
-  const s = (await getSchedules(orgId)).find(x => x.id === scheduleId)
-  return s ? registerKey(s) : null
-}
-
 function toDates(r: Record<string, unknown>): ActivityDates {
   return {
     code: String(r.activity_id), name: String(r.name ?? ''), type: String(r.activity_type ?? 'task'),

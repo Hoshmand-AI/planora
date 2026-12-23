@@ -212,6 +212,8 @@ describe.skipIf(!URL_)('help on Postgres', () => {
     await db.query("UPDATE schedules SET classification='cui' WHERE id=$1 AND org_id=$2", [baseline, C])
     expect(await guard()).toEqual(['cui', 'cui', 'cui'])
     expect([await mailBrief(), await subscribe(), await csv('compare'), await csv('windows'), await digestTo()]).toEqual([409, 409, 409, 409, 0])
+    // The audit log holds the two downloads that were sent, not the two that were refused.
+    expect((await db.query("SELECT action FROM audit_events WHERE org_id=$1 AND target_id=$2 AND detail->>'format'='csv' ORDER BY action", [C, two])).rows.map(r => r.action)).toEqual(['schedule.compare', 'schedule.windows'])
     expect(JSON.stringify((await eventForWebhook(C, event)).detail)).not.toMatch(/Quay/)
     expect(JSON.stringify((await eventForWebhook(C, { ...event, targetId: 'deleted', detail: { name: 'Quay', marking: 'cui' } })).detail)).not.toMatch(/Quay/)
 
@@ -230,6 +232,18 @@ describe.skipIf(!URL_)('help on Postgres', () => {
     expect([await planClassification(plan, C), await projectClassification(v2, C)]).toEqual(['cui', 'cui'])
     // Another firm's id says nothing.
     expect(await projectClassification(two, A)).toBeNull()
+  }, 60_000)
+
+  it('the brief compares a corrected upload with the update before it, as the reports do', async () => {
+    org = C
+    const { loadDailyBrief } = await import('./brief-service'), { previousUpdate } = await import('./report-service'), { loadScheduleData } = await import('@/lib/planning/service')
+    const up = async (date: string, days: number, version: string) => { const r = await send(file('Pier', date, days), { version }); expect(r.status, JSON.stringify(r.data)).toBe(200); return String(r.data.schedule.id) }
+    await up('2026-03-02', 5, 'Baseline'); await up('2026-04-02', 6, 'Second')
+    const corrected = await up('2026-04-02', 7, 'Second, corrected')
+    const brief = await loadDailyBrief(corrected, C)
+    expect(brief?.brief.changed.sinceLastUpdate?.version).toBe('Pier (Baseline)')
+    const report = await previousUpdate(C, (await loadScheduleData(corrected, C))!.schedule, 'submitted')
+    expect(report?.schedule.version).toBe('Baseline')
   }, 60_000)
 
   it('deleting or publishing again never drops a marking: what stays of the project takes it, and the answer says so', async () => {

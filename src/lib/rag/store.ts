@@ -222,6 +222,12 @@ export async function exportDocuments(orgId: string) {
   }))
 }
 
+/** Whether any document of the organization, deleted ones included, records this object as its kept original. */
+export async function originalIsRecorded(orgId: string, kept: { connectionId: string; objectKey: string }): Promise<boolean> {
+  const res = await query('SELECT 1 FROM project_documents WHERE org_id=$1 AND storage_connection_id=$2 AND object_key=$3 LIMIT 1', [orgId, kept.connectionId, kept.objectKey])
+  return res.rows.length > 0
+}
+
 /** Where a document's original file is kept (the firm's cloud storage) and where it was imported from. */
 export async function recordDocumentStorage(orgId: string, documentId: string, kept: { connectionId: string; objectKey: string } | null, from: { connectionId: string; key: string } | null): Promise<void> {
   await query(`UPDATE project_documents SET storage_connection_id=$3, object_key=$4, source_connection_id=$5, source_key=$6 WHERE org_id=$1 AND id=$2`,

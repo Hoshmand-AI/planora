@@ -239,11 +239,13 @@ export async function finishSso(params: URLSearchParams, stateCookie: string | u
 /** Saves configuration and claims the domains (each domain can belong to only one organization). */
 export async function saveSsoConfig(orgId: string, input: { enabled?: boolean; issuer?: string; clientId?: string; clientSecret?: string; domains?: string[]; defaultRole?: string; enforce?: boolean }): Promise<SsoConfig> {
   const cur = await ssoConfigFor(orgId)
+  // One DNS TXT record proves a domain for both SAML and OIDC. Read directly: saml.ts imports this file.
+  const samlToken = cur.verificationToken ? null : (await query("SELECT saml->>'verificationToken' AS token FROM organizations WHERE id=$1", [orgId])).rows[0]?.token as string | null | undefined
   const next = normalizeSso({
     ...cur,
     ...input,
     clientSecretEnc: input.clientSecret ? encrypt(input.clientSecret) : cur.clientSecretEnc,
-    verificationToken: cur.verificationToken || b64url(randomBytes(12)),
+    verificationToken: cur.verificationToken || samlToken || b64url(randomBytes(12)),
   })
   if (next.domains.some(d => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))) throw new ApiError(400, 'Domains look like example.com (no @ or https://).')
   if (next.enabled) {

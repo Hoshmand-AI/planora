@@ -77,11 +77,11 @@ export async function updateStorageStatus(orgId: string, id: string, s: { canRea
     [orgId, id, s.canRead, s.canWrite, s.statusDetail])
 }
 
-/** Removes a connection: the secret is wiped; files already kept there stay in the firm's storage. */
 export async function updateStorageSecret(orgId: string, id: string, secret: StorageSecret): Promise<void> {
   await query('UPDATE storage_connections SET secret=$3 WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL', [orgId, id, encrypt(JSON.stringify(secret))])
 }
 
+/** Removes a connection: the secret is wiped; files already kept there stay in the firm's storage. */
 export async function removeStorageConnection(orgId: string, id: string): Promise<boolean> {
   forgetCredentials(id)
   const res = await query(`UPDATE storage_connections SET deleted_at=NOW(), secret='' WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL`, [orgId, id])

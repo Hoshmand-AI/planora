@@ -5,7 +5,7 @@
 // write made with a key is in the audit log under the key's name.
 
 import { randomUUID } from 'crypto'
-import { initSchema, query, getOrganization } from '@/lib/db'
+import { initSchema, query } from '@/lib/db'
 import { normalizeSettings } from './settings'
 import { randomToken, sha256 } from './crypto'
 import type { AuthContext } from '@/lib/auth'
@@ -71,5 +71,3 @@ export async function resolveApiKey(secret: string): Promise<AuthContext | null>
     mfaEnabled: false, mfaSetupRequired: false,
   }
 }
-
-export { getOrganization }

@@ -154,7 +154,14 @@ export async function syncMailbox(orgId: string, id: string, env: Env = process.
     let refreshToken: string
     try { refreshToken = String(JSON.parse(decrypt(String(row.secret))).refreshToken || '') } catch { refreshToken = '' }
     if (!refreshToken) return await finish('Stopped: the stored sign-in could not be read. Disconnect the mailbox and connect it again.')
-    const t = await refreshOAuthToken('azure', refreshToken, env, MAIL_SCOPE)
+    let t: Awaited<ReturnType<typeof refreshOAuthToken>>
+    try { t = await refreshOAuthToken('azure', refreshToken, env, MAIL_SCOPE) } catch (err) {
+      // The sign-in is shared with cloud storage, whose advice does not help a mailbox.
+      const code = err instanceof StorageError ? err.code : undefined
+      if (code === 'signin_expired') return await finish('Stopped: the Microsoft sign-in has expired or was revoked. Disconnect the mailbox and connect it again.')
+      if (code === 'signin_off') return await finish('Stopped: Microsoft sign-in is no longer set up on this RunF9.')
+      throw err
+    }
     // Microsoft rotates refresh tokens: keep the newest, or the next sync would be refused.
     if (t.refreshToken && t.refreshToken !== refreshToken) await query('UPDATE project_mailboxes SET secret=$3 WHERE id=$1 AND org_id=$2', [id, orgId, encrypt(JSON.stringify({ refreshToken: t.refreshToken }))])
 

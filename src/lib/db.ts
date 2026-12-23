@@ -234,9 +234,9 @@ export async function getUserById(id: string): Promise<User | undefined> {
   return res.rows[0] ? rowToUser(res.rows[0]) : undefined
 }
 
-/** Creates the user and, unless joining an existing org (invitation), a new private organization for their firm. */
 /**
- * Creates an account (and, without orgId, a new organization it owns). `betaAccess` records how the
+ * Creates the user and, unless joining an existing organization (orgId, from an invitation), a new private
+ * organization for their firm, which they own. `betaAccess` records how the
  * account got private-beta access (see signup-policy.ts); without it the account can't sign in
  * while the instance is invite-only.
  */
@@ -267,19 +267,6 @@ export async function listMembers(orgId: string): Promise<User[]> {
   await initSchema()
   const res = await query('SELECT * FROM users WHERE org_id=$1 ORDER BY created_at', [orgId])
   return res.rows.map(rowToUser)
-}
-
-export async function updateUser(id: string, updates: Partial<User>): Promise<User | undefined> {
-  await initSchema()
-  const sets: string[] = []
-  const vals: unknown[] = []
-  let i = 1
-  if (updates.name) { sets.push(`name=$${i++}`); vals.push(updates.name) }
-  if (updates.plan) { sets.push(`plan=$${i++}`); vals.push(updates.plan) }
-  if (!sets.length) return getUserById(id)
-  vals.push(id)
-  await query(`UPDATE users SET ${sets.join(',')} WHERE id=$${i}`, vals)
-  return getUserById(id)
 }
 
 /* ─── Schedules ─────────────────────────────────────── */
@@ -505,8 +492,8 @@ export async function isRunF9ExportSha(orgId: string, sha256: string): Promise<b
   return res.rows.length > 0
 }
 
-/** Every upload in the same update series, oldest data date first. */
 /**
+ * Every upload in the same update series, oldest data date first.
  * `workspaceId` (a workspace id, or null for organization-wide) keeps the series inside one workspace:
  * two walled matters can hold a project with the same P6 name, and one's updates are not the other's.
  * Pass the schedule's own workspace whenever the series is "this project's updates".
@@ -842,13 +829,6 @@ export interface HistoryRow {
   actualFinish: string | null
 }
 
-/**
- * Activities from the firm's OWN past schedules, used to ground durations.
- * The org_id filter is the privacy boundary: competitors' data is never read.
- * Only uploads selectHistorySchedules accepts count (as-built, one per project, no RunF9 re-imports,
- * no third-party schedules), and none when the organization turned firm history off for its uploads.
- * Workspace walls apply too: a member never gets durations from a matter they are walled off from.
- */
 /** The uploads firm history may learn from (see getOrgHistory), for the org and the caller's workspace walls. */
 async function orgHistorySelection(orgId: string, excludeScheduleId?: string): Promise<HistorySelection> {
   await initSchema()
@@ -872,6 +852,13 @@ async function orgHistorySelection(orgId: string, excludeScheduleId?: string): P
   return selection
 }
 
+/**
+ * Activities from the firm's OWN past schedules, used to ground durations.
+ * The org_id filter is the privacy boundary: competitors' data is never read.
+ * Only uploads selectHistorySchedules accepts count (as-built, one per project, no RunF9 re-imports,
+ * no third-party schedules), and none when the organization turned firm history off for its uploads.
+ * Workspace walls apply too: a member never gets durations from a matter they are walled off from.
+ */
 export async function getOrgHistory(orgId: string, excludeScheduleId?: string): Promise<{ rows: HistoryRow[]; calendars: Record<string, WorkCalendar[]>; selection: HistorySelection }> {
   const selection = await orgHistorySelection(orgId, excludeScheduleId)
   if (!selection.included.length) return { rows: [], calendars: {}, selection }

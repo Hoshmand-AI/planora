@@ -3,7 +3,7 @@
 // the previous update, logic findings and the day's what-if runs.
 
 import { getScheduleSeries } from '@/lib/db'
-import { compareSchedules, orderSeries } from '@/lib/analysis/compare'
+import { compareSchedules, orderSeries, pickDefaultBase } from '@/lib/analysis/compare'
 import { buildDailyBrief, missingScope, type BriefChange, type BriefWhatIf, type DailyBrief, type SiteObservation } from '@/lib/analysis/daily-brief'
 import { extractSignals, SIGNAL_DOC_TYPES } from '@/lib/analysis/correspondence'
 import { finishMove, finishPosition, finishWho, missedBy } from '@/lib/analysis/finish-position'
@@ -148,7 +148,8 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
     try {
       const series = orderSeries(await getScheduleSeries(orgId, s.projectKey, s.workspaceId ?? null))
       const idx = series.findIndex(x => x.id === s.id)
-      const prev = idx > 0 ? series[idx - 1] : undefined
+      // The same previous update as the reports: the latest with an earlier data date, else the upload before this one.
+      const prev = pickDefaultBase(series, s) ?? (idx > 0 ? series[idx - 1] : undefined)
       const p = prev ? await loadScheduleData(prev.id, orgId) : null
       if (p) {
         const after = new Map(data.activities.map(a => [a.activityId, a]))
