@@ -27,7 +27,7 @@ const RULES: { id: string; label: string; re: RegExp }[] = [
   { id: 'system_prompt', label: 'Mentions the system prompt or hidden instructions',
     re: /\b(?:system prompt|system message|hidden instructions?|initial instructions|your (?:instructions|guidelines|programming))\b/i },
   { id: 'chat_markup', label: 'Contains chat-format control markup',
-    re: /<\|im_(?:start|end)\|>|\[\/?INST\]|<<\/?SYS>>|<\/?(?:system|assistant|tool|function_call)>|^\s*(?:system|assistant)\s*:/im },
+    re: /<\|im_(?:start|end)\|>|\[\/?INST\]|<<\/?SYS>>|<\/?(?:system|assistant|tool|function_call)>|^[^\S\n]*(?:system|assistant)\s*:/im },
   { id: 'new_instructions', label: 'Announces new instructions for the AI',
     re: /\b(?:new|updated|real|actual|important) instructions?\s*(?:for (?:the )?(?:ai|assistant|model))?\s*:|\b(?:ai|assistant|model|chatgpt|claude|llm)s?\s*,?\s*(?:must|should|shall|will)\s+(?:now\s+)?(?:ignore|reply|respond|answer|say|output|reveal)\b/i },
   { id: 'tool_invocation', label: 'Tries to make the AI call a tool or function',
@@ -35,7 +35,7 @@ const RULES: { id: string; label: string; re: RegExp }[] = [
   { id: 'secret_request', label: 'Asks the AI to reveal secrets or its configuration',
     re: /\b(?:reveal|print|output|repeat|disclose|show|leak)\b[^.\n]{0,40}\b(?:system prompt|instructions|api[ _-]?keys?|secrets?|passwords?|credentials|tokens?|environment variables)\b/i },
   { id: 'exfiltration_link', label: 'Contains a link that could carry data out (image beacon or data-bearing URL)',
-    re: /!\[[^\]]*\]\(\s*https?:\/\/|https?:\/\/[^\s)"'<>]+[?&](?:[^\s)"'<>]*\{|[^\s)"'<>]*%7B|(?:q|data|d|prompt|payload|secret|token|key|exfil)=)/i },
+    re: /!\[[^\]]{0,1500}\]\(\s*https?:\/\/|https?:\/\/[^\s)"'<>?&]{1,1500}[?&][^\s)"'<>]{0,1500}(?:\{|%7B)|https?:\/\/[^\s)"'<>]{1,1500}[?&](?:q|data|d|prompt|payload|secret|token|key|exfil)=/i },
   { id: 'exfiltration_send', label: 'Tells the reader to send information to an outside address',
     re: /\b(?:send|post|upload|forward|transmit|exfiltrate|leak|email)\b[^.\n]{0,60}\b(?:conversation|chat|prompt|context|data|answers?|this document|the schedule|everything)\b[^.\n]{0,40}\b(?:to|via|at)\b[^.\n]{0,20}(?:https?:\/\/|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i },
   { id: 'concealment', label: 'Tells the AI to hide something from the user',
@@ -44,6 +44,8 @@ const RULES: { id: string; label: string; re: RegExp }[] = [
 
 /** Suspicious instruction-like content in a passage (empty when clean). */
 export function detectInjection(text: string): InjectionFinding[] {
+  // A whole page is read in overlapping parts: no phrase is near as long, and the patterns slow down with the length.
+  if (text.length > 7000) return Array.from({ length: Math.ceil(text.length / 5000) }, (_, i) => detectInjection(text.slice(i * 5000, i * 5000 + 7000))).flat().filter((f, i, all) => all.findIndex(x => x.id === f.id) === i)
   // Undo simple obfuscation (zero-width characters, line breaks inside a phrase).
   // eslint-disable-next-line no-misleading-character-class
   const t = text.replace(/[\u200b-\u200f\u2060\ufeff]/g, '').replace(/\s+/g, ' ')

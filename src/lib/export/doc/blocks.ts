@@ -5,6 +5,7 @@
 // interpreted as HTML. Pure.
 
 import { hideEscapes, showEscapes } from '@/lib/md-text'
+import { siteUrl } from '@/lib/site-url'
 
 export interface Run { text: string; bold?: boolean; italic?: boolean; code?: boolean; link?: string }
 export type Block =
@@ -18,6 +19,17 @@ export type Block =
 
 const INLINE = /\*\*([^*]+?)\*\*|`([^`]+?)`|\[([^\]\n]+)\]\((https?:[^)\s]+)\)|<(https?:[^>\s]+)>|(?<![\w*])_([^_\n]+?)_(?![\w])|(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g
 
+/**
+ * Only RunF9's own pages become links. A report quotes names from other people's schedules, and one written as a link
+ * must not lead its reader anywhere; every other address prints as it was written.
+ */
+function isOwnPage(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return u.origin === new URL(siteUrl()).origin || (u.protocol === 'https:' && /(?:^|\.)hoshmand\.ai$/.test(u.hostname))
+  } catch { return false }
+}
+
 /** Inline Markdown as runs. */
 export function inlineRuns(source: string, style: Omit<Run, 'text'> = {}): Run[] {
   const text = hideEscapes(source)
@@ -28,8 +40,8 @@ export function inlineRuns(source: string, style: Omit<Run, 'text'> = {}): Run[]
     push(text.slice(last, m.index), style)
     if (m[1] !== undefined) out.push(...inlineRuns(m[1], { ...style, bold: true }))
     else if (m[2] !== undefined) push(m[2], { ...style, code: true })
-    else if (m[3] !== undefined) push(m[3], { ...style, link: m[4] })
-    else if (m[5] !== undefined) push(m[5], { ...style, link: m[5] })
+    else if (m[3] !== undefined) { if (isOwnPage(m[4])) push(m[3], { ...style, link: m[4] }); else push(m[0], style) }
+    else if (m[5] !== undefined) push(m[5], isOwnPage(m[5]) ? { ...style, link: m[5] } : style)
     else out.push(...inlineRuns(m[6] ?? m[7], { ...style, italic: true }))
     last = m.index + m[0].length
   }

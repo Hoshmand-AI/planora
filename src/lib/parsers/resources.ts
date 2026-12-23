@@ -7,6 +7,7 @@
 import type { Activity } from '@/lib/db'
 import type { ResourceAssignment, ResourceData, ResourceKind, ScheduleResource } from '@/lib/planning/resource-types'
 import { round2 } from './types'
+import { decodeXmlText, firstXmlBlock, withoutXmlBlocks, xmlBlocks } from './xml-blocks'
 import { children, childText, type XNode } from './xml-tree'
 
 type Row = Record<string, string>
@@ -159,32 +160,9 @@ export function p6XmlResourceData(root: XNode, project: XNode, tasks: Map<string
 
 /* ─── MS Project XML ─────────────────────────────────────── */
 
-/** A numeric character reference; one outside Unicode (a damaged or crafted file) is dropped, not thrown. */
-const codePoint = (n: number) => (n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '')
-
-function decodeXml(s: string): string {
-  return s
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => codePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => codePoint(parseInt(d, 10)))
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-}
-function blocks(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g')
-  const out: string[] = []
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xml)) !== null) out.push(m[1])
-  return out
-}
-function strip(xml: string, tags: string[]): string {
-  let out = xml
-  for (const t of tags) out = out.replace(new RegExp(`<${t}(?:\\s[^>]*)?>[\\s\\S]*?</${t}>`, 'g'), '')
-  return out
-}
 function text(xml: string, tag: string): string {
-  const m = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))
-  return m ? decodeXml(m[1].trim()) : ''
+  const b = firstXmlBlock(xml, tag)
+  return b === null ? '' : decodeXmlText(b.trim())
 }
 /** "PT80H0M0S" → hours (a "D" component counts as `hpd` hours). */
 function ptHours(v: string, hpd: number): number | null {
@@ -200,14 +178,14 @@ function ptHours(v: string, hpd: number): number | null {
  * fraction of one unit per hour (1 = 100%); a resource whose Group says equipment is read as nonlabor.
  */
 export function mspResourceData(xml: string, tasks: Map<string, Activity>, hoursPerDay: number): ResourceData | null {
-  const asgBlock = xml.match(/<Assignments(?:\s[^>]*)?>([\s\S]*?)<\/Assignments>/)?.[1]
+  const asgBlock = firstXmlBlock(xml, 'Assignments')
   if (!asgBlock) return null
-  const resBlock = xml.match(/<Resources(?:\s[^>]*)?>([\s\S]*?)<\/Resources>/)?.[1] || ''
+  const resBlock = firstXmlBlock(xml, 'Resources') || ''
   const notes: string[] = []
   const resById = new Map<string, ScheduleResource>()
   let costResources = 0
-  for (const b of blocks(resBlock, 'Resource')) {
-    const own = strip(b, ['Baseline', 'ExtendedAttribute', 'AvailabilityPeriods', 'Rates', 'TimephasedData', 'WorkingTimes'])
+  for (const b of xmlBlocks(resBlock, 'Resource')) {
+    const own = withoutXmlBlocks(b, ['Baseline', 'ExtendedAttribute', 'AvailabilityPeriods', 'Rates', 'TimephasedData', 'WorkingTimes'])
     const uid = text(own, 'UID'), name = text(own, 'Name')
     if (!uid || !name || text(own, 'IsNull') === '1') continue
     const type = text(own, 'Type')
@@ -227,8 +205,8 @@ export function mspResourceData(xml: string, tasks: Map<string, Activity>, hours
   const assignments: ResourceAssignment[] = []
   const used = new Set<string>()
   let unmatched = 0
-  for (const b of blocks(asgBlock, 'Assignment')) {
-    const own = strip(b, ['Baseline', 'ExtendedAttribute', 'TimephasedData'])
+  for (const b of xmlBlocks(asgBlock, 'Assignment')) {
+    const own = withoutXmlBlocks(b, ['Baseline', 'ExtendedAttribute', 'TimephasedData'])
     const rid = text(own, 'ResourceUID')
     const act = tasks.get(text(own, 'TaskUID'))
     const res = resById.get(rid)
@@ -257,7 +235,7 @@ export function mspResourceData(xml: string, tasks: Map<string, Activity>, hours
 /** "Carpenters[200%]; Laborers" / "Crew A, Crew B" → names with units per hour (MS Project style brackets). */
 export function splitResourceCell(cell: string): { name: string; unitsPerHour: number | null }[] {
   return cell.split(/[;,\n]+/).map(s => s.trim()).filter(Boolean).map(s => {
-    const m = s.match(/^(.*?)\s*\[\s*(\d+(?:\.\d+)?)\s*(%)?\s*\]\s*$/)
+    const m = s.length > 300 ? null : s.match(/^(.*?)\s*\[\s*(\d+(?:\.\d+)?)\s*(%)?\s*\]\s*$/)
     if (!m) return { name: s, unitsPerHour: null }
     const v = parseFloat(m[2])
     return { name: m[1].trim(), unitsPerHour: m[3] ? v / 100 : v }

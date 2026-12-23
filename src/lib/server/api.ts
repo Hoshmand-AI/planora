@@ -15,6 +15,7 @@ import { StalePlanError } from '@/lib/db'
 import { entitlementsFor } from './entitlements'
 import { resolveApiKey } from './api-keys'
 import { classificationResolver } from './classification'
+import { parseStorable, readJson } from './read-json'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public extra?: Record<string, unknown>) { super(message) }
@@ -215,7 +216,7 @@ export async function scimBody<T = Record<string, unknown>>(req: Request): Promi
   const text = await req.text()
   if (text.length > 256 * 1024) throw new ScimError(413, 'Request body too large.')
   try {
-    const v = JSON.parse(text) as unknown
+    const v = parseStorable(text)
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object')
     return v as T
   } catch { throw new ScimError(400, 'Request body must be a JSON object.', 'invalidSyntax') }
@@ -224,7 +225,7 @@ export async function scimBody<T = Record<string, unknown>>(req: Request): Promi
 /** Reads a JSON body; a malformed body is a 400, not a 500. */
 export async function body<T = Record<string, unknown>>(req: Request): Promise<T> {
   let parsed: unknown
-  try { parsed = await req.json() } catch { throw new ApiError(400, 'Request body must be valid JSON.', 'bad_json') }
+  try { parsed = await readJson(req) } catch { throw new ApiError(400, 'Request body must be valid JSON.', 'bad_json') }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ApiError(400, 'Request body must be a JSON object.', 'bad_json')
   return parsed as T
 }

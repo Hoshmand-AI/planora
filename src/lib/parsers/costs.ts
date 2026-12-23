@@ -26,6 +26,7 @@
 import { readXerTables } from './xer-parser'
 import { parseCsv } from './excel-parser'
 import { isP6Xml } from './p6-xml-parser'
+import { firstXmlBlock, withoutXmlBlocks, xmlBlocks } from './xml-blocks'
 import { parseXmlTree, children, childText, type XNode } from './xml-tree'
 
 export type CostSourceKind = 'p6_xer' | 'p6_xml' | 'ms_xml' | 'excel'
@@ -269,24 +270,8 @@ export const isP6Cost = (kind: CostSourceKind | null | undefined) => kind === 'p
 
 /* ─── MS Project XML ─────────────────────────────────────── */
 
-function blocks(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g')
-  const out: string[] = []
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xml)) !== null) out.push(m[1])
-  return out
-}
-function first(xml: string, tag: string): string | null {
-  const m = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))
-  return m ? m[1] : null
-}
-function strip(xml: string, tags: string[]): string {
-  let out = xml
-  for (const t of tags) out = out.replace(new RegExp(`<${t}(?:\\s[^>]*)?>[\\s\\S]*?</${t}>`, 'g'), '')
-  return out
-}
 function text(xml: string, tag: string): string | null {
-  const b = first(xml, tag)
+  const b = firstXmlBlock(xml, tag)
   return b === null ? null : b.trim()
 }
 /** MSPDI currency: hundredths (cents) of the project currency. */
@@ -294,15 +279,15 @@ const money = (v: string | null): number | null => { const n = num(v); return n 
 
 export function mspCostData(content: string): CostData | null {
   const xml = content.replace(/^﻿/, '')
-  const header = strip(xml, ['Calendars', 'Tasks', 'Resources', 'Assignments', 'ExtendedAttributes', 'OutlineCodes', 'WBSMasks', 'Views', 'Filters', 'Groups', 'Tables', 'Maps', 'Reports'])
+  const header = withoutXmlBlocks(xml, ['Calendars', 'Tasks', 'Resources', 'Assignments', 'ExtendedAttributes', 'OutlineCodes', 'WBSMasks', 'Views', 'Filters', 'Groups', 'Tables', 'Maps', 'Reports'])
   const defaultMethod = text(header, 'DefaultTaskEVMethod')
-  const tasks = blocks(first(xml, 'Tasks') || '', 'Task')
+  const tasks = xmlBlocks(firstXmlBlock(xml, 'Tasks') || '', 'Task')
   const assignmentCost = new Map<string, { cost: number | null; actual: number | null; remaining: number | null; baseline: number | null }>()
-  for (const a of blocks(first(xml, 'Assignments') || '', 'Assignment')) {
-    const own = strip(a, ['Baseline', 'TimephasedData', 'ExtendedAttribute'])
+  for (const a of xmlBlocks(firstXmlBlock(xml, 'Assignments') || '', 'Assignment')) {
+    const own = withoutXmlBlocks(a, ['Baseline', 'TimephasedData', 'ExtendedAttribute'])
     const uid = text(own, 'TaskUID')
     if (!uid) continue
-    const bl = blocks(a, 'Baseline').find(b => text(b, 'Number') === '0')
+    const bl = xmlBlocks(a, 'Baseline').find(b => text(b, 'Number') === '0')
     const cur = assignmentCost.get(uid) ?? { cost: null, actual: null, remaining: null, baseline: null }
     cur.cost = add(cur.cost, money(text(own, 'Cost')))
     cur.actual = add(cur.actual, money(text(own, 'ActualCost')))
@@ -314,11 +299,11 @@ export function mspCostData(content: string): CostData | null {
   const fields = { budget: false, baselineBudget: false, actualCost: false, remainingCost: false, fileBcws: false, fileBcwp: false }
   let physical = 0, pctComplete = 0
   for (const block of tasks) {
-    const own = strip(block, ['PredecessorLink', 'ExtendedAttribute', 'Baseline', 'TimephasedData'])
+    const own = withoutXmlBlocks(block, ['PredecessorLink', 'ExtendedAttribute', 'Baseline', 'TimephasedData'])
     const uid = text(own, 'UID')
     if (!uid || uid === '0' || text(own, 'OutlineLevel') === '0' || text(own, 'IsNull') === '1' || text(own, 'Summary') === '1') continue
     const asg = assignmentCost.get(uid)
-    const bl = blocks(block, 'Baseline').find(b => text(b, 'Number') === '0')
+    const bl = xmlBlocks(block, 'Baseline').find(b => text(b, 'Number') === '0')
     const cost = money(text(own, 'Cost')) ?? asg?.cost ?? null
     const actual = money(text(own, 'ActualCost')) ?? asg?.actual ?? null
     const remaining = money(text(own, 'RemainingCost')) ?? asg?.remaining ?? null
@@ -364,7 +349,8 @@ const COST_SYNONYMS: Record<CostField, string[]> = {
 }
 const COST_LOOKUP = new Map<string, CostField>()
 for (const [f, list] of Object.entries(COST_SYNONYMS) as [CostField, string[]][]) for (const s of list) COST_LOOKUP.set(s, f)
-const normH = (h: string) => h.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/%/g, 'pct').replace(/[^a-z0-9]/g, '')
+// A title is short; a longer cell is not one (and never run through the bracket patterns).
+const normH = (h: string) => h.slice(0, 200).toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/%/g, 'pct').replace(/[^a-z0-9]/g, '')
 
 /** True when a spreadsheet column header is one of the cost columns earned value reads (not the activity code). */
 export function isCostColumn(label: string): boolean {
@@ -428,22 +414,13 @@ export async function costDataFromFile(fileName: string, content: Buffer): Promi
     return sheetCostData([parseCsv((await import('./text-decode')).decodeText(content))])
   }
   if (ext === '.xlsx' || ext === '.xlsm') {
-    const ExcelJS = (await import('exceljs')).default
-    const wb = new ExcelJS.Workbook()
-    await wb.xlsx.load(content as unknown as ArrayBuffer)
+    const { openWorkbook, sheetRows } = await import('./workbook')
     const grids: Cell[][][] = []
-    wb.eachSheet(ws => {
-      const g: Cell[][] = []
-      for (let r = 1; r <= Math.min(ws.rowCount, 50000); r++) {
-        const row = ws.getRow(r)
-        const out: Cell[] = []
-        for (let c = 1; c <= Math.min(ws.columnCount, 200); c++) {
-          const v = row.getCell(c).value as unknown
-          out.push(v == null ? null : typeof v === 'object' && !(v instanceof Date) ? ((v as { result?: Cell; text?: string }).result ?? (v as { text?: string }).text ?? null) : (v as Cell))
-        }
-        g.push(out)
-      }
-      grids.push(g)
+    ;(await openWorkbook(content)).eachSheet(ws => {
+      grids.push(Array.from(sheetRows(ws), ({ cells }) => cells.map(c => {
+        const v = (c?.value ?? null) as unknown
+        return v == null ? null : typeof v === 'object' && !(v instanceof Date) ? ((v as { result?: Cell; text?: string }).result ?? (v as { text?: string }).text ?? null) : (v as Cell)
+      })))
     })
     return sheetCostData(grids)
   }

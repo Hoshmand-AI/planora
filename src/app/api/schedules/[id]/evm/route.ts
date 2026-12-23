@@ -10,6 +10,7 @@ import { exportEvmXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
 import { exportMarking } from '@/lib/export/markings'
 import { projectClassification } from '@/lib/server/classification'
+import { attachment } from '@/lib/content-disposition'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -43,7 +44,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     const classification = await projectClassification(schedule.id, auth.orgId)
     const buf = await exportEvmXlsx(evm, prov, `${schedule.name} (${schedule.version})`, trend && trend.length > 1 ? trend : null, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
     const slug = `${schedule.name}-${schedule.version}-earned-value`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'earned-value'
-    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
   return streamedJson({ basis, basisLabel: basisLabel(basis, data.editsApplied), basisNote: basisWarning(basis, data.editsApplied), evm })
 })

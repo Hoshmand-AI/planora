@@ -4,6 +4,7 @@ import { projectScope } from '@/lib/rag/scope'
 import { registerKey } from '@/lib/server/register'
 import { deletePlan, getPlan, updatePlan } from '@/lib/server/site-plans'
 import { fitPlan, parseControls, parseLevel, parseRooms, type PlanControl, type PlanRoom } from '@/lib/site/plan'
+import { readJson } from '@/lib/server/read-json'
 
 /**
  * One drawing of a level.
@@ -16,7 +17,7 @@ export const PATCH = api<{ id: string; planId: string }>({ permission: 'schedule
   const key = registerKey(schedule)
   const before = await getPlan(auth.orgId, key, params.planId)
   if (!before) throw new ApiError(404, 'No such drawing in this project.')
-  const body = await req.json().catch(() => null) as Record<string, unknown> | null
+  const body = await readJson(req).catch(() => null) as Record<string, unknown> | null
   if (!body || typeof body !== 'object') throw new ApiError(400, 'Send the changes as JSON.')
   const patch: { level?: string; rooms?: PlanRoom[]; controls?: PlanControl[]; sort?: number } = {}
   if (body.level !== undefined) { const r = parseLevel(body.level); if ('error' in r) throw new ApiError(400, r.error, 'invalid_plan'); patch.level = r.level }

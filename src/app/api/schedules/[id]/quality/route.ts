@@ -7,6 +7,7 @@ import { analyzableFromDb, basisFrom, basisLabel, basisWarning, loadScheduleData
 import { offenderDetails, offendingLinks } from '@/lib/analysis/offender-details'
 import { guidanceFor } from '@/lib/analysis/dcma-guidance'
 import { assessScheduleDcma } from '@/lib/planning/dcma-service'
+import { readJson } from '@/lib/server/read-json'
 
 /** DCMA 14-point assessment + the tool's own questions about the imported data. */
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (req, { params, auth: ctx }) => {
@@ -43,7 +44,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
 export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth: ctx }) => {
   const schedule = await getScheduleById(params.id, ctx.orgId)
   if (!schedule) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const body = await req.json().catch(() => ({}))
+  const body = await readJson(req).catch(() => ({}))
   if (typeof body.questionId !== 'string' || !['intentional', 'will_fix', 'not_an_issue'].includes(body.response)) {
     return NextResponse.json({ error: 'questionId and response (intentional | will_fix | not_an_issue) required' }, { status: 400 })
   }

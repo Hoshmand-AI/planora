@@ -23,6 +23,7 @@ import type { ProjectType } from '@/lib/planning/types'
 import { loadPlanContext, planView } from '../context'
 import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
 import { planClassification } from '@/lib/server/classification'
+import { attachment } from '@/lib/content-disposition'
 
 /** A marked XER that cannot carry its marking is refused with the reason, never sent unmarked. */
 const markXer: typeof markXerRaw = (text, marking) => {
@@ -105,5 +106,5 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   const exSummary = exceptions ? summarizeExceptions(exceptions) : null
   await audit({ action: 'plan.export', targetType: 'plan', targetId: plan.id, detail: { plan: plan.name, format, file, version: plan.version, activities: g.activities.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex'), ...(exSummary ? { exportExceptions: { records: exceptions!.records.length, total: exSummary.total, losses: exSummary.losses } } : {}) } })
-  return new NextResponse(body as BodyInit, { headers: { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, ...(exceptions ? { 'X-RunF9-Export-Exceptions': exceptionHeader(exceptions), 'X-Planora-Export-Exceptions': exceptionHeader(exceptions) } : {}) } })
+  return new NextResponse(body as BodyInit, { headers: { 'Content-Type': type, 'Content-Disposition': attachment(file), ...(exceptions ? { 'X-RunF9-Export-Exceptions': exceptionHeader(exceptions), 'X-Planora-Export-Exceptions': exceptionHeader(exceptions) } : {}) } })
 })

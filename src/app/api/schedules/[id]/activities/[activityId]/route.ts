@@ -4,6 +4,7 @@ import { audit } from '@/lib/server/audit'
 import { getScheduleById, setActivityCategory } from '@/lib/db'
 import { CANONICAL_CATEGORIES } from '@/lib/planning/types'
 import { categoryLabel } from '@/lib/semantic/taxonomy'
+import { readJson } from '@/lib/server/read-json'
 
 /**
  * Correct the category RunF9 assigned to an activity of an uploaded schedule: { category }.
@@ -13,7 +14,7 @@ import { categoryLabel } from '@/lib/semantic/taxonomy'
 export const PATCH = api<{ id: string; activityId: string }>({ permission: 'schedule.write' }, async (req, { params, auth: ctx }) => {
   const schedule = await getScheduleById(params.id, ctx.orgId)
   if (!schedule) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const body = await req.json().catch(() => ({}))
+  const body = await readJson(req).catch(() => ({}))
   const category = typeof body?.category === 'string' ? body.category : ''
   if (!(CANONICAL_CATEGORIES as readonly string[]).includes(category)) {
     return NextResponse.json({ error: `category must be one of: ${CANONICAL_CATEGORIES.join(', ')}`, code: 'invalid_category' }, { status: 400 })

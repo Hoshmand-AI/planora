@@ -6,6 +6,7 @@
 // the same CSV-injection guard as the CSV exports, so it stays text if the sheet is saved as CSV.
 
 import ExcelJS from 'exceljs'
+import { workbookBytes } from './workbook'
 import type { Activity, Relationship } from '@/lib/db'
 import type { ActivityChange, ScheduleComparison } from '@/lib/analysis/compare'
 import { describeCalendarChange } from '@/lib/analysis/compare'
@@ -130,7 +131,7 @@ export async function exportComparisonXlsx(c: ScheduleComparison, prov: Provenan
   ])
   addAnalysisSheet(wb, 'Other changes', chCols, ch(by('name', 'baseline_finish')))
   markWorkbook(wb, marking)
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }
 
 /* ─── Windows analysis ───────────────────────────────── */
@@ -152,7 +153,7 @@ export async function exportWindowsXlsx(w: WindowsAnalysis, prov: Provenance, ti
   ], w.trend as unknown as Record<string, unknown>[])
   addAnalysisSheet(wb, 'Notes', [{ header: 'Note', key: 'n', width: 140 }], w.notes.map(n => ({ n })))
   markWorkbook(wb, marking)
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }
 
 /* ─── 3-week look-ahead ──────────────────────────────── */
@@ -215,7 +216,7 @@ export async function exportLookaheadXlsx(rows: LookaheadRow[], prov: Provenance
   // The schedule first: this sheet is printed for the field. Where it came from is on the last one.
   addProvenance(wb, prov, `${days / 7}-week look-ahead — ${meta.project}`)
   markWorkbook(wb, marking)
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }
 
 /* ─── Earned value ───────────────────────────────────── */
@@ -285,5 +286,5 @@ export async function exportEvmXlsx(e: EvmAnalysis, prov: Provenance, title: str
   ], e.checks.map(c => ({ title: c.title, result: c.result.toUpperCase(), detail: c.detail, codes: c.activityCodes.join(', '), principle: c.principle })))
   addAnalysisSheet(wb, 'Notes', [{ header: 'Note', key: 'n', width: 140 }], [EVM_PRINCIPLE_NOTE, ...e.notes].map(n => ({ n })))
   markWorkbook(wb, marking)
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }

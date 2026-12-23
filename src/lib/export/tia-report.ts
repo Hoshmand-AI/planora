@@ -6,6 +6,7 @@
 // Dates are MM/DD/YYYY; impacts are calendar days (cd) and work days (wd). Pure apart from rendering.
 
 import ExcelJS from 'exceljs'
+import { workbookBytes } from './workbook'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { RESPONSIBILITY_LABELS, TIA_DISCLAIMER, type DelayEvent, type TiaResult, type TiaRun } from '@/lib/analysis/tia'
 import { lagCalendarText } from '@/lib/planning/cpm-input'
@@ -171,5 +172,5 @@ export async function exportTiaXlsx(input: TiaReportInput, prov: Provenance, mar
   sheet(wb, 'Assumptions', ['Assumption'], [...r.assumptions, ...r.validation.warnings.map(w => `Warning: ${w}`), ...r.warnings.map(w => `Warning: ${w}`)].map(a => [a]), [140])
   // CUI marking: banner and designation rows first on every sheet, banner in the print header/footer.
   if (marking) wb.worksheets.forEach(ws => { markFilledSheet(ws, marking) })
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  return workbookBytes(wb)
 }

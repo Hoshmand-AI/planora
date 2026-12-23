@@ -24,7 +24,7 @@ export class XerCutOffError extends Error {
 
 /** Columns that hold a number (hours, units, costs, percentages); anything else keeps its text. */
 const NUMBER_FIELD = /(_cnt|_qty|_cost|_pct|_per_hr|_rate|_wt|_number)$/
-const PLAIN = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i
+const PLAIN = /^[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?$/i
 
 /**
  * A number as text in plain form ("12,5" → "12.5"). `symbols` are the file's own (its currency in

@@ -12,6 +12,7 @@ import { WHERE_TO_MARK } from '@/lib/server/marking-carry'
 import { deploymentKind } from '@/lib/llm/provider'
 import { carryContractTarget } from '@/lib/server/contract-carry'
 import { loadPlanContext, planView } from '../context'
+import { readJson } from '@/lib/server/read-json'
 
 /**
  * Publish the generated schedule as a project schedule so the analyze/monitor stages
@@ -43,7 +44,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.publish' }, async (r
       }, { status: 403 })
     }
   }
-  const body = await req.json().catch(() => ({})) as { confirm?: unknown }
+  const body = await readJson(req).catch(() => ({})) as { confirm?: unknown }
   const blockers = publishBlockers(g, plan.answers)
   if (blockers.length && body?.confirm !== true) {
     return NextResponse.json({

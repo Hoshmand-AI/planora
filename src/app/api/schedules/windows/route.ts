@@ -13,6 +13,7 @@ import { loadProvenance } from '@/lib/export/provenance'
 import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
 import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { fmtDate } from '@/lib/format'
+import { attachment } from '@/lib/content-disposition'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -59,12 +60,12 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     // A CSV cannot carry CUI markings.
     if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
     const rows = windowsTableRows(w).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, WINDOWS_COLUMNS.find(c => c.key === k)?.date && typeof v === 'string' ? fmtDate(v) : v])))
-    return streamed(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
+    return streamed(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}.csv`) } })
   }
   if (format === 'xlsx') {
     const prov = await loadProvenance(auth.orgId, updates.map(d => ({ role: `${d.schedule.version}`, schedule: d.schedule, analysis: d.analysis, editsApplied: basis === 'scenario' ? d.editsApplied : 0 })), auth.settings.quality)
     const buf = await exportWindowsXlsx(w, prov, schedule.name, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
-    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
   const superseded = new Set(w.series.flatMap(p => p.superseded.map(x => x.id)))
   const perDate = new Map(w.series.map(p => [p.dataDate, p.uploads]))

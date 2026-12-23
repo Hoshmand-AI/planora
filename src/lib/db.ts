@@ -413,9 +413,9 @@ export async function createSchedule(s: Schedule, q?: Exec): Promise<Schedule> {
 }
 
 /** Store RunF9's analysis (and the numbers lists show) after a recalculation. */
-export async function updateScheduleAnalysis(id: string, orgId: string, a: { analysis: ScheduleAnalysis; projectFinish: string | null; varianceDays: number | null; criticalCount: number }): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET analysis=$3, project_finish=$4, variance_days=$5, critical_count=$6 WHERE id=$1 AND org_id=$2',
+export async function updateScheduleAnalysis(id: string, orgId: string, a: { analysis: ScheduleAnalysis; projectFinish: string | null; varianceDays: number | null; criticalCount: number }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET analysis=$3, project_finish=$4, variance_days=$5, critical_count=$6 WHERE id=$1 AND org_id=$2',
     [id, orgId, JSON.stringify(a.analysis), a.projectFinish, a.varianceDays, a.criticalCount])
 }
 
@@ -438,20 +438,20 @@ export async function setScheduleImportExceptions(id: string, orgId: string, rep
 }
 
 /** Designate (or clear, with null) the schedule's contract/finish milestone. */
-export async function setScheduleFinishMilestone(id: string, orgId: string, finishMilestoneId: string | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET finish_milestone_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, finishMilestoneId])
+export async function setScheduleFinishMilestone(id: string, orgId: string, finishMilestoneId: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET finish_milestone_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, finishMilestoneId])
 }
 
 /** Set (or clear, with null) the required date of the contract milestone entered in RunF9. */
-export async function setScheduleRequiredFinish(id: string, orgId: string, requiredFinish: string | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET required_finish=$3 WHERE id=$1 AND org_id=$2', [id, orgId, requiredFinish])
+export async function setScheduleRequiredFinish(id: string, orgId: string, requiredFinish: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET required_finish=$3 WHERE id=$1 AND org_id=$2', [id, orgId, requiredFinish])
 }
 
-export async function setScheduleInHistory(id: string, orgId: string, inHistory: boolean): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET in_history=$3 WHERE id=$1 AND org_id=$2', [id, orgId, inHistory])
+export async function setScheduleInHistory(id: string, orgId: string, inHistory: boolean, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET in_history=$3 WHERE id=$1 AND org_id=$2', [id, orgId, inHistory])
 }
 
 /** Upload metadata set after the row is created (origin, classification, RunF9 re-import, history override). */
@@ -469,15 +469,15 @@ export async function updateScheduleMeta(id: string, orgId: string, m: { classif
 }
 
 /** Set (or clear, with null) the data date of an upload whose file has none. */
-export async function setScheduleDataDate(id: string, orgId: string, dataDate: string | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET data_date=$3, data_date_entered=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, dataDate])
+export async function setScheduleDataDate(id: string, orgId: string, dataDate: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET data_date=$3, data_date_entered=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, dataDate])
 }
 
 /** Relabel an upload (its version label, e.g. "Update 3" or "Baseline"). */
-export async function setScheduleVersion(id: string, orgId: string, version: string): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET version=$3, version_typed=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, version])
+export async function setScheduleVersion(id: string, orgId: string, version: string, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET version=$3, version_typed=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, version])
 }
 
 /**
@@ -568,10 +568,10 @@ export async function getScheduleFileMeta(scheduleId: string, orgId: string): Pr
   return r ? { fileName: String(r.file_name), sha256: String(r.sha256) } : undefined
 }
 
-export async function updateScheduleProfile(id: string, orgId: string, p: { projectType?: string | null; region?: string | null; grossSqft?: number | null }): Promise<void> {
-  await initSchema()
+export async function updateScheduleProfile(id: string, orgId: string, p: { projectType?: string | null; region?: string | null; grossSqft?: number | null }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   // A key that is present is written, null included (that clears the tag); a key that is absent is left alone.
-  await query('UPDATE schedules SET project_type=CASE WHEN $6 THEN $3 ELSE project_type END, region=CASE WHEN $7 THEN $4 ELSE region END, gross_sqft=CASE WHEN $8 THEN $5 ELSE gross_sqft END WHERE id=$1 AND org_id=$2',
+  await (q ?? query)('UPDATE schedules SET project_type=CASE WHEN $6 THEN $3 ELSE project_type END, region=CASE WHEN $7 THEN $4 ELSE region END, gross_sqft=CASE WHEN $8 THEN $5 ELSE gross_sqft END WHERE id=$1 AND org_id=$2',
     [id, orgId, p.projectType ?? null, p.region ?? null, p.grossSqft ?? null, p.projectType !== undefined, p.region !== undefined, p.grossSqft !== undefined])
 }
 
@@ -841,7 +841,7 @@ export async function getOrgHistory(orgId: string, excludeScheduleId?: string): 
            a.baseline_start, a.baseline_finish, a.actual_start, a.actual_finish
     FROM activities a JOIN schedules s ON s.id = a.schedule_id
     WHERE s.org_id = $1 AND s.id = ANY($2::text[])
-      AND a.category IS NOT NULL AND a.category <> 'other' AND a.activity_type = 'task'`, [orgId, selection.included])
+      AND a.category IS NOT NULL AND a.category <> 'other' AND a.activity_type = 'task' ORDER BY a.schedule_id, a.id`, [orgId, selection.included])
   const cal = await query(`SELECT id, calendars FROM schedules WHERE org_id=$1 AND id = ANY($2::text[])`, [orgId, selection.included])
   return {
     rows: res.rows.map(r => ({
@@ -1074,7 +1074,6 @@ export async function getChatMessagesForUser(userId: string): Promise<ChatMessag
   return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, userId: row.user_id, role: row.role, content: row.content, createdAt: row.created_at }))
 }
 
-/** Everything the organization has stored in RunF9, as one JSON document (data portability). */
 /** The organization row for an export file, without the stored sign-in secret (even encrypted, it does not belong in a file). */
 function exportableOrg<T>(org: T): T {
   const o = org as unknown as { sso?: Record<string, unknown> | null } | null | undefined
@@ -1084,6 +1083,10 @@ function exportableOrg<T>(org: T): T {
   return { ...(o as object), sso } as unknown as T
 }
 
+/**
+ * Everything the organization has stored in RunF9, as one JSON document (data portability). Left out on purpose: secrets
+ * and their hashes, and the bytes of files (each is listed with its SHA-256 and downloaded from its own page).
+ */
 export async function exportOrganization(orgId: string) {
   await initSchema()
   const org = await getOrganization(orgId)
@@ -1092,13 +1095,14 @@ export async function exportOrganization(orgId: string) {
   const schedules = await getSchedules(orgId)
   const scheduleData = []
   for (const s of schedules) {
-    const [activities, relationships, responses, chats, edits, riskInputs, review] = await Promise.all([
-      getActivities(s.id), getRelationships(s.id), getDataQuestionResponses(s.id),
+    const [activities, relationships, wbsNodes, responses, chats, edits, riskInputs, review, originalFile] = await Promise.all([
+      getActivities(s.id), getRelationships(s.id), getScheduleWbs(s.id, orgId), getDataQuestionResponses(s.id),
       query('SELECT * FROM chat_messages WHERE schedule_id=$1 ORDER BY created_at', [s.id]).then(r => r.rows.map(m => ({ id: m.id, userId: m.user_id, role: m.role, content: m.content, createdAt: m.created_at }))),
       getScheduleEdits(s.id, orgId), getScheduleRiskInputs(s.id, orgId), getReviewState(s.id, orgId),
+      query('SELECT file_name, sha256, size_bytes, created_at FROM schedule_files WHERE schedule_id=$1 AND org_id=$2', [s.id, orgId]).then(r => r.rows[0] ?? null),
     ])
     const timeImpact = await import('./tia-db').then(m => m.exportTimeImpact(s.id, orgId))
-    scheduleData.push({ ...s, activities, relationships, dataQuestionResponses: responses, askAiMessages: chats, editsInRunF9: edits, riskInputs, reviewDispositions: review.items, submissionReview: review.submission, timeImpact })
+    scheduleData.push({ ...s, activities, relationships, wbsNodes, originalFile, dataQuestionResponses: responses, askAiMessages: chats, editsInRunF9: edits, riskInputs, reviewDispositions: review.items, submissionReview: review.submission, timeImpact })
   }
   const audit = (await query('SELECT * FROM audit_events WHERE org_id=$1 ORDER BY seq', [orgId])).rows
   const standardsRuns = (await query('SELECT * FROM standards_runs WHERE org_id=$1 ORDER BY created_at', [orgId])).rows
@@ -1120,7 +1124,22 @@ export async function exportOrganization(orgId: string) {
   // Feedback members sent to the RunF9 team.
   const { exportFeedback } = await import('@/lib/server/feedback')
   const feedback = await exportFeedback(orgId)
-  return { format: 'runf9-org-export', formatVersion: 1, exportedAt: new Date().toISOString(), organization: exportableOrg(org), members, plans, schedules: scheduleData, standardsRuns, projectDocuments, projectRegister, siteCaptures, sitePlans, programs, feedback, retrievalLog, auditEvents: audit }
+  // How the organization is set up: who may see what, chosen baselines, and what is connected (never a secret or its hash).
+  const rows = async (sql: string) => (await query(sql, [orgId])).rows
+  const setup = {
+    workspaces: await rows('SELECT id, name, walled, created_by, created_at FROM workspaces WHERE org_id=$1 ORDER BY created_at'),
+    workspaceMembers: await rows('SELECT workspace_id, user_id, added_by, added_at FROM workspace_members WHERE org_id=$1 ORDER BY added_at'),
+    projectBaselines: await rows('SELECT project_key, baseline_schedule_id, comparison_schedule_id, updated_by, updated_at FROM project_schedule_roles WHERE org_id=$1 ORDER BY project_key'),
+    briefSubscriptions: await rows('SELECT user_id, project_key, schedule_id, audience, created_at, last_sent_on FROM brief_subscriptions WHERE org_id=$1 ORDER BY created_at'),
+    invitations: await rows('SELECT id, email, role, invited_by, created_at, expires_at, accepted_at, revoked_at FROM invitations WHERE org_id=$1 ORDER BY created_at'),
+    apiKeys: await rows('SELECT id, name, prefix, role, created_by, created_at, expires_at, last_used_at, revoked_at FROM api_keys WHERE org_id=$1 ORDER BY created_at'),
+    scimTokens: await rows('SELECT id, name, prefix, created_by, created_at, last_used_at, revoked_at FROM scim_tokens WHERE org_id=$1 ORDER BY created_at'),
+    webhooks: await rows('SELECT id, url, events, created_by, created_at, disabled_at, last_delivery_at, last_status FROM webhooks WHERE org_id=$1 ORDER BY created_at'),
+    projectInboxes: await rows('SELECT id, project_key, schedule_id, name, prefix, created_by, created_at, last_used_at, received_count, revoked_at FROM project_inboxes WHERE org_id=$1 ORDER BY created_at'),
+    projectMailboxes: await rows('SELECT id, project_key, schedule_id, provider, address, folder_name, created_by, created_at, last_sync_at, last_status, received_count, revoked_at FROM project_mailboxes WHERE org_id=$1 ORDER BY created_at'),
+    storageConnections: await rows('SELECT id, provider, name, config, can_read, can_write, created_by, created_at, deleted_at FROM storage_connections WHERE org_id=$1 ORDER BY created_at'),
+  }
+  return { format: 'runf9-org-export', formatVersion: 1, exportedAt: new Date().toISOString(), organization: exportableOrg(org), members, plans, schedules: scheduleData, standardsRuns, projectDocuments, projectRegister, siteCaptures, sitePlans, programs, feedback, retrievalLog, ...setup, auditEvents: audit }
 }
 
 /**

@@ -8,13 +8,14 @@ import { loadFirmHistory } from '@/lib/planning/service'
 import { historyForPlan } from '@/lib/planning/history'
 import type { ProjectType } from '@/lib/planning/types'
 import { loadPlanContext, planView } from '../context'
+import { readJson } from '@/lib/server/read-json'
 
 /** Apply one modeled recovery option: { optionId } */
 export const POST = api<{ id: string }>({ permission: 'plan.write' }, async (req, { params, auth }) => {
   const r = await loadPlanContext(req, params.id, auth)
   const { plan, ctx } = r
   if (!plan.generated) return NextResponse.json({ error: 'Generate the schedule first.' }, { status: 400 })
-  const { optionId } = await req.json().catch(() => ({}))
+  const { optionId } = await readJson(req).catch(() => ({}))
   // history.use = No: firm history shapes neither the recovery options nor the regenerated schedule.
   const history = historyForPlan(await loadFirmHistory(ctx.orgId, plan.answers['project.type']?.value as ProjectType), plan.answers)
   const rec = recoveryPlan(plan.generated, plan.answers, history)

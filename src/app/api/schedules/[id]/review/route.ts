@@ -3,6 +3,7 @@ import { api } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { getReviewState, getScheduleById, saveReviewDisposition, saveSubmissionReview } from '@/lib/db'
 import { parseReviewInput } from '@/lib/analysis/review'
+import { readJson } from '@/lib/server/read-json'
 
 /** The reviewer dispositions recorded on an uploaded submission. */
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (_req, { params, auth }) => {
@@ -21,7 +22,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.review' }, async (re
   const schedule = await getScheduleById(params.id, auth.orgId)
   if (!schedule) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (schedule.sourceType === 'generated') return NextResponse.json({ error: 'Schedules built in RunF9 are reviewed on the plan (Build → Review), not as a submission.' }, { status: 400 })
-  const parsed = parseReviewInput(await req.json().catch(() => ({})))
+  const parsed = parseReviewInput(await readJson(req).catch(() => ({})))
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
   const v = parsed.value
   // Separation of duties is visible in the record: the audit entry says whether the reviewer uploaded it.
