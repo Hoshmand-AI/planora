@@ -129,7 +129,7 @@ export function levelingNetworkOf(data: Loaded, resources: ResourceData | null):
   // The finish milestone is reported even without a required date.
   if (target?.milestoneId && !milestones.some(m => m.id === target.milestoneId) && byId.has(target.milestoneId)) {
     const a = byId.get(target.milestoneId)!
-    milestones.unshift({ id: a.id, code: a.activityId, name: a.name, required: target.date })
+    milestones.unshift({ id: a.id, code: a.activityId, name: a.name, required: target.project ? null : target.date })
   }
   return uploadedLevelingNetwork(net, resources, milestones)
 }

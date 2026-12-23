@@ -14,7 +14,7 @@ export const GET = api<{ id: string }>({ permission: 'read' }, async (_req, { pa
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const logic = data.analysis.logicDates ?? {}
   const finishOf = (a: (typeof data.activities)[number]) => a.actualFinish || logic[a.id]?.finish || a.earlyFinish
-  const auto = pickFinishMilestone(data.activities, new Set(data.relationships.map(r => r.predecessorId)), finishOf, null)
+  const auto = pickFinishMilestone(data.activities, data.relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), finishOf, null)
   const options = data.activities.filter(a => a.activityType === 'milestone' || a.activityType === 'task')
     .sort((a, b) => Number(b.activityType === 'milestone') - Number(a.activityType === 'milestone') || (finishOf(b) ?? '').localeCompare(finishOf(a) ?? ''))
     .map(a => ({ code: a.activityId, name: a.name, milestone: a.activityType === 'milestone', finish: finishOf(a)?.slice(0, 10) ?? null }))

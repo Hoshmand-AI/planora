@@ -30,7 +30,8 @@ import { analyzeSchedule, type ScheduleAnalysis } from '@/lib/analysis/schedule-
 import { fmtDate } from '@/lib/format'
 
 // 2: the CPM's late dates, FF leads and work with only SS / SF successors were corrected, and schedules can run to the minute.
-export const TIA_ENGINE = 'runf9-tia/2'
+// 3: a Must Finish By is held against the project finish, no longer against the contract milestone when work follows it.
+export const TIA_ENGINE = 'runf9-tia/3'
 
 export const RESPONSIBILITIES = ['owner', 'contractor', 'third_party', 'force_majeure', 'unassigned'] as const
 export type Responsibility = typeof RESPONSIBILITIES[number]
@@ -533,7 +534,9 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     return { result: r, before: null, after: null }
   }
   const target = contractTarget(before.analysis)
-  const contractMilestone = fmBefore && target ? { id: fmBefore.id, code: fmBefore.code, name: fmBefore.name, date: target.date, dateSource: target.dateSource, designated: target.designated } : null
+  // A Must Finish By is the project's date when work follows the milestone: it is held against the project finish, below.
+  const own = target && !target.project ? target : null
+  const contractMilestone = fmBefore && target ? { id: fmBefore.id, code: fmBefore.code, name: fmBefore.name, date: own?.date ?? null, dateSource: own?.dateSource ?? null, designated: target.designated } : null
 
   // Project finish (all work).
   const defCal = calOf(defCalId)
@@ -555,8 +558,8 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     const cal = calOf(a.calendarId)
     const isContract = a.id === fmBefore?.id
     const limit = finishLimitOf(a), k = limit && { date: limit.date.slice(0, 10), src: `${a.activityId} ${limit.type} constraint` }
-    const contractDate = isContract ? target?.date ?? null : k?.date ?? null
-    const contractSource = isContract ? target?.dateSource ?? null : k?.src ?? null
+    const contractDate = isContract ? own?.date ?? null : k?.date ?? null
+    const contractSource = isContract ? own?.dateSource ?? null : k?.src ?? null
     return {
       id: a.id, code: a.activityId, name: a.name, kind: isContract ? 'contract' : k ? 'interim' : 'milestone',
       contractDate, contractSource, calendar: cal.name, constraint: constraintText(a),
@@ -638,7 +641,7 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
       ? `Mandatory constraints (MSO/MFO) are honoured as scheduled and relaxed for the logic-driven dates; ${mand} overrule${mand === 1 ? 's' : ''} logic in this update, so both dates are reported.`
       : 'Mandatory constraints (MSO/MFO), when present, are honoured as scheduled and relaxed for the logic-driven dates; both are reported.',
     net.mustFinishBy ? `Float is measured against the required finish (Must Finish By) ${fmtDate(net.mustFinishBy)}.` : 'Float is measured against the project finish (no Must Finish By date).',
-    contractMilestone ? `Contract milestone: ${contractMilestone.code} ${contractMilestone.name}${contractMilestone.designated ? ' (designated)' : ' (picked automatically)'}${contractMilestone.date ? `, to be met by ${fmtDate(contractMilestone.date)} (${contractMilestone.dateSource})` : ', no contract date'}.` : 'No contract milestone was identified; the project finish is measured.',
+    contractMilestone ? `Contract milestone: ${contractMilestone.code} ${contractMilestone.name}${contractMilestone.designated ? ' (designated)' : ' (picked automatically)'}${contractMilestone.date ? `, to be met by ${fmtDate(contractMilestone.date)} (${contractMilestone.dateSource})` : target?.project ? `. The required finish ${fmtDate(target.date)} (${target.dateSource}) is the project's and is measured on the project finish` : ', no contract date'}.` : 'No contract milestone was identified; the project finish is measured.',
     'Impacts are after minus before, in calendar days (cd) and in work days (wd) of the milestone\'s calendar; + means later.',
   ]
 
@@ -652,6 +655,7 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     if (cm.impactCd.scheduled === 0 && (cm.impactCd.logic ?? 0) > 0) findings.push(`${cm.code}'s scheduled date does not move because a mandatory constraint holds it; the logic-driven date moves ${cm.impactCd.logic} cd.`)
   }
   findings.push(`Project finish (logic-driven): ${fmtDate(pfB.logic)} → ${fmtDate(pfA.logic)} (${signed(projectFinish.impactCd.logic)} cd, ${signed(projectFinish.impactWd.logic)} wd on ${defCal.name}).`)
+  if (target?.project) findings.push(`Against the required finish ${fmtDate(target.date)} (${target.dateSource}), the project finish is ${signed(calDays(target.date, pfB.logic))} cd before and ${signed(calDays(target.date, pfA.logic))} cd after insertion (+ = late).`)
   findings.push(fragnetOnPath.length ? `Fragnet activities on the driving path to ${drivingPath.target ?? 'the project finish'} after insertion: ${fragnetOnPath.join(', ')}.` : `No fragnet activity is on the driving path to ${drivingPath.target ?? 'the project finish'} after insertion.`)
   const moved = milestones.filter(m => m.kind !== 'contract' && (m.impactCd.logic ?? 0) !== 0)
   if (moved.length) findings.push(`Other milestones that move: ${moved.map(m => `${m.code} ${signed(m.impactCd.logic)} cd`).join(', ')}.`)

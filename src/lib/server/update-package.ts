@@ -6,6 +6,7 @@ import { createHash } from 'crypto'
 import type { AuthContext } from '@/lib/auth'
 import { getScheduleFile } from '@/lib/db'
 import { fmtDate } from '@/lib/format'
+import { finishPosition } from '@/lib/analysis/finish-position'
 import type { LoadedUpdate } from '@/lib/planning/compare-service'
 import { comparePair } from '@/lib/planning/compare-service'
 import { assessScheduleDcma } from '@/lib/planning/dcma-service'
@@ -82,7 +83,7 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
   }
 
   const cover = await renderDocument('pdf', packageCover({
-    project: schedule.name, version: schedule.version, dataDate: schedule.dataDate, forecastFinish: analysis.forecastFinish,
+    project: schedule.name, version: schedule.version, dataDate: schedule.dataDate, finish: finishPosition(analysis),
     previous: prev ? `${prev.schedule.version}${prev.schedule.dataDate ? `, data date ${fmtDate(prev.schedule.dataDate)}` : ''}` : null, prov, files, notes,
   }), { title: `Schedule update package — ${title}`, marking, prepared })
   entries.unshift({ name: `1-${slug}-cover.pdf`, data: cover.body })

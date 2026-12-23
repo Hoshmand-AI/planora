@@ -53,6 +53,6 @@ export async function loadChangeImpact(scheduleId: string, orgId: string, now = 
     if (startDays || finishDays) moved.push({ id: a.id, code: a.activityId, name: a.name, startDays, finishDays })
   }
   moved.sort((x, y) => Math.abs(y.finishDays) - Math.abs(x.finishDays) || Math.abs(y.startDays) - Math.abs(x.startDays))
-  const f0 = finishPosition(submitted.analysis).forecast, f1 = finishPosition(data.analysis).forecast
+  const f0 = finishPosition(submitted.analysis).lead?.date, f1 = finishPosition(data.analysis).lead?.date
   return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.slice(0, MAX_MOVED), movedCount: moved.length, finishMovedDays: f0 && f1 ? diff(f0, f1) : null }
 }

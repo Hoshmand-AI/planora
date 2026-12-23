@@ -9,9 +9,12 @@
 //   3. other activities with no successors: milestones (P6 finish milestones over start milestones),
 //      finish-constrained first
 // Interim milestones (dry-in, topping out, enclosure, mobilization, NTP...) are never preferred over a
-// completion milestone, whatever constraint they carry. Ties go to the milestone whose second constraint limits its
-// finish, then to the latest forecast. A second constraint decides nothing else: on ordinary P6 tasks they are common,
-// and so are open ends, so an open-ended task with one must not replace the finish milestone.
+// completion milestone, whatever constraint they carry. Ties (Tower A, Tower B and Project Substantial Completion score
+// the same) go to the milestone the logic puts after the others, then to one named for the whole project, then to one
+// whose second constraint limits its finish, then to the latest forecast. The latest date alone would tie the project's
+// milestone with its latest tower and change towers from one update to the next. A second constraint decides nothing
+// else: on ordinary P6 tasks they are common, and so are open ends, so an open-ended task with one must not replace the
+// finish milestone.
 
 export interface FinishCandidate {
   id: string
@@ -27,6 +30,8 @@ export interface FinishCandidate {
   /** Forecast (or actual) finish, ISO */
   finish: string | null
 }
+
+export interface FinishLink { from: string; to: string }
 
 export const FINISH_CONSTRAINTS = new Set(['MFO', 'FO', 'FNLT'])
 /** Contract completion: the date the contract usually measures (and liquidated damages run from) */
@@ -71,7 +76,27 @@ const heldBySecond = (c: FinishCandidate) => {
   return c.isMilestone && !FINISH_CONSTRAINTS.has(first) && !['MSO', 'MANDSTART'].includes(first) && FINISH_CONSTRAINTS.has(normalizeConstraint(c.constraint2Type))
 }
 
-export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], designated?: string | null): { pick: T; designated: boolean } | null {
+const WHOLE = /\b(project|contract|overall|entire)\b/i
+const PART = /\b(tower|building|bldg|block|wing|area|zone|sector|phase|stage|section|segment|level|floor|unit|parcel|lot|package)\b/i
+/** Named for the whole project, not for one tower, phase or area of it. */
+const wholeProject = (name: string) => WHOLE.test(name) && !PART.test(name)
+
+/** Of these tied candidates, the ones the logic puts after another of them and before none. */
+function downstreamOf(tied: FinishCandidate[], links: FinishLink[]): Set<string> {
+  const ids = new Set(tied.map(c => c.id))
+  const reached = (from: 'from' | 'to', to: 'from' | 'to') => {
+    const next = new Map<string, string[]>()
+    for (const l of links) { const x = next.get(l[from]); if (x) x.push(l[to]); else next.set(l[from], [l[to]]) }
+    const seen = new Set<string>(), stack = [...ids].flatMap(id => next.get(id) ?? [])
+    while (stack.length) { const id = stack.pop()!; if (seen.has(id)) continue; seen.add(id); stack.push(...(next.get(id) ?? [])) }
+    return seen
+  }
+  const after = reached('from', 'to'), before = reached('to', 'from')
+  return new Set([...ids].filter(id => after.has(id) && !before.has(id)))
+}
+
+/** `links` (predecessor -> successor, by candidate id) decide between milestones that are otherwise alike. */
+export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], designated?: string | null, links: FinishLink[] = []): { pick: T; designated: boolean } | null {
   if (designated) {
     const d = designated.trim()
     const hit = cands.find(c => c.id === d) ?? cands.find(c => c.code === d) ?? cands.find(c => c.code.toLowerCase() === d.toLowerCase())
@@ -79,6 +104,10 @@ export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], desig
   }
   const scored = cands.map(c => ({ c, s: finishScore(c) })).filter((x): x is { c: T; s: number } => x.s !== null)
   if (!scored.length) return null
-  scored.sort((x, y) => y.s - x.s || Number(heldBySecond(y.c)) - Number(heldBySecond(x.c)) || (y.c.finish || '').localeCompare(x.c.finish || ''))
-  return { pick: scored[0].c, designated: false }
+  const best = scored.reduce((m, x) => Math.max(m, x.s), -Infinity)
+  const tied = scored.filter(x => x.s === best).map(x => x.c)
+  const last = tied.length > 1 && links.length ? downstreamOf(tied, links) : new Set<string>()
+  tied.sort((x, y) => Number(last.has(y.id)) - Number(last.has(x.id)) || Number(wholeProject(y.name)) - Number(wholeProject(x.name))
+    || Number(heldBySecond(y)) - Number(heldBySecond(x)) || (y.finish || '').localeCompare(x.finish || ''))
+  return { pick: tied[0], designated: false }
 }

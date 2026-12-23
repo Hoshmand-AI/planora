@@ -6,7 +6,8 @@ import type { Plan, Schedule } from '@/lib/db'
 import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
 import { planFinish } from './published'
-import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
+import { finishPosition, finishWho, measuredName, type FinishPosition } from '@/lib/analysis/finish-position'
+import { STALE_DATA_DATE_DAYS } from '@/lib/analysis/data-age'
 import { fmtDates } from '@/lib/format'
 import { PLAN_SAMPLE_NAME, isSampleKey } from './sample-key'
 
@@ -19,12 +20,13 @@ export interface PortfolioRow {
   name: string
   /** Where to open it in the app */
   href: string
-  /** Forecast finish of the measured milestone, else of the project */
+  /** Forecast finish held against `required`: the contract milestone's, or the last activity's for a Must Finish By (finish-position.ts) */
   finish: string | null
-  /** The milestone `finish` belongs to, when the last activity finishes on another day; null = the project finish */
+  /** The activity `finish` belongs to, when the milestone and the last activity finish on different days */
   finishOf?: string | null
-  /** Finish of the last activity, when it is not `finish` */
-  projectFinish?: string | null
+  /** The other of those two dates, and whose it is */
+  otherFinish?: string | null
+  otherOf?: string | null
   required: string | null
   /** Calendar days after the required date (positive = late) */
   gapDays: number | null
@@ -80,8 +82,11 @@ const days = (a: string, b: string) => Math.round((Date.parse(b.slice(0, 10)) - 
 const us = (x: string) => `${x.slice(5, 7)}/${x.slice(8, 10)}/${x.slice(0, 4)}`
 /** Plans not touched in this many days are flagged as stale. */
 export const STALE_PLAN_DAYS = 30
-/** An uploaded schedule whose data date is older than this needs a status update. */
-export const STALE_DATA_DATE_DAYS = 45
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+/** Whose date each of a row's two finishes is, when there are two. */
+const finishNames = (pos: FinishPosition | null): Pick<PortfolioRow, 'finishOf' | 'otherFinish' | 'otherOf'> => pos?.lead && pos.beside
+  ? { finishOf: measuredName(pos.lead.activity ?? pos.lastActivity), otherFinish: pos.beside.date, otherOf: finishWho(pos.beside) } : { finishOf: null, otherFinish: null, otherOf: null }
 
 function statusOf(alerts: PortfolioAlert[], started: boolean): PortfolioRow['status'] {
   if (!started) return 'not_started'
@@ -97,14 +102,13 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
   const elic = elicit({ answers: p.answers }, { extraQuestions: p.extraQuestions, today })
   // The same milestone, dates and days as the Overview of the published schedule (published.ts).
   const pos = planFinish(g, published)
-  const finish = pos?.forecast ?? null
+  const finish = pos?.lead?.date ?? null
   const required = pos?.required?.date ?? g?.mustFinishBy ?? null
   const gapDays = pos?.daysLate ?? null
   if (!g) {
     alerts.push({ code: 'not_generated', severity: 'info', text: `Interview ${elic.readiness}% complete; no schedule generated yet.` })
   } else {
-    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.separate && pos.measured ? `${measuredName(pos.measured)} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
-    else if (pos?.lastAfterRequired) alerts.push({ code: 'last_late', severity: 'error', text: `The last activity${pos.lastActivity ? `, ${measuredName(pos.lastActivity)},` : ''} finishes ${us(pos.projectFinish!)}, ${pos.lastAfterRequired} ${pos.lastAfterRequired === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
+    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.beside && pos.lead ? `${cap(finishWho(pos.lead))} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
     const late = scheduleDateChecks(g).filter(c => c.severity === 'error')
     if (late.length) alerts.push({ code: 'milestone_late', severity: 'error', text: `${late.length} milestone target${late.length > 1 ? 's are' : ' is'} forecast late.` })
     const near = Object.values(g.cpm?.times || {}).filter(t => t.totalFloat > 0 && t.totalFloat <= 5).length
@@ -123,7 +127,7 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
   if (idle > STALE_PLAN_DAYS) alerts.push({ code: 'stale', severity: 'warning', text: `Not updated for ${idle} days.` })
   return {
     kind: 'plan', id: p.id, name: p.name, href: `/dashboard/plan/${p.id}`, finish, required, gapDays, readiness: elic.readiness,
-    finishOf: pos?.separate && pos.measured ? measuredName(pos.measured) : null, projectFinish: pos?.separate ? pos.projectFinish : null,
+    ...finishNames(pos),
     updatedAt: isNaN(updated.getTime()) ? p.updatedAt : updated.toISOString(), status: statusOf(alerts, !!g), alerts,
     title: p.name, source: 'built', version: null, start: g?.projectStart ?? null, percentComplete: g ? 0 : null,
     activities: g ? g.activities.length : null, critical: g?.cpm ? Object.values(g.cpm.times).filter(t => t.critical).length : null,
@@ -151,14 +155,14 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     if (age > STALE_DATA_DATE_DAYS && s.percentComplete < 100 && an?.status !== 'complete') alerts.push({ code: 'stale_status', severity: 'warning', text: `Data date ${us(s.dataDate)} is ${age} days old; a status update is overdue.` })
   }
   if (s.warnings.length) alerts.push({ code: 'import_warnings', severity: 'info', text: `${s.warnings.length} import warning${s.warnings.length > 1 ? 's' : ''}.` })
-  // The milestone's forecast beside the milestone's required date and variance, never the last activity's (finish-position.ts).
+  // The forecast that the required date is held against, named; the variance is the contract milestone's (finish-position.ts).
   const pos = an ? finishPosition(an) : null
-  const finish = pos ? pos.forecast ?? s.projectFinish : s.projectFinish
+  const finish = pos ? pos.lead?.date ?? s.projectFinish : s.projectFinish
   // Exactly the analysis status (the overview badge); 'not_started' = not analyzed yet.
   const status: PortfolioRow['status'] = an ? an.status : 'not_started'
   return {
     kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: pos?.required?.date ?? null,
-    finishOf: pos?.separate && pos.measured ? measuredName(pos.measured) : null, projectFinish: pos?.separate ? pos.projectFinish : null,
+    ...finishNames(pos),
     gapDays: v, readiness: null, updatedAt: isNaN(Date.parse(s.uploadedAt)) ? s.uploadedAt : new Date(s.uploadedAt).toISOString(), status, alerts,
     updates, dataDate: s.dataDate, varianceBasis: an ? fmtDates([an.baseline?.header ? `${an.baseline.header}.` : '', an.varianceBasis].filter(Boolean).join(' ')) || null : null,
     title: s.name, source: 'uploaded', version: s.version || null, start: s.projectStart, percentComplete: Number.isFinite(s.percentComplete) ? s.percentComplete : null,

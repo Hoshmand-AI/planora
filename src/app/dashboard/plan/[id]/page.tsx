@@ -249,9 +249,9 @@ function Plan() {
   // The same milestone, dates and days as the Overview of the published schedule and the Projects row.
   const pos = view.finish
   const missed = Math.max(0, pos?.daysLate ?? 0)
-  // The milestone meets the date but the work after it does not: the last activity is what is late.
-  const lateDays = missed || (pos?.lastAfterRequired ?? 0)
-  const finishName = pos?.separate && pos.measured ? pos.measured.name : null
+  // The date the interview asks for is the project's, so the last activity must meet it; a date typed on the Overview is the milestone's.
+  const lead = pos?.lead ?? null, beside = pos?.beside ?? null
+  const finishName = beside && lead ? lead.activity?.name ?? 'the last activity' : null
   const required = pos?.required?.date ?? null
   const failing = ev ? ev.dcma.checks.filter(c => c.result === 'fail').length : 0
   const openDecisions = view.guidance.filter(x => !x.decision).length
@@ -276,27 +276,26 @@ function Plan() {
     : !g ? (ad.enoughToBuild
       ? { mood: 'waiting', text: 'Ready to build: nothing left would move your finish much', onClick: () => goTab('interview') }
       : { mood: 'waiting', text: `${plural(ad.remainingThatMatter, 'question')} could still move your finish — answer what you can, then build`, onClick: () => goTab('interview') })
-    : lateDays > 0 ? { mood: 'worried', text: missed ? <>{plural(missed, 'day')} late: {finishName ?? 'forecast'} {fmtDate(pos?.forecast)}, required {fmtDate(required)}</>
-      : <>The last activity finishes {fmtDate(pos?.projectFinish)}, {plural(lateDays, 'day')} after the required {fmtDate(required)}</>, action: recoveryCount ? `${plural(recoveryCount, 'way')} to recover` : view.recovery ? 'See your options' : 'See the evaluation', onClick: view.recovery ? goRecovery : goEvaluation, hasFinish: true }
+    : missed > 0 ? { mood: 'worried', text: <>{plural(missed, 'day')} late: {finishName ?? 'forecast'} {fmtDate(lead?.date)}, required {fmtDate(required)}</>, action: recoveryCount ? `${plural(recoveryCount, 'way')} to recover` : view.recovery ? 'See your options' : 'See the evaluation', onClick: view.recovery ? goRecovery : goEvaluation, hasFinish: true }
     : !ad.enoughToBuild && ad.remainingThatMatter > 0 ? { mood: 'waiting', text: `${plural(ad.remainingThatMatter, 'question')} could still move your finish`, onClick: () => goTab('interview') }
     : openDecisions > 0 ? { mood: 'waiting', text: `On track — ${plural(openDecisions, 'quality check')} could use your decision`, onClick: goEvaluation }
-    : { mood: 'done', text: required ? <>On track: {finishName ?? 'forecast finish'} {fmtDate(pos?.forecast)}, {pos?.daysLate === 0 ? 'the required date' : <>before the required {fmtDate(required)}</>}</> : <>Schedule built: {finishName ?? 'forecast finish'} {fmtDate(pos?.forecast)}</>, hasFinish: true }
+    : { mood: 'done', text: required ? <>On track: {finishName ?? 'forecast finish'} {fmtDate(lead?.date)}, {pos?.daysLate === 0 ? 'the required date' : <>before the required {fmtDate(required)}</>}</> : <>Schedule built: {finishName ?? 'forecast finish'} {fmtDate(lead?.date)}</>, hasFinish: true }
 
   const aiLabel = llm.mode === 'cloud' ? 'Cloud AI' : llm.mode === 'local' ? 'On-prem AI' : 'Rules only'
   const numbers: NumberRow[] = [
     { key: 'questions', label: 'Questions that matter', value: ad.enoughToBuild ? 'none left' : String(ad.remainingThatMatter),
       explain: `Open interview questions whose answer could still move the finish by ${ad.thresholdDays} days or more. Answer them, then rebuild; your overrides are kept.`, go: { label: 'Interview', onClick: () => goTab('interview') } },
-    ...(g?.cpm ? [{ key: 'finish', label: finishName ?? 'Finish', value: fmtDate(pos?.forecast ?? g.cpm.projectFinish),
-      explain: finishName ? `The forecast for ${pos!.measured!.code} ${finishName}, the milestone the finish is measured on, if every activity takes its planned duration.` : 'The critical-path finish if every activity takes its planned duration.', go: { label: 'Schedule', onClick: () => goTab('schedule') } }] : []),
-    ...(pos?.separate ? [{ key: 'last', label: 'Last activity', value: fmtDate(pos.projectFinish), explain: `When all the work is done, closeout included${pos.lastActivity ? `: ${pos.lastActivity.code} ${pos.lastActivity.name}` : ''}.` }] : []),
+    ...(g?.cpm ? [{ key: 'finish', label: finishName ?? 'Finish', value: fmtDate(lead?.date ?? g.cpm.projectFinish),
+      explain: finishName ? `The forecast for ${lead!.activity ? `${lead!.activity.code} ` : ''}${finishName}, ${lead!.last ? 'the last activity, which the required date applies to' : 'the milestone the finish is measured on'}, if every activity takes its planned duration.` : 'The critical-path finish if every activity takes its planned duration.', go: { label: 'Schedule', onClick: () => goTab('schedule') } }] : []),
+    ...(beside ? [{ key: 'other', label: beside.last ? 'Last activity' : beside.activity?.name ?? 'Milestone', value: fmtDate(beside.date), explain: beside.last ? `When all the work is done, closeout included${beside.activity ? `: ${beside.activity.code} ${beside.activity.name}` : ''}.` : 'The contract milestone. The work after it, closeout included, must still meet the required date.' }] : []),
     ...(g ? [{ key: 'start', label: 'Start', value: fmtDate(g.projectStart), explain: 'The first day of the plan, from your interview answers.' }] : []),
     ...(g ? [{ key: 'activities', label: 'Activities', value: `${g.activities.length} · ${g.activities.filter(a => g.cpm?.times?.[a.id]?.critical).length} critical`,
       explain: 'Everything in the schedule, and how many of them are on the critical path (no float).', go: { label: 'Schedule', onClick: () => goTab('schedule') } }] : []),
     ...(g ? [{ key: 'overrides', label: 'Your overrides', value: String(g.activities.filter(a => a.overrides?.length).length + g.links.filter(l => l.overrides?.length).length + (g.removed?.length || 0)),
       explain: 'Activities and links you changed by hand. They are kept when the schedule is regenerated.' }] : []),
     ...(required ? [{ key: 'required', label: 'Required finish', value: fmtDate(required), explain: pos?.required?.entered ? 'The date entered on the Overview of the published schedule.' : 'The date the project must be complete by, from your interview answers.' }] : []),
-    ...(lateDays > 0 ? [{ key: 'late', label: 'Behind the required date', value: `${lateDays} days`, tone: 'bad' as const,
-      explain: `Calendar days ${missed ? finishName ?? 'the forecast finish' : 'the last activity'} is after the required date.`, ...(view.recovery ? { go: { label: 'Ways to recover', onClick: goRecovery } } : {}) }] : []),
+    ...(missed > 0 ? [{ key: 'late', label: 'Behind the required date', value: plural(missed, 'day'), tone: 'bad' as const,
+      explain: `Calendar days ${finishName ?? 'the forecast finish'} is after the required date.`, ...(view.recovery ? { go: { label: 'Ways to recover', onClick: goRecovery } } : {}) }] : []),
     ...(fc ? [{ key: 'p50p80', label: fc.method === 'monte_carlo' ? 'Monte Carlo P50/P80' : 'Rule-based P50/P80', value: `${fmtDate(fc.p50)} / ${fmtDate(fc.p80)}`,
       explain: <>P50 is a coin-flip date: half the likely outcomes finish by then. P80 is the date you can commit to with 80% confidence.{fc.method === 'monte_carlo' ? ' From simulating the whole network many times.' : ' A quick rule-based estimate until the simulation has run.'}</>, go: { label: 'Risk analysis', onClick: goEvaluation } }] : []),
     ...(ev ? [{ key: 'quality', label: 'Quality', value: `${ev.grade} · ${ev.score}`,
@@ -313,7 +312,7 @@ function Plan() {
   const primary: 'publish' | 'export' | null = !g ? null : canPublish && !plan.scheduleId ? 'publish' : 'export'
   // Answers given after the schedule was last built: the interview says so and offers the rebuild.
   const changedSinceBuild = g ? Object.values(plan.answers).filter(a => !!a?.answeredAt && a.answeredAt > g.generatedAt).length : 0
-  const headerLoud = !(lateDays > 0 && recoveryCount > 0) && !(tab === 'interview' && !!g)
+  const headerLoud = !(missed > 0 && recoveryCount > 0) && !(tab === 'interview' && !!g)
   const quiet = 'pressable inline-flex items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3.5 h-9 text-body font-medium text-ink hover:bg-warm-100 disabled:opacity-50'
   const loud = 'pressable inline-flex items-center gap-1.5 rounded-lg bg-accent-600 hover:bg-accent-700 text-white px-4 h-9 text-body font-semibold disabled:opacity-50'
 
@@ -345,7 +344,7 @@ function Plan() {
           </div>
           <div className="flex items-center gap-2 ml-auto">
             {/* The finish date is said once: here only when the sentence beside it does not already carry it. */}
-            {g?.cpm && !status.hasFinish && <div className="whitespace-nowrap"><div className="text-subhead font-semibold text-ink tabular-nums">{fmtDate(pos?.forecast ?? g.cpm.projectFinish)}</div><div className="text-caption text-warm-600">{finishName ?? 'Forecast finish'}</div></div>}
+            {g?.cpm && !status.hasFinish && <div className="whitespace-nowrap"><div className="text-subhead font-semibold text-ink tabular-nums">{fmtDate(lead?.date ?? g.cpm.projectFinish)}</div><div className="text-caption text-warm-600">{finishName ?? 'Forecast finish'}</div></div>}
             <MoreNumbers rows={numbers} />
           </div>
         </div>

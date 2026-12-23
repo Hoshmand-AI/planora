@@ -5,16 +5,18 @@ import type { GeneratedSchedule } from '@/lib/planning/types'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { DcmaReport } from '@/lib/planning/types'
 import { fmtDate } from '@/lib/format'
+import { finishLabel, finishPosition, measuredName, type FinishDate } from '@/lib/analysis/finish-position'
 import { exportPdf, type GanttFilter } from './pdf'
 import type { ExportMarking } from './markings'
 
 export function uploadFacts(g: GeneratedSchedule, analysis: ScheduleAnalysis, dcma?: DcmaReport | null): [string, string][] {
   const done = g.activities.filter(a => a.actualFinish || a.status === 'complete').length
-  const v = analysis.varianceDays
+  const v = analysis.varianceDays, pos = finishPosition(analysis)
   return [
     ['Data date', fmtDate(g.dataDate)],
-    ['Forecast finish', fmtDate(analysis.forecastFinish)],
-    [analysis.mustFinishBy ? 'Required finish' : 'Variance against baseline', analysis.mustFinishBy ? fmtDate(analysis.mustFinishBy) : v == null ? 'No baseline' : v === 0 ? 'On baseline' : `${Math.abs(v)} days ${v > 0 ? 'late' : 'early'}`],
+    // Each date with its activity, the one held against the required date first; the lateness is among the status reasons below.
+    ...[pos.lead, pos.beside].filter((f): f is FinishDate => !!f).map((f): [string, string] => [f.last || !f.activity ? finishLabel(f) : measuredName(f.activity), fmtDate(f.date)]),
+    pos.required ? [`Required finish (${pos.required.source})`, fmtDate(pos.required.date)] : ['Variance against baseline', v == null ? 'No baseline' : v === 0 ? 'On baseline' : `${Math.abs(v)} days ${v > 0 ? 'late' : 'early'}`],
     ['Activities', `${g.activities.length} (${done} complete)`],
     dcma ? ['DCMA 14-point', `${dcma.passed} of ${dcma.applicable} pass`] : ['Lowest total float', analysis.minFloat == null ? '—' : `${analysis.minFloat} work days`],
   ]

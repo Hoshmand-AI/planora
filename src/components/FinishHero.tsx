@@ -5,7 +5,8 @@
 // set at the section-heading size: the page title above it stays the largest text on the page.
 
 import { fmtDate } from '@/lib/format'
-import { lateOn, type FinishPosition } from '@/lib/analysis/finish-position'
+import { countedTo, isStale, staleNote } from '@/lib/analysis/data-age'
+import { lateOn, measuredName, type FinishPosition } from '@/lib/analysis/finish-position'
 
 type Status = 'on_track' | 'attention' | 'at_risk' | 'complete' | 'no_baseline'
 
@@ -36,8 +37,13 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
 }) {
   const now = new Date()
   const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-  const forecast = p?.forecast ?? null
-  const late1 = p ? lateOn(p, todayIso) : { days: null, overdue: false }
+  // The date held against the required date leads: the milestone's, or the last activity's for a Must Finish By.
+  const lead = p?.lead ?? null, beside = p?.beside ?? null
+  const forecast = lead?.date ?? null
+  // An old file cannot say what is late today, so its days are counted to its data date and its age is said (data-age.ts).
+  const asOf = countedTo(dataDate, todayIso)
+  const age = dataDate && status !== 'complete' && isStale(dataDate, todayIso) ? staleNote(dataDate, todayIso) : null
+  const late1 = p ? lateOn(p, asOf) : { days: null, overdue: false }
   const target = p?.required ? { label: 'Required', date: p.required.date } : p?.baseline ? { label: 'Baseline', date: p.baseline.date } : null
   // Required date or baseline: the days are always this forecast against that date.
   const diff = p?.required ? late1.days : p?.baseline ? p.baseline.days : null
@@ -51,13 +57,15 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
     : diff > 0 ? `${plural(diff)} after ${what} ${fmtDate(target!.date)}`
     : diff < 0 ? `${plural(-diff)} ahead of ${what} ${fmtDate(target!.date)}`
     : `On ${what} ${fmtDate(target!.date)}`
+  // Said of an old file, the comparison is the one it made at its data date.
+  const asOfText = age && p?.required && diff != null ? `, as of ${fmtDate(dataDate)}` : ''
   const pill = diff == null && status !== 'complete' ? PILL.no_baseline : p?.required && status !== 'complete' ? (diff! > 0 ? PILL.at_risk : PILL.on_track) : PILL[status]
-  const today = overdue ? todayIso : null
+  const today = overdue ? asOf : null
   // Ribbon: start to the latest of forecast, target, last activity and data date (and today, when the required date has passed).
   const start = projectStart?.slice(0, 10) ?? null
   const dd = dataDate?.slice(0, 10) ?? null
-  const lastDate = p?.separate ? p.projectFinish : null
-  const ends = [forecast, target?.date, lastDate, dd, today].filter((d): d is string => !!d).map(day)
+  const otherDate = beside?.date ?? null, otherLabel = beside?.last ? 'Last activity' : 'Milestone'
+  const ends = [forecast, target?.date, otherDate, dd, today].filter((d): d is string => !!d).map(day)
   const lo = start ? day(start) : null
   const hi = ends.length ? Math.max(...ends) : null
   const span = lo != null && hi != null && hi > lo ? hi - lo : null
@@ -70,15 +78,16 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
           beside it (under it on a phone). A date that has already passed is not an answer, so then it is how late the work is. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 id="finish-h" className="text-heading font-semibold tabular-nums">
-          {overdue ? `${plural(diff!)} overdue` : <><span className="font-normal text-warm-600">{p?.separate && p.measured ? `${p.measured.name}${p.finished ? ' finished' : ''}` : p?.finished ? 'Finished' : 'Forecast finish'}</span> {forecast ? fmtDate(forecast) : '—'}</>}
+          {overdue ? `${plural(diff!)} overdue` : <><span className="font-normal text-warm-600">{beside && lead ? `${lead.activity?.name ?? 'Last activity'}${lead.finished ? ' finished' : ''}` : lead?.finished ? 'Finished' : 'Forecast finish'}</span> {forecast ? fmtDate(forecast) : '—'}</>}
         </h2>
-        {verdict && <p role="status" className={`text-body font-semibold leading-snug ${pill === PILL.no_baseline ? '' : 'rounded-lg px-2.5 py-1'} ${pill}`}>{verdict}</p>}
+        {verdict && <p role="status" className={`text-body font-semibold leading-snug ${pill === PILL.no_baseline ? '' : 'rounded-lg px-2.5 py-1'} ${pill}`}>{verdict}{asOfText}</p>}
       </div>
-      {/* The last activity finishes on another day: said and named, so neither date is mistaken for the other. */}
-      {p?.separate && <p className="mt-2 text-body text-warm-600">Last activity <span className="font-semibold tabular-nums text-ink">{fmtDate(p.projectFinish)}</span>{p.lastActivity ? ` (${p.lastActivity.code} ${p.lastActivity.name})` : ''}{p.lastAfterRequired ? <>, <span className="font-semibold text-status-at-risk">{plural(p.lastAfterRequired)} after the Must Finish By</span></> : ''}.</p>}
+      {/* The milestone and the last activity finish on different days: both said and named, so neither is mistaken for the other. */}
+      {beside && <p className="mt-2 text-body text-warm-600">{lead?.last ? <>{measuredName(beside.activity)} {beside.finished ? 'finished' : 'is forecast'} </> : 'Last activity '}<span className="font-semibold tabular-nums text-ink">{fmtDate(beside.date)}</span>{!lead?.last && beside.activity ? ` (${beside.activity.code} ${beside.activity.name})` : ''}.</p>}
+      {age && <p className="mt-2 text-body font-medium text-status-attention leading-relaxed max-w-3xl">{age}</p>}
       {withEdits && forecast && withEdits !== forecast && <p className="mt-2 text-body text-warm-600">With the edits made in RunF9: <span className="font-semibold tabular-nums text-ink">{fmtDate(withEdits)}</span>. The dates here are the schedule as submitted.</p>}
       {/* One line of explanation; the rest is under "Why this status". */}
-      {overdue ? <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">The schedule still shows {fmtDate(forecast!)}, a date that has passed. Upload an update or record progress to get a real forecast.</p>
+      {overdue ? <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">The schedule still shows {fmtDate(forecast!)}, a date that has passed.{age ? '' : ' Upload an update or record progress to get a real forecast.'}</p>
         : reason && <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">{reason}</p>}
       {note && <p className="mt-2 text-body text-warm-600 leading-relaxed max-w-3xl">{note}</p>}
 
@@ -92,15 +101,15 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
             {dd && <Tick left={at(dd)} color="#262626" />}
             {target && <Tick left={at(target.date)} color={TARGET} />}
             {forecast && !today && <Tick left={at(forecast)} color={FORECAST} />}
-            {lastDate && !today && <Tick left={at(lastDate)} color="#A3A3A3" />}
+            {otherDate && !today && <Tick left={at(otherDate)} color="#A3A3A3" />}
             {today && <Tick left={at(today)} color="#262626" />}
           </div>
           <dl className="mt-3 grid grid-cols-2 sm:flex sm:flex-wrap gap-x-6 gap-y-2 text-body">
             {start && <Item label="Start" date={start} dot="#A3A3A3" />}
             {dd && <Item label="Data date" date={dd} dot={DATA_DATE} />}
             {target && <Item label={target.label} date={target.date} dot={TARGET} />}
-            {forecast && !today && <Item label={p?.finished ? 'Finished' : 'Forecast'} date={forecast} dot={FORECAST} />}
-            {lastDate && !today && <Item label="Last activity" date={lastDate} dot="#A3A3A3" />}
+            {forecast && !today && <Item label={lead?.finished ? 'Finished' : beside && lead?.last ? 'Last activity' : 'Forecast'} date={forecast} dot={FORECAST} />}
+            {otherDate && !today && <Item label={otherLabel} date={otherDate} dot="#A3A3A3" />}
             {today && <Item label="Today" date={today} dot="#A64848" />}
           </dl>
         </div>

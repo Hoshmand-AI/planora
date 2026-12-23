@@ -193,7 +193,7 @@ describe('days, lags and the critical definition', () => {
     const acts = u.activities.map(a => ({ ...a, totalFloat: 4, isCritical: a.activityId !== 'A300' }))
     const md = buildReport('critical_path', { ...u, activities: acts })
     expect(md).toContain('Critical (total float of 40 hours or less): 2 of 3 open activities')
-    expect(md).toContain('Near-critical (1–10 work days of float): 1.')
+    expect(md).toContain('Near-critical (more than 0, up to 10 work days of float): 1.')
     expect(lookaheadRows(acts, u.relationships, '2026-03-09', 60, u.schedule.options).map(r => r.critical)).toEqual([true, true, false])
     const times = Object.fromEntries(Object.entries(u.g.cpm!.times).map(([id, t]) => [id, { ...t, totalFloat: 4, critical: id === acts[0].id }]))
     expect(filterForGantt({ ...u.g, cpm: { ...u.g.cpm!, times } }, 'critical').activities.map(a => a.code)).toEqual(['A100'])

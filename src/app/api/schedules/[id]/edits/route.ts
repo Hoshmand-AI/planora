@@ -1,4 +1,4 @@
-import { finishPosition } from '@/lib/analysis/finish-position'
+import { finishPosition, finishWho } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
 import { streamedJson } from '@/lib/server/stream-response'
 import { randomUUID as uuid } from 'crypto'
@@ -15,7 +15,7 @@ const SCENARIO = { basis: 'scenario' as const }
 
 /**
  * Edits made in RunF9 to an uploaded schedule (override layer; the imported file is not changed).
- *   GET                       → { edits (active, as applied), reverted, editedActivityIds, forecastFinish (scenario), submittedForecastFinish, minFloat }
+ *   GET                       → { edits (active, as applied), reverted, editedActivityIds, forecastFinish (scenario), forecastFinishOf (whose date it is), submittedForecastFinish, minFloat }
  *   POST { change | changes[], reason, source?: 'manual'|'recovery'|'instruction', optionId? }
  *        change: { kind: 'duration', activityId, remaining }
  *              | { kind: 'link_set', predecessorId, successorId, type: FS|SS|FF|SF, lag }
@@ -100,12 +100,13 @@ export const DELETE = api<{ id: string }>({ permission: 'schedule.write' }, asyn
 })
 
 function summary(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>) {
+  const pos = finishPosition(data.analysis)
   return {
     edits: data.edits, reverted: data.revertedEdits, editedActivityIds: data.editedActivityIds,
     basis: 'scenario' as const, scenarioName: data.editsApplied ? `With RunF9 edits (${data.editsApplied})` : null,
-    forecastFinish: finishPosition(data.analysis).forecast, minFloat: data.analysis.minFloat,
+    forecastFinish: pos.lead?.date ?? null, forecastFinishOf: pos.beside && pos.lead ? finishWho(pos.lead) : null, minFloat: data.analysis.minFloat,
     // The stored headline is the schedule as submitted.
-    submittedForecastFinish: data.submittedAnalysis ? finishPosition(data.submittedAnalysis).forecast : null,
+    submittedForecastFinish: data.submittedAnalysis ? finishPosition(data.submittedAnalysis).lead?.date ?? null : null,
     editable: data.schedule.sourceType !== 'generated',
     // Pick list for the edit form: open work activities with what an edit would change.
     activities: data.activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone').map(a => ({

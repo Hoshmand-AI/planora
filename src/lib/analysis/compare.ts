@@ -13,6 +13,7 @@
 // Dates in rows are calendar days (unit 'cd'), durations and float work days ('wd'), with each
 // row's calendar by name; the latest-finishing activity is read from the same activity dates.
 
+import type { FinishDate, FinishPosition } from './finish-position'
 import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { CpmResult, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { lagIsElapsed, num2 } from '@/lib/figures'
@@ -22,6 +23,8 @@ import { constraintText, sameConstraints } from '@/lib/planning/uploaded-edits'
 import type { DriverChange, WindowRow } from '@/lib/analysis/windows'
 import { absorbedText } from '@/lib/analysis/windows'
 
+const finishesOf = (s: CompareSide): FinishDate[] => [s.finish?.lead, s.finish?.beside].filter((f): f is FinishDate => !!f).sort((x, y) => Number(x.last) - Number(y.last))
+
 export interface CompareSide {
   schedule: Pick<Schedule, 'id' | 'name' | 'version' | 'dataDate'> & { forecastFinish: string | null; projectKey?: string | null }
   activities: Activity[]
@@ -29,6 +32,8 @@ export interface CompareSide {
   /** Activity ids on the longest path: every driving branch (longestPathSet) where there are several */
   longestPath?: string[]
   finishMilestone?: { code: string; forecastFinish: string | null } | null
+  /** The update's finishes, each with its activity (finish-position.ts) */
+  finish?: Pick<FinishPosition, 'lead' | 'beside' | 'lastActivity'> | null
   /** The schedule's calendars; activity calendars are compared by calendar name, not by internal id */
   calendars?: WorkCalendar[]
   defaultCalendarId?: string | null
@@ -87,8 +92,9 @@ export interface CalendarChange {
 }
 
 export interface ScheduleComparison {
-  before: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null }
-  after: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null }
+  /** `finishes`: the contract milestone's forecast, then the last activity's when it finishes on another day, each named */
+  before: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null; finishes?: FinishDate[] }
+  after: { id: string; name: string; version: string; dataDate: string | null; forecastFinish: string | null; finishes?: FinishDate[] }
   /**
    * Calendar days the forecast finish moved (+ = later), measured on the same finish activity in both
    * updates when there is one (finishActivity); otherwise on the project forecast finish.
@@ -271,16 +277,17 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   // Finish movement is measured on the same finish activity in both updates, so a different activity
   // becoming the last one does not read as a slip or a gain.
   // The latest-finishing activity on the activity dates themselves (the dates every row shows).
-  const latestOf = (acts: Activity[]) => {
+  const latestOf = (acts: Activity[], named: string | undefined) => {
     let best: { code: string; date: string } | null = null
     for (const x of acts) {
       if (x.activityType === 'loe') continue
       const d = x.actualFinish || x.earlyFinish
-      if (d && (!best || d.slice(0, 10) > best.date.slice(0, 10))) best = { code: x.activityId, date: d }
+      // On a tie, the activity every other page calls the last one.
+      if (d && (!best || d.slice(0, 10) > best.date.slice(0, 10) || (d.slice(0, 10) === best.date.slice(0, 10) && x.activityId === named))) best = { code: x.activityId, date: d }
     }
     return best
   }
-  const latestFinish = { before: latestOf(bActs), after: latestOf(aActs) }
+  const latestFinish = { before: latestOf(bActs, before.finish?.lastActivity?.code), after: latestOf(aActs, after.finish?.lastActivity?.code) }
   const projectFinishMovement = latestFinish.before && latestFinish.after
     ? calDays(latestFinish.before.date, latestFinish.after.date)
     : calDays(before.schedule.forecastFinish, after.schedule.forecastFinish)
@@ -461,8 +468,8 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   if (entered.length || left.length) summary.push(`Driving path: ${entered.length} joined, ${left.length} left${leftDeleted.length ? ` (${leftDeleted.join(', ')} deleted)` : ''}.`)
 
   return {
-    before: { id: before.schedule.id, name: before.schedule.name, version: before.schedule.version, dataDate: before.schedule.dataDate, forecastFinish: before.schedule.forecastFinish },
-    after: { id: after.schedule.id, name: after.schedule.name, version: after.schedule.version, dataDate: after.schedule.dataDate, forecastFinish: after.schedule.forecastFinish },
+    before: { id: before.schedule.id, name: before.schedule.name, version: before.schedule.version, dataDate: before.schedule.dataDate, forecastFinish: before.schedule.forecastFinish, finishes: finishesOf(before) },
+    after: { id: after.schedule.id, name: after.schedule.name, version: after.schedule.version, dataDate: after.schedule.dataDate, forecastFinish: after.schedule.forecastFinish, finishes: finishesOf(after) },
     finishMovement, projectFinishMovement, latestFinish, windowAttribution, finishActivity, milestoneMovement, finishHeldBy, finishCauses, finishBasis, matched, added, deleted, logicAdded, logicDeleted, lagChanged, changes, calendarChanges, actualsRewritten,
     floatErosion, criticalPath: { entered, left, leftDeleted }, progress: { started, finished }, warnings, summary,
   }

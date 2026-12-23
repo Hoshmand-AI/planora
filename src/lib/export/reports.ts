@@ -28,9 +28,10 @@ import type { ReviewState } from '@/lib/analysis/review'
 import { reviewMarkdown } from '@/lib/analysis/review'
 import { provenanceMarkdown, type Provenance } from './provenance'
 import { evmMarkdown, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
-import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
+import { againstRequired, finishLabel, finishPosition, finishWho, type FinishDate } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
-import { finishLimitOf } from '@/lib/planning/contract-target'
+import { nearTermOutlook, type NearTermRow } from '@/lib/analysis/near-term'
+import { finishLimitOf, MUST_FINISH } from '@/lib/planning/contract-target'
 import { constraintText } from '@/lib/planning/uploaded-edits'
 import { fileBaselineLabel } from '@/lib/analysis/baseline'
 import { criticalText, ELAPSED_NOTE, isCriticalBy, lagIsElapsed, lagText, num2 } from '@/lib/figures'
@@ -79,8 +80,11 @@ const tableWith = (marked: number[]) => (head: string[], rows: unknown[][]) => r
   ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map((v, i) => (marked.includes(i) ? line(v) : mdText(line(v)))).join(' | ')} |`)].join('\n')
   : '_None._'
 const table = tableWith([])
+/** The first `max` rows of a table, with the number left out said under it: a cut list never reads as the whole one. */
+const cutTable = (head: string[], rows: unknown[][], max: number) => `${table(head, rows.slice(0, max))}${rows.length > max ? `\n\n_and ${rows.length - max} more._` : ''}`
 /** Rows printed of a table with one row per activity: about 200 pages. A report stays small enough to send, open and render. */
 export const MAX_ACTIVITY_ROWS = 10_000
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 const open = (a: Activity) => a.status !== 'complete' && !a.actualFinish
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
 const STATUS = { on_track: 'On track', attention: 'Watch', at_risk: 'At risk', complete: 'Complete', no_baseline: 'No baseline yet' } as const
@@ -95,21 +99,23 @@ function statusSection(r: ReportInput): string[] {
   const { analysis: an, schedule: s } = r
   const fm = an.finishMilestone
   const pos = finishPosition(an)
+  const date = (f: FinishDate): [string, string] => [finishLabel(f), `${d(f.date)}${(f.last || !pos.separate ? an.forecastBasis : fm?.basis) === 'logic' ? ' (logic-driven)' : ''}`]
   return [
     `**Status: ${STATUS[an.status] ?? an.status}.** ${mdText(an.statusReasons.join(' ')) || (an.status === 'no_baseline' ? 'No negative float and no overruled constraints, but there is no baseline and no required finish to measure the forecast against.' : 'No negative float, no overruled constraints and no slip against the baseline.')}`,
     '',
     table(['Item', 'Value'], [
       ['Baseline', baselineLine(r).replace(/^Baseline:\s*/, '')],
       ['Data date', d(s.dataDate)],
-      // The milestone's forecast first, with the required date and the days measured on it; the last activity is named apart.
-      [pos.separate ? `${pos.finished ? 'Finished' : 'Forecast finish'}: ${measuredName(pos.measured)}` : 'Forecast finish (RunF9 recalculation)', `${d(pos.forecast)}${(pos.separate ? fm?.basis : an.forecastBasis) === 'logic' ? ' (logic-driven)' : ''}`],
-      ...(pos.separate ? [[`Last activity${pos.lastActivity ? `: ${measuredName(pos.lastActivity)}` : ''}`, `${d(pos.projectFinish)}${pos.lastAfterRequired ? `, ${pos.lastAfterRequired} calendar days after the Must Finish By` : ''}`]] : []),
-      ...(pos.required ? [[`Required date (${pos.required.source})`, d(pos.required.date)], [`${pos.finished ? 'Finish' : 'Forecast'} against the required date (calendar days, + = late)`, signed(pos.daysLate)]] : []),
+      // The date held against the required date first; when the milestone and the last activity finish on different days, both, named.
+      ...(pos.lead ? [date(pos.lead)] : [['Forecast finish', '—']]), ...(pos.beside ? [date(pos.beside)] : []),
+      ...(pos.required ? [[`Required date (${pos.required.source})`, d(pos.required.date)]] : []),
+      ...(pos.required && pos.lead ? [[`${cap(finishWho(pos.lead))} against the required date (calendar days, + = late)`, signed(pos.daysLate)]] : []),
       ...(an.scheduledFinish && an.logicFinish && an.scheduledFinish !== an.logicFinish
         ? [[FINISH_LABELS.scheduled, d(an.scheduledFinish)], [FINISH_LABELS.logic, d(an.logicFinish)]]
         : []),
       ['Finish written in the file header', d(an.reportedFinish)],
-      ['Required finish (Must Finish By)', d(an.mustFinishBy)],
+      // The file's own project date, where another required date replaces it above.
+      ...(an.mustFinishBy && pos.required?.source !== MUST_FINISH ? [['Required finish in the file (Must Finish By)', d(an.mustFinishBy)]] : []),
       ['Finish milestone', fm ? `${fm.code} ${fm.name}` : '—'],
       ['Finish milestone baseline / forecast', fm ? `${d(fm.baselineFinish)} / ${d(fm.forecastFinish)}` : '—'],
       ['Variance (calendar days, + = late)', signed(an.varianceDays)],
@@ -140,8 +146,8 @@ function forecastOf(r: ReportInput, a: Activity): { start: string | null; finish
 }
 
 /**
- * The contract / constraint date a milestone is held to: its own constraint date, else (for the
- * finish milestone) the required finish the file imposes (P6 Must Finish By).
+ * The contract / constraint date a milestone is held to: its own constraint date, else, for the last activity, the
+ * required finish the file imposes on the project (P6 Must Finish By).
  */
 function contractOf(r: ReportInput, m: Activity): { label: string; date: string } | null {
   const pos = r.analysis.finishMilestone?.id === m.id ? finishPosition(r.analysis) : null
@@ -149,7 +155,9 @@ function contractOf(r: ReportInput, m: Activity): { label: string; date: string 
   const limit = finishLimitOf(m)
   if (limit) return { label: limit.type, date: limit.date }
   if (m.constraintType && m.constraintDate) return { label: m.constraintType, date: m.constraintDate }
-  if (r.analysis.mustFinishBy && r.analysis.finishMilestone?.id === m.id) return { label: 'Must Finish By', date: r.analysis.mustFinishBy }
+  // Analyses stored before the last activity was kept have no name for it: the milestone only when it finishes last.
+  const lastId = r.analysis.lastActivity?.id ?? (finishPosition(r.analysis).separate ? null : r.analysis.finishMilestone?.id)
+  if (r.analysis.mustFinishBy && lastId === m.id) return { label: MUST_FINISH, date: r.analysis.mustFinishBy }
   return null
 }
 
@@ -177,8 +185,12 @@ function executiveSummary(r: ReportInput): string[] {
   const done = work.filter(a => !open(a)).length
   const from = r.today || r.schedule.dataDate || new Date().toISOString().slice(0, 10)
   const to = new Date(Date.parse(from) + 14 * DAY).toISOString().slice(0, 10)
-  const next = work.filter(a => open(a) && !a.actualStart && a.earlyStart && a.earlyStart >= from && a.earlyStart <= to)
-    .sort((x, y) => (x.earlyStart || '').localeCompare(y.earlyStart || ''))
+  // The same reading of the next two weeks as the Overview: work under way counts, not only what starts.
+  const next = nearTermOutlook(r.activities, from, from, Infinity)
+  const due = (a: { earlyFinish: string | null }) => !!a.earlyFinish && a.earlyFinish.slice(0, 10) <= to
+  const finishing = [...next.inProgress, ...next.starting].filter(due).sort((x, y) => (x.earlyFinish ?? '').localeCompare(y.earlyFinish ?? ''))
+  const soon = (title: string, xs: NearTermRow[]) => [`**${title}: ${xs.length || 'none'}**`, '', ...(xs.length ? [cutTable(['ID', 'Activity', 'Start', 'Remaining (wd)', 'Finish', 'Float (wd)'],
+    xs.map(a => [a.activityId, a.name, `${d(a.actualStart ?? a.earlyStart)}${a.actualStart ? ' (actual)' : ''}`, a.remainingDuration, d(a.earlyFinish), a.totalFloat]), 15), ''] : [])]
   const path = drivingPath(r)
   const failing = r.dcma.checks.filter(c => c.result === 'fail')
   return [
@@ -186,9 +198,9 @@ function executiveSummary(r: ReportInput): string[] {
     '## 2. Schedule status', ...statusSection(r), '',
     `Progress: ${done} of ${work.length} activities complete (${work.length ? Math.round((100 * done) / work.length) : 0}%).`, '',
     ...(r.comparison ? ['## 3. Since the previous update', ...r.comparison.summary.map(x => `- ${mdText(x)}`), ''] : ['## 3. Since the previous update', '_No earlier upload of this project to compare with._', '']),
-    '## 4. Key milestones', table(MILESTONE_HEAD, milestoneRows(r).slice(0, 15)), '',
-    '## 5. Driving path (first 10 open activities)', table(['ID', 'Activity', 'Start', 'Finish', 'Float (wd)'], path.slice(0, 10).map(a => [a.activityId, a.name, d(a.earlyStart), d(a.earlyFinish), a.totalFloat])), '',
-    `## 6. Next 14 days (${d(from)}–${d(to)})`, table(['ID', 'Activity', 'Start', 'Float (wd)'], next.slice(0, 15).map(a => [a.activityId, a.name, d(a.earlyStart), a.totalFloat])), '',
+    '## 4. Key milestones', cutTable(MILESTONE_HEAD, milestoneRows(r), 15), '',
+    '## 5. Driving path (first 10 open activities)', cutTable(['ID', 'Activity', 'Start', 'Finish', 'Float (wd)'], path.map(a => [a.activityId, a.name, d(a.earlyStart), d(a.earlyFinish), a.totalFloat]), 10), '',
+    `## 6. Next 14 days (${d(from)}–${d(to)})`, ...soon('Under way', next.inProgress), ...soon('Starting or due to start', next.starting), ...soon('Finishing', finishing),
     '## 7. Issues to resolve',
     ...issues(r, failing),
     ...withBlank(evmMarkdown(r.evm)),
@@ -198,7 +210,7 @@ function executiveSummary(r: ReportInput): string[] {
 function issues(r: ReportInput, failing: DcmaReport['checks']): string[] {
   const out = [
     ...r.analysis.violations.map(v => `- ${mdText(codeOf(r, v.id))}: mandatory ${v.type === 'MSO' ? 'start' : 'finish'} ${d(v.constraintDate)} overrules logic by ${v.days} work days (logic date ${d(v.logicDate)}).`),
-    ...failing.slice(0, 6).map(c => `- DCMA #${c.id} ${c.name} (${c.metric}): ${mdText(c.explanation)}`),
+    ...failing.map(c => `- DCMA #${c.id} ${c.name} (${c.metric}): ${mdText(c.explanation)}`),
   ]
   if (r.analysis.recalc?.differing) out.push(`- ${r.analysis.recalc.differing} of ${r.analysis.recalc.compared} open activities carry dates or float in the file that differ from RunF9's recalculation${r.analysis.recalc.precision ? '' : ' by more than 1 day'}.`)
   return out.length ? out : ['_None found._']
@@ -235,6 +247,9 @@ function criticalPath(r: ReportInput): string[] {
   const branches = drivingBranches(r, path)
   const an = r.analysis
   const dp = an.drivingPath
+  // The path runs to the last activity, so its two dates are that activity's; the contract milestone's is named apart.
+  const pos = finishPosition(an), against = againstRequired(pos), milestone = [pos.lead, pos.beside].find(f => f && !f.last)
+  const lastDate: FinishDate = { activity: pos.lastActivity ?? (pos.separate ? null : pos.measured), date: '', finished: false, last: true }
   const flags = new Map((dp?.constraints ?? []).map(c => [c.id, c]))
   const flagText = (c: NonNullable<ScheduleAnalysis['drivingPath']>['constraints'][number]) =>
     c.effect === 'start' ? `path starts at its ${c.type} ${d(c.date)}` : `${c.type} ${d(c.date)} holds it ${c.effect} than logic`
@@ -245,8 +260,11 @@ function criticalPath(r: ReportInput): string[] {
     ...(dp?.constraints.length ? [`- Constraints on the driving path (flagged in the table): ${dp.constraints.map(c => `${c.code} (${flagText(c)})`).join('; ')}.${p6 < path.length ? ` P6's longest path stops at the constraint (${p6} open ${p6 === 1 ? 'activity' : 'activities'}); the path is traced back through it to the logic that feeds it.` : ''}`] : []),
     ...(dp?.openEnd ? [`- ${dp.openEnd.code} has no successor but drives the project finish (an open end).`] : []),
     `- Critical (${opts?.criticalRule ? criticalText(opts) : 'total float ≤ 0'}): ${critical.length} of ${opens.length} open activities (${opens.length ? Math.round((100 * critical.length) / opens.length) : 0}%).`,
-    `- Near-critical (1–10 work days of float): ${nearCritical.length}.`,
-    `- ${FINISH_LABELS.scheduled}: ${d(an.scheduledFinish ?? an.forecastFinish)}; ${FINISH_LABELS.logic.charAt(0).toLowerCase() + FINISH_LABELS.logic.slice(1)}: ${d(an.logicFinish ?? an.forecastFinish)}${an.mustFinishBy ? `; required ${d(an.mustFinishBy)}` : ''}. Lowest float on open work: ${an.minFloat == null ? '—' : num2(an.minFloat)} work days.`,
+    `- Near-critical (more than 0, up to 10 work days of float): ${nearCritical.length}.`,
+    `- ${mdText(cap(finishWho(lastDate)))}. ${FINISH_LABELS.scheduled}: ${d(an.scheduledFinish ?? an.forecastFinish)}; ${FINISH_LABELS.logic.charAt(0).toLowerCase() + FINISH_LABELS.logic.slice(1)}: ${d(an.logicFinish ?? an.forecastFinish)}.`,
+    ...(pos.separate && milestone ? [`- ${finishLabel(milestone)}: ${d(milestone.date)}.`] : []),
+    ...(pos.lead && against ? [`- ${cap(mdText(finishWho(pos.lead)))} ${pos.lead.finished ? 'finished' : 'is forecast'} ${against}.`] : []),
+    `- Lowest float on open work: ${an.minFloat == null ? '—' : num2(an.minFloat)} work days.`,
     `- Out-of-sequence progress scheduled with ${r.analysis.progressMode === 'retained' ? 'retained logic' : 'progress override'}.`,
     '',
     '## 2. Driving path in sequence', tableWith([8])(['#', 'ID', 'Activity', 'Relationship in', 'Duration (wd)', 'Start', 'Finish', 'Float (wd)', 'Constraint'],
@@ -267,7 +285,7 @@ function criticalPath(r: ReportInput): string[] {
       table(['Successor', 'Predecessor', 'Relationship', 'Rel. free float (wd)', 'On the path above'], branches.links.map(x => [`${x.succ.activityId} ${x.succ.name}`, `${x.pred.activityId} ${x.pred.name}`, fmtRel(x.rel), x.float, x.onPath ? 'yes' : 'tied branch'])),
       ...([...path.flatMap(p => preds.get(p.id) ?? []), ...branches.links.map(x => x.rel)].some(x => x.lag && lagIsElapsed(x, opts)) ? ['', `_${ELAPSED_NOTE}_`] : []),
     ] : ['_Relationship free float was not calculated for this schedule (no logic)._']), '',
-    '## 4. Near-critical activities (1–10 work days of float)', table(['ID', 'Activity', 'Finish', 'Float (wd)'], nearCritical.slice(0, 30).map(a => [a.activityId, a.name, d(a.earlyFinish), a.totalFloat])), '',
+    '## 4. Near-critical activities (more than 0, up to 10 work days of float)', cutTable(['ID', 'Activity', 'Finish', 'Float (wd)'], nearCritical.map(a => [a.activityId, a.name, d(a.earlyFinish), a.totalFloat]), 30), '',
     '## 5. Constraints on open work', table(['ID', 'Activity', 'Constraint', 'Date', 'Float (wd)'], constrained.flatMap(a => [
       ...(a.constraintType && a.constraintDate ? [[a.activityId, a.name, a.constraintType, d(a.constraintDate), a.totalFloat]] : []),
       ...(a.constraint2Type && a.constraint2Date ? [[a.activityId, a.name, `${a.constraint2Type} (second${a.constraintType === 'MSO' || a.constraintType === 'MFO' ? ', not used beside a mandatory one' : ''})`, d(a.constraint2Date), a.totalFloat]] : []),
@@ -353,7 +371,7 @@ function variance(r: ReportInput): string[] {
       : `${r.analysis.baseline?.note ?? 'The file carries no baseline dates.'} Activity variance cannot be measured. Mark an upload of this project as Baseline, or export the project baseline into the update (P6: assign the project baseline before export), to enable this report.`,
     '',
     '## 2. Milestones: baseline, contract and forecast', table(MILESTONE_HEAD, milestoneRows(r)),
-    '', '_Days late vs contract: forecast (or actual) minus the milestone\'s constraint date, or the required finish for the finish milestone; + = late._', '',
+    '', '_Days late vs contract: forecast (or actual) minus the milestone\'s constraint date, or for the last activity the file\'s Must Finish By; + = late._', '',
     '## 3. Finish variance by top-level WBS', table(['WBS', 'Activities', 'Complete', 'Latest baseline finish', 'Latest forecast finish', 'Finish variance (cd)', 'Activities late', 'Worst activity'],
       wbsRollup(r).map(g => [g.wbs, g.n, g.done, d(g.bl), d(g.forecast), signed(g.v), g.late, g.worst && g.worst.v! > 0 ? `${g.worst.a.activityId} (${signed(g.worst.v)})` : '—'])), '',
     ...(withBl.length ? [`## 4. Activities finishing latest against baseline (${cut ? `first ${shown.length} of ${all.length}` : `all ${all.length}`} activities, by finish variance)`, ...(cut ? [`_The ${shown.length} latest against baseline are listed. The Excel downloads of this schedule have all ${all.length}._`, ''] : []), table(['ID', 'Activity', 'WBS', 'BL start', 'Start', 'Start var (cd)', 'BL finish', 'Finish', 'Finish var (cd)', 'Float (wd)'],
@@ -364,11 +382,11 @@ function variance(r: ReportInput): string[] {
     ...(c ? [
       `Compared with ${mdText(c.before.version)} (data date ${d(c.before.dataDate)}).`, '',
       ...c.summary.map(x => `- ${mdText(x)}`), '',
-      '### Duration and constraint changes', table(['ID', 'Activity', 'Change', 'Before', 'After', 'Delta'], c.changes.filter(x => x.field === 'duration' || x.field === 'constraint' || x.field === 'calendar').slice(0, 30).map(x => [x.code, x.name, x.field, x.before, x.after, signed(x.delta)])), '',
-      '### Largest float erosion', table(['ID', 'Activity', 'Float before (wd)', 'Float after (wd)', 'Change'], c.floatErosion.slice(0, 20).map(x => [x.code, x.name, x.before, x.after, x.delta])), '',
-      '### Logic changes', table(['Change', 'Predecessor', 'Successor', 'Type', 'Lag'], [
+      '### Duration and constraint changes', cutTable(['ID', 'Activity', 'Change', 'Before', 'After', 'Delta'], c.changes.filter(x => x.field === 'duration' || x.field === 'constraint' || x.field === 'calendar').map(x => [x.code, x.name, x.field, x.before, x.after, signed(x.delta)]), 30), '',
+      '### Largest float erosion', cutTable(['ID', 'Activity', 'Float before (wd)', 'Float after (wd)', 'Change'], c.floatErosion.map(x => [x.code, x.name, x.before, x.after, x.delta]), 20), '',
+      '### Logic changes', cutTable(['Change', 'Predecessor', 'Successor', 'Type', 'Lag'], [
         ...c.logicAdded.map(x => ['added', x.pred, x.succ, x.type, lag(x.lag, x.elapsed)]), ...c.logicDeleted.map(x => ['deleted', x.pred, x.succ, x.type, lag(x.lag, x.elapsed)]),
-        ...c.lagChanged.map(x => ['lag changed', x.pred, x.succ, x.type, `${lag(x.before, x.beforeElapsed)} → ${lag(x.after, x.elapsed)}`])].slice(0, 40)), '',
+        ...c.lagChanged.map(x => ['lag changed', x.pred, x.succ, x.type, `${lag(x.before, x.beforeElapsed)} → ${lag(x.after, x.elapsed)}`])], 40), '',
       ...(anyElapsed ? [`_${ELAPSED_NOTE}_`, ''] : []),
       ...(c.actualsRewritten.length ? ['### Actual dates rewritten after they were reported', table(['ID', 'Activity', 'Field', 'Before', 'After'], c.actualsRewritten.map(x => [x.code, x.name, x.field, d(String(x.before)), d(String(x.after))]))] : []),
     ] : ['_No earlier upload of this project. Upload the next update with the same P6 project ID (or MS Project title) to see what changed._']),
@@ -417,7 +435,7 @@ function qaqc(r: ReportInput): string[] {
     '## 5. File vs RunF9 recalculation',
     r.analysis.recalc ? recalcSection(r.analysis.recalc) : '_The file carried no calculated dates, so RunF9 scheduled it from logic; there is nothing to compare._', '',
     '## 6. Data questions for the scheduler',
-    ...(r.dataQuestions?.length ? r.dataQuestions.slice(0, 30).map(q => `- (${q.severity}) ${mdText(`${q.question}${q.activityCodes?.length ? ` [${q.activityCodes.slice(0, 8).join(', ')}]` : ''}`)}`) : ['_None._']), '',
+    ...(r.dataQuestions?.length ? r.dataQuestions.slice(0, 30).map(q => `- (${q.severity}) ${mdText(`${q.question}${q.activityCodes?.length ? ` [${q.activityCodes.slice(0, 8).join(', ')}${q.activityCodes.length > 8 ? ` and ${q.activityCodes.length - 8} more` : ''}]` : ''}`)}`) : ['_None._']), ...((r.dataQuestions?.length ?? 0) > 30 ? ['', `_and ${r.dataQuestions!.length - 30} more._`] : []), '',
     '## 7. Reviewer disposition',
     ...reviewMarkdown(r.review, { dcma: r.dcma.checks.map(c => ({ id: c.id, name: c.name, result: c.result })), questions: (r.dataQuestions ?? []).filter(q => q.id).map(q => ({ id: q.id!, question: q.question })) }),
   ]

@@ -49,7 +49,7 @@ export function ContractTargetForm({ scheduleId, fromPlan = false, position: p, 
     <div className="mt-4 border-t border-warm-200 pt-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <p className="min-w-0 flex-1 basis-[260px] text-body text-warm-600">
-          Measured on {measuredName(p.measured)}. {p.required
+          {p.lead?.last ? <>The baseline is measured on {measuredName(p.measured)}, the required date on the last activity.</> : <>Measured on {measuredName(p.measured)}.</>} {p.required
             ? <>Required date {p.required.entered ? 'entered in RunF9' : fromPlan ? 'from the plan' : `from the file (${p.required.source})`}{file ? `; ${fromPlan ? `the plan says ${fmtDate(file.date)}` : `the file says ${fmtDate(file.date)} (${file.source})`}` : ''}.</>
             : 'No required date is set.'}
         </p>
@@ -66,7 +66,7 @@ export function ContractTargetForm({ scheduleId, fromPlan = false, position: p, 
                 <input id={dateId} type="date" value={date} onChange={e => setDate(e.target.value)} aria-describedby={`${dateId}-h`} className={inputClass} />
               </div>
               <p id={`${dateId}-h`} className="text-caption text-warm-600 sm:col-span-2">{fromPlan ? 'Leave the date empty to use the required completion answered in the plan. A date entered here is kept when the plan is published again, unless that answer has changed.'
-                : 'Leave the date empty to use the one in the file. A date entered here is used for days late, recovery, risk, time impact and CPLI, and is carried to later updates of this project.'}</p>
+                : 'Leave the date empty to use the one in the file. A Must Finish By in the file is the project\'s, so the last activity must meet it. A date entered here is the milestone\'s: it is used for days late, recovery, risk, time impact and CPLI, and is carried to later updates of this project.'}</p>
             </div>
           ) : !err && <p role="status" className="text-body text-warm-600">Loading the activities…</p>}
           {err && <p role="alert" className="text-body text-status-at-risk">{err}</p>}

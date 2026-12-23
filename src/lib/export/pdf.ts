@@ -129,7 +129,7 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
     stats.forEach(([k, v], i) => {
       const x = M + i * colW
       p.drawRectangle({ x, y: y - 44, width: colW - 8, height: 50, color: rgb(0.973, 0.965, 0.953), borderColor: LINE, borderWidth: 0.5 })
-      p.drawText(k, { x: x + 8, y: y - 8, size: 7, font: bold, color: GREY })
+      p.drawText(fit(k, bold, 7, colW - 20), { x: x + 8, y: y - 8, size: 7, font: bold, color: GREY })
       p.drawText(fit(v, bold, 13, colW - 24), { x: x + 8, y: y - 30, size: 13, font: bold, color: NAVY })
     })
     y -= 72
