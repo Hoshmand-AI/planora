@@ -133,7 +133,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     case 'xer': {
       if (original) {
         const { text, encoding, bom } = decodeXer(original.content)
-        body = encodeXer(markXer(exportXerFromOriginal(text, xerUpdatesFrom(data.activities, data.cpm), { forecastFinish: data.analysis.forecastFinish, edits: xerEditsFrom(data.activities, scenarioEdits), progressMode: changedMode }), marking), encoding, bom)
+        body = encodeXer(markXer(exportXerFromOriginal(text, xerUpdatesFrom(data.activities, data.cpm), { forecastFinish: data.analysis.forecastFinish, edits: xerEditsFrom(data.activities, scenarioEdits), progressMode: changedMode, lagCalendar: schedule.options?.lagCalendar ?? null }), marking), encoding, bom)
       } else {
         body = encodeXer(markXer(exportXer(g, schedule.name, { exportedBy: auth.name, projectShortName: schedule.name, progressMode: mode }), marking))
       }

@@ -59,6 +59,7 @@ export function uploadedToGenerated(s: Schedule, activities: Activity[], relatio
       rationale: { summary: `From the uploaded file ${s.fileName}`, sources: [{ kind: 'file', label: s.fileName }], confidence: 'medium' },
       wbs: a.wbs || undefined, status: a.status, percentComplete: a.percentComplete,
       baselineStart: a.baselineStart, baselineFinish: a.baselineFinish,
+      ...(a.suspendDate ? { suspendDate: a.suspendDate } : {}),
       ...(a.activityType === 'loe' ? { levelOfEffort: { start: a.actualStart || a.earlyStart, finish: a.actualFinish || a.earlyFinish } } : {}),
       ...(overrides.has(a.id) ? { overrides: overrides.get(a.id) } : {}),
     }

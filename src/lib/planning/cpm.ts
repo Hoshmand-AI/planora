@@ -852,7 +852,7 @@ export function runCpm(input: CpmInput): CpmResult {
         earlyStartAt: instantText(node.es), earlyFinishAt: instantText(node.ef), lateStartAt: instantText(node.ls), lateFinishAt: instantText(node.lf),
         totalFloatMinutes: node.tf, freeFloatMinutes: node.ff,
         ...(node.state === 'progress' ? { remainingStart: instantText(node.rem > 0 ? node.resume : node.ef) } : {}),
-      } : {}),
+      } : node.state === 'progress' && node.rem > 0 ? { remainingStart: iso(node.resume) } : {}),
     }
   }
   const projectFinish = finishNode >= 0 ? times[nodes[finishNode].a.id].earlyFinish : iso(projectStartAt)

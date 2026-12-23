@@ -427,13 +427,14 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
 
     const isMilestone = tagText(own, 'Milestone') === '1'
     // Start vs finish milestone (P6 TT_Mile / TT_FinMile) from its time of day: at or before the
-    // calendar's first working time = start milestone, at or after its last = finish milestone.
+    // calendar's first working time, or as work resumes after a break = start milestone; at or after its
+    // last, or as work breaks off = finish milestone.
     let milestoneKind: Activity['milestoneKind'] = null
     if (isMilestone) {
       const t = timeToMin((tagText(own, 'Start').split('T')[1] || ''))
       const wt = (calendarId ? calMap.get(calendarId)?.workTimes : undefined) || [{ from: '08:00', to: '17:00' }]
       const dayStart = timeToMin(wt[0].from) ?? 480, dayEnd = timeToMin(wt[wt.length - 1].to) ?? 1020
-      if (t !== null) milestoneKind = t <= dayStart ? 'start' : t >= dayEnd ? 'finish' : null
+      if (t !== null) milestoneKind = t <= dayStart || wt.some(p => timeToMin(p.from) === t) ? 'start' : t >= dayEnd || wt.some(p => timeToMin(p.to) === t) ? 'finish' : null
     }
     // MS Project Deadline: a target finish. Kept as the activity's finish constraint (or the project's
     // required finish on an end activity) once the links are known.

@@ -10,6 +10,8 @@
 import type { GeneratedSchedule, PlanActivity, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { ExceptionCollector, type ExceptionReport } from '@/lib/parsers/exceptions'
 import { xerText, xerWorkPeriods, P6_NAME_MAX } from './xer'
+import { isMinutePrecise, lagCalendarText } from '@/lib/planning/cpm-input'
+import { lagCalendarFor, lagOptionOf } from './exact'
 import { hasResourceData } from '@/lib/planning/resource-types'
 
 /**
@@ -80,6 +82,8 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
   }
 
   const acts = s.activities
+  /** Calculated to the minute: the XER and MS Project exports write exact hours, times and calendar periods. */
+  const minute = isMinutePrecise(s.options)
   const withConstraint = acts.filter(a => a.constraint)
   const started = acts.filter(a => a.actualStart || a.actualFinish || (a.status && a.status !== 'not_started'))
   const withBaseline = acts.filter(a => a.baselineStart || a.baselineFinish)
@@ -100,9 +104,11 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
   switch (format) {
     case 'xer': {
       const extra = s.calendars.filter(c => c.extraWorkDays?.length)
-      if (extra.length) ex.add({ severity: 'loss', entity: 'calendar', field: 'CALENDAR.clndr_data (extra work days)', disposition: 'dropped', count: extra.reduce((n, c) => n + (c.extraWorkDays?.length ?? 0), 0), examples: extra.map(c => `${c.name}: ${c.extraWorkDays!.slice(0, 3).join(', ')}`), message: 'Work days added on a non-work weekday (calendar exceptions that add work) are not written; only holidays are' })
+      if (extra.length && !minute) ex.add({ severity: 'loss', entity: 'calendar', field: 'CALENDAR.clndr_data (extra work days)', disposition: 'dropped', count: extra.reduce((n, c) => n + (c.extraWorkDays?.length ?? 0), 0), examples: extra.map(c => `${c.name}: ${c.extraWorkDays!.slice(0, 3).join(', ')}`), message: 'Work days added on a non-work weekday (calendar exceptions that add work) are not written; only holidays are' })
       const times = s.calendars.filter(c => c.workTimes?.length && c.workTimes.map(w => `${w.from}-${w.to}`).join(',') !== xerWorkTimes(c))
-      if (times.length) ex.add({ severity: 'info', entity: 'calendar', field: 'CALENDAR.clndr_data (work times)', disposition: 'converted', count: times.length, examples: times.map(c => c.name), message: 'Work times of day are written as 08:00 starts with a 12:00–13:00 lunch; hours per day are kept' })
+      if (times.length && !minute) ex.add({ severity: 'info', entity: 'calendar', field: 'CALENDAR.clndr_data (work times)', disposition: 'converted', count: times.length, examples: times.map(c => c.name), message: 'Work times of day are written as 08:00 starts with a 12:00–13:00 lunch; hours per day are kept' })
+      const ownLag = s.links.filter(l => l.lagCalendar && l.lag !== 0 && l.lagCalendar !== (s.options?.lagCalendar ?? 'predecessor'))
+      if (minute && ownLag.length) ex.add({ severity: 'info', entity: 'relationship', field: 'TASKPRED.lag_hr_cnt', disposition: 'converted', count: ownLag.length, examples: ownLag.map(l => `${acts.find(a => a.id === l.from)?.code} -> ${acts.find(a => a.id === l.to)?.code}`), message: `P6 counts every lag of a project on one calendar; lags on another are written as the hours on ${lagCalendarText(s.options)} that reach the same date now` })
       const renamed = acts.filter(a => xerText(a.name) !== a.name)
       if (renamed.length) ex.add({ severity: 'info', entity: 'activity', field: 'TASK.task_name (characters)', disposition: 'converted', count: renamed.length, examples: renamed.map(a => a.code), message: 'Characters P6 cannot store in an XER (outside Windows-1252) were replaced' })
       const long = acts.filter(a => xerText(a.name).length > P6_NAME_MAX)
@@ -118,7 +124,18 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
       if (loeIn.length) ex.add({ severity: 'warning', entity: 'activity', field: 'Level of effort', disposition: 'converted', count: loeIn.length, examples: loeIn.map(a => a.code), message: 'MS Project has no level-of-effort type; written as tasks spanning their linked work, marked "Level of Effort" in Text2' })
       const hpd = (id?: string) => (calById.get(id || s.defaultCalendarId) ?? calById.get(s.defaultCalendarId))?.hoursPerDay ?? 8
       const byId = new Map(acts.map(a => [a.id, a]))
-      const lagOnOtherCal = s.links.filter(l => l.lag !== 0 && hpd(byId.get(l.from)?.calendarId) !== hpd(byId.get(l.to)?.calendarId))
+      if (minute) {
+        const cal = (id?: string) => calById.get(id || s.defaultCalendarId) ?? s.calendars[0]
+        const moved = s.links.filter(l => l.lag !== 0 && lagOptionOf(s, l) !== '24h' && cal() && lagCalendarFor(lagOptionOf(s, l), cal(byId.get(l.from)?.calendarId), cal(byId.get(l.to)?.calendarId), cal()).id !== cal(byId.get(l.to)?.calendarId).id)
+        if (moved.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LinkLag', disposition: 'converted', count: moved.length, examples: moved.map(l => `${byId.get(l.from)?.code} -> ${byId.get(l.to)?.code}`), message: `MS Project counts lag on the successor's calendar; these lags (on ${lagCalendarText(s.options)}) are written as the hours that reach the same date now` })
+        const second = acts.filter(a => a.constraint2)
+        if (second.length) ex.add({ severity: 'warning', entity: 'constraint', field: 'Second constraint', disposition: 'converted', count: second.length, examples: second.map(a => `${a.code} (${a.constraint2!.type} ${a.constraint2!.date})`), message: 'MS Project keeps one constraint per task; a second one that limits the finish is written as a Deadline, any other only when the task has no first constraint' })
+        const held = acts.filter(a => (a.externalEarlyStart && !a.actualStart) || a.externalLateFinish)
+        if (held.length) ex.add({ severity: 'warning', entity: 'constraint', field: 'Dates from other projects', disposition: 'converted', count: held.length, examples: held.map(a => a.code), message: 'An external early start is written as Start No Earlier Than when the task has no constraint of its own; external late finishes are not written' })
+        const suspended = acts.filter(a => a.resumeDate && a.actualStart && !a.actualFinish)
+        if (suspended.length) ex.add({ severity: 'loss', entity: 'activity', field: 'Suspend / resume dates', disposition: 'dropped', count: suspended.length, examples: suspended.map(a => a.code), message: 'The date suspended work resumes is not written; MS Project will schedule the remaining work from the status date' })
+      }
+      const lagOnOtherCal = minute ? [] : s.links.filter(l => l.lag !== 0 && hpd(byId.get(l.from)?.calendarId) !== hpd(byId.get(l.to)?.calendarId))
       if (lagOnOtherCal.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LinkLag', disposition: 'converted', count: lagOnOtherCal.length, examples: lagOnOtherCal.map(l => `${byId.get(l.from)?.code} -> ${byId.get(l.to)?.code}`), message: 'MS Project schedules lag on the successor\'s calendar; RunF9 (like P6) uses the predecessor\'s. Lags between calendars with different hours per day may schedule differently' })
       if (s.mustFinishBy) ex.add({ severity: 'info', entity: 'project', field: 'Must Finish By', disposition: 'converted', example: s.mustFinishBy, message: 'The required finish is written as a Deadline on the project\'s finish task' })
       if (ctx.progressMode) ex.add({ severity: 'info', entity: 'project', field: 'Out-of-sequence progress', disposition: 'dropped', example: ctx.progressMode === 'override' ? 'Progress override' : 'Retained logic', message: 'MS Project has no retained-logic / progress-override setting' })
