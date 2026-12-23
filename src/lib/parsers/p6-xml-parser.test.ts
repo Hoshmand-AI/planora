@@ -22,13 +22,13 @@ const rels = (p: ParsedSchedule) => {
 }
 const cpmOf = (p: ParsedSchedule) => completeSchedule({
   activities: p.activities, relationships: p.relationships, calendars: p.calendars, defaultCalendarId: p.defaultCalendarId,
-  projectStart: p.projectStart, projectFinish: p.projectFinish, dataDate: p.dataDate, mustFinishBy: p.mustFinishBy ?? null, progressMode: p.progressMode ?? 'retained',
+  projectStart: p.projectStart, projectFinish: p.projectFinish, dataDate: p.dataDate, mustFinishBy: p.mustFinishBy ?? null, progressMode: p.progressMode ?? 'retained', options: p.options ?? null,
 })
 
 describe('parseP6Xml: same project as XER', () => {
   it('reads the project header like the XER parser', () => {
     expect(xml.sourceType).toBe('p6_xml')
-    for (const k of ['projectName', 'projectKey', 'dataDate', 'projectStart', 'projectFinish', 'mustFinishBy', 'defaultCalendarId', 'progressMode'] as const) {
+    for (const k of ['projectName', 'projectKey', 'dataDate', 'projectStart', 'projectFinish', 'mustFinishBy', 'defaultCalendarId', 'progressMode', 'options', 'wbsNodes'] as const) {
       expect(xml[k], k).toEqual(xer[k])
     }
     expect(xml.projectName).toBe('EQ-1')
@@ -92,7 +92,8 @@ describe('parseP6Xml: same project as XER', () => {
     expect(xml.resources?.assignments).toHaveLength(3)
     expect(find('ActivityCodeType')).toMatchObject({ entity: 'code', count: 1 })
     expect(find('UDFType')).toMatchObject({ entity: 'udf', count: 1 })
-    expect(find('Activity.SecondaryConstraintType')).toMatchObject({ entity: 'constraint', severity: 'loss', examples: ['A1040 (Finish On or Before)'] })
+    // Imported (it used to be dropped)
+    expect(find('Activity.SecondaryConstraintType')).toBeUndefined()
     expect(find('Activity.DurationType')).toMatchObject({ entity: 'activity', count: 9 })
     expect(find('Activity.PhysicalPercentComplete')).toMatchObject({ disposition: 'converted' })
   })

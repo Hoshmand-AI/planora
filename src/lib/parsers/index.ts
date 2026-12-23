@@ -1,6 +1,6 @@
 // Single entry point for schedule-file ingestion.
 
-import type { ParsedSchedule } from './types'
+import type { ParsedSchedule, ParseOptions } from './types'
 import { parseXER } from './xer-parser'
 import { parseMSProjectXML } from './xml-parser'
 import { parseP6Xml, isP6Xml } from './p6-xml-parser'
@@ -9,8 +9,8 @@ import { parsePDF } from './pdf-parser'
 import { parseSpreadsheet } from './excel-parser'
 import { decodeCp1252 } from './xer-codec'
 
-export type { ParsedSchedule, ParsedSourceType } from './types'
-export { parseXER } from './xer-parser'
+export type { ParsedSchedule, ParsedSourceType, ParseOptions, ProjectInFile } from './types'
+export { parseXER, XerCutOffError } from './xer-parser'
 export { parseMSProjectXML } from './xml-parser'
 export { parseP6Xml } from './p6-xml-parser'
 export type { ExceptionReport, ExceptionRecord } from './exceptions'
@@ -31,7 +31,7 @@ function decodeText(data: Buffer): string {
   }
 }
 
-export async function parseScheduleFile(fileName: string, data: Buffer, scheduleId: string, opts: { projectId?: string | null } = {}): Promise<ParsedSchedule> {
+export async function parseScheduleFile(fileName: string, data: Buffer, scheduleId: string, opts: ParseOptions = {}): Promise<ParsedSchedule> {
   const ext = (fileName.toLowerCase().match(/\.[a-z0-9]+$/) || [''])[0]
   switch (ext) {
     case '.xer':

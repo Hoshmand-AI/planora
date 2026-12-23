@@ -159,8 +159,3 @@ export function mergeReports(direction: ExceptionDirection, format: string, ...r
   for (const rep of reports) for (const r of rep?.records || []) c.add({ ...r, examples: r.examples })
   return c.report()
 }
-
-/** True when a rounded value differs from the exact one by more than floating-point noise. */
-export function wasRounded(exact: number, rounded: number): boolean {
-  return Math.abs(exact - rounded) > 1e-6
-}

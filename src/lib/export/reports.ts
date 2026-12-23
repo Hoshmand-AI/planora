@@ -18,6 +18,7 @@ import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { DcmaReport } from '@/lib/planning/types'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { FINISH_LABELS } from '@/lib/analysis/schedule-analysis'
+import { datePair } from '@/lib/analysis/recalc-warning'
 import type { ScheduleComparison } from '@/lib/analysis/compare'
 import type { ProjectBrief } from '@/lib/analysis/brief'
 import type { CpmLinkFloat } from '@/lib/planning/types'
@@ -181,7 +182,7 @@ function issues(r: ReportInput, failing: DcmaReport['checks']): string[] {
     ...r.analysis.violations.map(v => `- ${codeOf(r, v.id)}: mandatory ${v.type === 'MSO' ? 'start' : 'finish'} ${d(v.constraintDate)} overrules logic by ${v.days} work days (logic date ${d(v.logicDate)}).`),
     ...failing.slice(0, 6).map(c => `- DCMA #${c.id} ${c.name} (${c.metric}): ${c.explanation}`),
   ]
-  if (r.analysis.recalc?.differing) out.push(`- ${r.analysis.recalc.differing} of ${r.analysis.recalc.compared} open activities carry dates or float in the file that differ from RunF9's recalculation by more than 1 day.`)
+  if (r.analysis.recalc?.differing) out.push(`- ${r.analysis.recalc.differing} of ${r.analysis.recalc.compared} open activities carry dates or float in the file that differ from RunF9's recalculation${r.analysis.recalc.precision ? '' : ' by more than 1 day'}.`)
   return out.length ? out : ['_None found._']
 }
 
@@ -358,12 +359,14 @@ const withBlank = (lines: string[]) => (lines.length ? ['', ...lines] : [])
  * every difference was kept hold at most 10, which the text says.
  */
 export function recalcSection(rc: NonNullable<ReportInput['analysis']['recalc']>): string {
+  /** Both dates, with their times where only the time differs */
+  const pair = (f: string | null | undefined, p: string | null | undefined) => (f && p ? datePair(f, p) : [d(f), d(p)])
   const rows = rc.samples.map(x => [
-    x.code, x.name, d(x.fileStart), d(x.runf9Start), d(x.fileFinish), d(x.runf9Finish), d(x.fileLateStart), d(x.runf9LateStart),
-    d(x.fileLateFinish), d(x.runf9LateFinish), x.fileFloat ?? '—', x.runf9Float ?? '—',
+    x.code, x.name, ...pair(x.fileStart, x.runf9Start), ...pair(x.fileFinish, x.runf9Finish), ...pair(x.fileLateStart, x.runf9LateStart),
+    ...pair(x.fileLateFinish, x.runf9LateFinish), x.fileFloat ?? '—', x.runf9Float ?? '—',
   ])
   const head = rc.samples.length === rc.differing
-    ? `${rc.differing} of ${rc.compared} open activities differ by more than 1 day in early/late dates or total float${rc.differing ? '; all are listed' : ''}.`
+    ? `${rc.differing} of ${rc.compared} open activities differ${rc.precision ? '' : ' by more than 1 day'} in early/late dates or total float${rc.differing ? '; all are listed' : ''}.`
     : `${rc.differing} of ${rc.compared} open activities differ by more than 1 day in finish or total float. This upload was analyzed before every difference was kept, so only ${rc.samples.length} are listed; upload the file again to list all ${rc.differing}.`
   return rows.length
     ? `${head}\n\n${table(['ID', 'Activity', 'File ES', 'RunF9 ES', 'File EF', 'RunF9 EF', 'File LS', 'RunF9 LS', 'File LF', 'RunF9 LF', 'File TF', 'RunF9 TF'], rows)}`

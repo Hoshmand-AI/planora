@@ -63,7 +63,7 @@ describe.skipIf(!BASE)('schema migrations on a fresh database', () => {
     expect(Object.keys(exact).map(k => b[k as keyof typeof b])).toEqual(Object.keys(exact).map(() => null))
     await db.createRelationships([{ id: 'r1', scheduleId: 's1', predecessorId: 'a', successorId: 'b', type: 'FS', lag: 7, lagMinutes: 10080, lagCalendar: '24h' }, { id: 'r2', scheduleId: 's1', predecessorId: 'a', successorId: 'b', type: 'SS', lag: 0 }])
     expect((await db.getRelationships('s1')).map(r => [r.lagMinutes, r.lagCalendar])).toEqual([[10080, '24h'], [null, null]])
-    const nodes = [{ id: 'w1', parentId: null, code: 'P', name: 'Project' }, { id: 'w2', parentId: 'w1', code: 'P.1', name: 'Level 1' }]
+    const nodes = [{ id: 'w1', parentId: null, code: 'P', name: 'Project', seq: 0 }, { id: 'w2', parentId: 'w1', code: 'P.1', name: 'Level 1', seq: 1 }]
     await db.saveScheduleWbs('s1', u.orgId, nodes)
     expect(await db.getScheduleWbs('s1', u.orgId)).toEqual(nodes)
     expect(await db.getScheduleWbs('s1', 'org_other')).toEqual([])

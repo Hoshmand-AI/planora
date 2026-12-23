@@ -9,6 +9,30 @@ import { randomUUID as uuid } from 'crypto'
 
 export type ParsedSourceType = 'p6_xer' | 'p6_xml' | 'ms_xml' | 'pdf' | 'excel' | 'csv' | 'word' | 'powerpoint'
 
+export interface ParseOptions {
+  /** P6 files with several projects: the project to import (its id or short name) */
+  projectId?: string | null
+  /** Read a P6 XER whose end marker is missing (refused by default: it is usually cut off) */
+  allowIncomplete?: boolean
+}
+
+/** A project a P6 file carries, for choosing which one to import (ParseOptions.projectId takes `id`). */
+export interface ProjectInFile {
+  id: string
+  /** The project ID P6 shows */
+  code: string
+  name: string
+  activityCount: number
+  dataDate: string | null
+  /** A baseline copy of another project in the file */
+  baseline: boolean
+  /** The one that was imported */
+  imported: boolean
+}
+
+/** The file's own calculated dates of one activity with their time of day, and its float in days (null = not in the file), to compare a precise recalculation with. */
+export interface FileTimes { earlyStart: string | null; earlyFinish: string | null; lateStart: string | null; lateFinish: string | null; totalFloat: number | null }
+
 export interface ParsedSchedule {
   projectName: string
   dataDate: string | null
@@ -47,6 +71,12 @@ export interface ParsedSchedule {
   options?: ScheduleOptions | null
   /** The file's work breakdown structure (Activity.wbsId names a node) */
   wbsNodes?: WbsNode[]
+  /** P6 only: every project in the file */
+  projectsInFile?: ProjectInFile[]
+  /** The file is cut off and was read all the same (ParseOptions.allowIncomplete) */
+  incomplete?: boolean
+  /** The file's calculated dates with their times, by Activity.id; only used to compare the recalculation with the file */
+  fileTimes?: Record<string, FileTimes>
   /** The file was written by RunF9's own exporter (a re-import of RunF9 output, not a project record) */
   runf9Export?: boolean
   /** P6 only: the project baseline exported in the same file (per-activity baseline by activity id) */

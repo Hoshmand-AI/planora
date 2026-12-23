@@ -36,7 +36,8 @@ describe('export exception reports', () => {
       expect(r.direction).toBe('export')
       expect(r.format).toBe(f)
       expect(rec(r, 'UDFVALUE'), f).toMatchObject({ entity: 'udf', disposition: 'dropped', count: 2 })
-      expect(rec(r, 'TASK.cstr_type2'), f).toMatchObject({ entity: 'constraint', severity: 'loss' })
+      // The secondary constraint is imported now, so it is no longer among what was never imported.
+      expect(rec(r, 'TASK.cstr_type2'), f).toBeUndefined()
     }
   })
 

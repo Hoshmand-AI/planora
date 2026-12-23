@@ -1,11 +1,12 @@
 // Microsoft Project XML Parser (MSPDI, xmlns http://schemas.microsoft.com/project)
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ConstraintType, Weekday, WorkCalendar } from '@/lib/planning/types'
+import type { ConstraintType, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { randomUUID as uuid } from 'crypto'
 import { ParsedSchedule, makeActivity, isoDatePrefix, addDaysIso, round2 } from './types'
+import { calendarFrom, isoAt, minutesOf, orderWbs, spanHours, spansOf, type Span } from './p6-common'
 import { mspResourceData } from './resources'
-import { ExceptionCollector, wasRounded, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
+import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
 
 /** Field id of Text1, which exportMspXml (and many P6→MSP exports) use for the activity code. */
 export const MSP_TEXT1_FIELD_ID = '188743731'
@@ -84,31 +85,15 @@ function timeToMin(t: string): number | null {
   return m ? +m[1] * 60 + +m[2] : null
 }
 
-function workingTimeHours(block: string): number {
-  let mins = 0
-  for (const wt of allBlocks(block, 'WorkingTime')) {
-    const f = timeToMin(tagText(wt, 'FromTime'))
-    let t = timeToMin(tagText(wt, 'ToTime'))
-    if (f === null || t === null) continue
-    if (t <= f) t += 24 * 60
-    mins += t - f
-  }
-  return mins / 60
+/** A day's WorkingTime periods (ToTime 00:00 = midnight). */
+function workingSpans(block: string): Span[] {
+  return allBlocks(block, 'WorkingTime').flatMap(wt => {
+    const f = timeToMin(tagText(wt, 'FromTime')), t = timeToMin(tagText(wt, 'ToTime'))
+    return f === null || t === null ? [] : spansOf(f, t)
+  })
 }
-
-/** A day's WorkingTime periods as HH:MM pairs in time order (ToTime 00:00 = midnight, written 24:00). */
-function workingPeriods(block: string): { from: string; to: string }[] {
-  const out: [number, number][] = []
-  for (const wt of allBlocks(block, 'WorkingTime')) {
-    const f = timeToMin(tagText(wt, 'FromTime'))
-    let t = timeToMin(tagText(wt, 'ToTime'))
-    if (f === null || t === null) continue
-    if (t <= f) t += 24 * 60
-    out.push([f, Math.min(t, 24 * 60)])
-  }
-  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
-  return out.sort((x, y) => x[0] - y[0]).map(([f, t]) => ({ from: hm(f), to: hm(t) }))
-}
+/** MS Project's standard day, for a work day the file gives no times for. */
+const STANDARD_DAY: Span[] = [[480, 720], [780, 1020]]
 
 function expandRange(from: string | null, to: string | null, max = 366): string[] | null {
   if (!from) return []
@@ -138,29 +123,28 @@ function buildCalendars(xml: string, warnings: string[], ex: ExceptionCollector)
   const rawById = new Map(raws.map(r => [r.uid, r]))
   const result = new Map<string, WorkCalendar>()
 
-  const resolve = (r: RawCal, depth = 0): WorkCalendar => {
-    const done = result.get(r.uid)
+  /** Working periods per weekday and dated exceptions (null = works that day, times not given), a base calendar's included. */
+  interface Resolved { week: Span[][]; dated: Map<string, Span[] | null> }
+  const resolved = new Map<string, Resolved>()
+  const resolve = (r: RawCal, depth = 0): Resolved => {
+    const done = resolved.get(r.uid)
     if (done) return done
     const baseRaw = r.base && r.base !== '-1' ? rawById.get(r.base) : undefined
     const base = baseRaw && depth < 10 ? resolve(baseRaw, depth + 1) : undefined
-    const dayWorking = new Map<number, boolean>()
-    const dayHours: number[] = []
-    let workTimes = base?.workTimes
-    let workTimesHours = 0
-    const holidays = new Set<string>(base?.holidays || [])
-    const extra = new Set<string>(base?.extraWorkDays || [])
+    const week: Span[][] = base ? [...base.week] : [0, 1, 2, 3, 4, 5, 6].map(d => (d >= 1 && d <= 5 ? STANDARD_DAY : []))
+    const dated = new Map(base?.dated)
 
-    const addException = (fromS: string, toS: string, working: boolean, label: string) => {
+    const addException = (fromS: string, toS: string, times: Span[] | null, label: string) => {
       const days = expandRange(isoDatePrefix(fromS), isoDatePrefix(toS))
       if (days === null) {
         warnings.push(`Calendar "${r.name}": exception "${label}" spans more than a year (recurring?); skipped`)
         ex.add({ severity: 'loss', entity: 'calendar', field: 'Calendar.Exception', disposition: 'dropped', example: `${r.name}: ${label}`, message: 'Calendar exception spanning more than a year was skipped' })
         return
       }
-      for (const d of days) {
-        if (working) { extra.add(d); holidays.delete(d) } else { holidays.add(d); extra.delete(d) }
-      }
+      for (const d of days) dated.set(d, times)
     }
+    /** The times of an exception: none when it is off, its own, or null when it works without saying when. */
+    const timesOf = (block: string, working: boolean): Span[] | null => { const own = workingSpans(block); return working ? (own.length ? own : null) : [] }
 
     const weekDays = firstBlock(r.block, 'WeekDays') || ''
     for (const wd of allBlocks(weekDays, 'WeekDay')) {
@@ -169,17 +153,11 @@ function buildCalendars(xml: string, warnings: string[], ex: ExceptionCollector)
       if (type === '0') {
         // MSP 2003-style exception inside WeekDays
         const tp = firstBlock(wd, 'TimePeriod') || ''
-        addException(tagText(tp, 'FromDate'), tagText(tp, 'ToDate'), working, 'exception')
+        addException(tagText(tp, 'FromDate'), tagText(tp, 'ToDate'), timesOf(wd, working), 'exception')
         continue
       }
       const n = parseInt(type, 10)
-      if (!(n >= 1 && n <= 7)) continue
-      dayWorking.set(n - 1, working)
-      if (working) {
-        const h = workingTimeHours(wd)
-        dayHours.push(h > 0 ? h : 8)
-        if (h > workTimesHours) { workTimesHours = h; workTimes = workingPeriods(wd) }
-      }
+      if (n >= 1 && n <= 7) week[n - 1] = working ? timesOf(wd, true) ?? STANDARD_DAY : []
     }
     for (const exc of allBlocks(firstBlock(r.block, 'Exceptions') || '', 'Exception')) {
       const tp = firstBlock(exc, 'TimePeriod') || ''
@@ -190,31 +168,15 @@ function buildCalendars(xml: string, warnings: string[], ex: ExceptionCollector)
         ex.add({ severity: 'loss', entity: 'calendar', field: 'Calendar.Exception.Type', disposition: 'dropped', example: `${r.name}: ${tagText(own, 'Name')}`, message: 'Recurring calendar exceptions are not expanded; their non-work days are missing' })
         continue
       }
-      addException(tagText(tp, 'FromDate'), tagText(tp, 'ToDate'), tagText(own, 'DayWorking') === '1', tagText(own, 'Name'))
+      addException(tagText(tp, 'FromDate'), tagText(tp, 'ToDate'), timesOf(exc, tagText(own, 'DayWorking') === '1'), tagText(own, 'Name'))
     }
 
-    const workDays: Weekday[] = []
-    for (let d = 0 as Weekday; d <= 6; d = (d + 1) as Weekday) {
-      const explicit = dayWorking.get(d)
-      const w = explicit !== undefined ? explicit : base ? base.workDays.includes(d) : d >= 1 && d <= 5
-      if (w) workDays.push(d)
-    }
-    const hoursPerDay = dayHours.length ? round2(Math.max(...dayHours)) : base?.hoursPerDay ?? 8
-    // keep only exceptions that actually change the week pattern
-    const hol = Array.from(holidays).filter(d => workDays.includes(new Date(d + 'T00:00:00Z').getUTCDay() as Weekday)).sort()
-    const ext = Array.from(extra).filter(d => !workDays.includes(new Date(d + 'T00:00:00Z').getUTCDay() as Weekday)).sort()
-    const cal: WorkCalendar = {
-      id: r.uid,
-      name: r.name || `Calendar ${r.uid}`,
-      workDays,
-      hoursPerDay,
-      holidays: hol,
-      ...(ext.length ? { extraWorkDays: ext } : {}),
-      ...(workTimes?.length ? { workTimes } : {}),
-      sourceName: r.name || undefined,
-    }
-    result.set(r.uid, cal)
-    return cal
+    const longest = week.reduce((m, d) => (spanHours(d) > spanHours(m) ? d : m), [] as Span[])
+    const usual = (date: string) => { const d = week[new Date(date + 'T00:00:00Z').getUTCDay()]; return d.length ? d : longest.length ? longest : STANDARD_DAY }
+    result.set(r.uid, calendarFrom({ id: r.uid, name: r.name || `Calendar ${r.uid}`, week, dated: new Map([...dated].map(([d, t]) => [d, t ?? usual(d)])) }))
+    const out = { week, dated }
+    resolved.set(r.uid, out)
+    return out
   }
   for (const r of raws) resolve(r)
   for (const r of raws) if (r.base && r.base !== '-1' && !rawById.has(r.base)) ex.add({ severity: 'warning', entity: 'calendar', field: 'Calendar.BaseCalendarUID', disposition: 'defaulted', example: r.name || r.uid, message: 'Base calendar not in the file; days the calendar does not define default to Monday–Friday' })
@@ -294,6 +256,10 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const projectStart = isoDatePrefix(tagText(header, 'StartDate'))
   const projectFinish = isoDatePrefix(tagText(header, 'FinishDate'))
   const dataDate = isoDatePrefix(tagText(header, 'StatusDate')) || isoDatePrefix(tagText(header, 'CurrentDate'))
+  // Kept to the minute: the status date and start with their times, lags on the successor's calendar (as MS Project counts them).
+  const options: ScheduleOptions = { timeUnit: 'minute', lagCalendar: 'successor' }
+  if (isoAt(tagText(header, 'StatusDate'))) options.dataDateAt = isoAt(tagText(header, 'StatusDate'))
+  if (isoAt(tagText(header, 'StartDate'))) options.projectStartAt = isoAt(tagText(header, 'StartDate'))
   const minutesPerDay = parseFloat(tagText(header, 'MinutesPerDay'))
   const projectCalUid = tagText(header, 'CalendarUID')
 
@@ -321,6 +287,9 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const defaultCalendarId = projectCalUid && calMap.has(projectCalUid) ? projectCalUid : calMap.size ? Array.from(calMap.keys())[0] : null
   const defaultHpd = minutesPerDay > 0 ? minutesPerDay / 60 : (defaultCalendarId ? calMap.get(defaultCalendarId)!.hoursPerDay : 8)
 
+  // One "day" in MS Project is the project's minutes per day, whatever hours the project calendar works.
+  if (defaultCalendarId) calMap.set(defaultCalendarId, { ...calMap.get(defaultCalendarId)!, hoursPerDay: defaultHpd })
+
   const tasksBlock = firstBlock(xml, 'Tasks') || ''
   const taskBlocks = allBlocks(tasksBlock, 'Task')
   const activities: Activity[] = []
@@ -333,8 +302,10 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const summaryUidStack: string[] = []
   const workUnder = new Map<string, string[]>()
   let idKeyed = 0, inactive = 0
+  const wbsNodes: Parameters<typeof orderWbs>[0] = []
+  const fileTimes: NonNullable<ParsedSchedule['fileTimes']> = {}
   const pendingLinks: { succUid: string; block: string }[] = []
-  const deadlines: { a: Activity; date: string }[] = []
+  const deadlines: { a: Activity; date: string; at: string | null }[] = []
 
   for (const block of taskBlocks) {
     const own = stripBlocks(block, ['PredecessorLink', 'ExtendedAttribute', 'Baseline', 'TimephasedData'])
@@ -362,6 +333,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       if (isSummary) {
         while (outlineStack.length < level - 1) outlineStack.push('')
         outlineStack.push(ownWbs ? `${ownWbs} ${name}` : '')
+        wbsNodes.push({ id: uid, parentId: [...summaryUidStack].reverse().find(Boolean) ?? null, code: ownWbs || uid, name, seq: wbsNodes.length })
         while (summaryUidStack.length < level - 1) summaryUidStack.push('')
         summaryUidStack.push(uid)
         if (!workUnder.has(uid)) workUnder.set(uid, [])
@@ -377,18 +349,13 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     }
     const calendarId = hasOwnCal ? calUidRaw : defaultCalendarId
     const hpd = hasOwnCal ? calMap.get(calUidRaw)!.hoursPerDay : defaultHpd
-    const days = (d: string, field?: string) => {
-      const exact = mspDurationHours(d, hpd) / hpd
-      const r = round2(exact)
-      if (field && wasRounded(exact, r)) ex.add({ severity: 'info', entity: 'activity', field, disposition: 'converted', example: name, message: 'Duration converted to work days and rounded to 0.01 day' })
-      return r
-    }
+    const days = (d: string) => round2(mspDurationHours(d, hpd) / hpd)
     // Slack values are integers in tenths of minutes
     const slack = (v: string) => (v === '' ? null : round2(parseFloat(v) / (600 * hpd)))
 
     // Elapsed durations ("30 edays": a cure, a lead time) are wall-clock time, not working time.
     const elapsedDuration = ELAPSED_FORMATS.has(tagText(own, 'DurationFormat'))
-    let duration = days(tagText(own, 'Duration'), 'Task.Duration')
+    let duration = days(tagText(own, 'Duration'))
     if (elapsedDuration && duration > 0) {
       const calendarDays = mspDurationHours(tagText(own, 'Duration'), 24) / 24
       duration = Math.max(1, Math.round((calendarDays * 5) / 7))
@@ -477,7 +444,10 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       name,
       wbs: isSummary ? ownWbs : parentWbs || ownWbs,
       duration,
-      remainingDuration: remTxt ? (elapsedDuration ? Math.min(duration, Math.round((mspDurationHours(remTxt, 24) / 24 * 5) / 7)) : days(remTxt, 'Task.RemainingDuration')) : status === 'complete' ? 0 : duration,
+      remainingDuration: remTxt ? (elapsedDuration ? Math.min(duration, Math.round((mspDurationHours(remTxt, 24) / 24 * 5) / 7)) : days(remTxt)) : status === 'complete' ? 0 : duration,
+      // An elapsed duration is approximated in work days above, so it has no exact minutes.
+      durationMinutes: elapsedDuration ? null : minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)),
+      remainingMinutes: elapsedDuration ? null : remTxt ? minutesOf(mspDurationHours(remTxt, hpd)) : status === 'complete' ? 0 : minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)),
       percentComplete: pct,
       earlyStart: isoDatePrefix(tagText(own, 'EarlyStart')) || isoDatePrefix(tagText(own, 'Start')),
       earlyFinish: isoDatePrefix(tagText(own, 'EarlyFinish')) || isoDatePrefix(tagText(own, 'Finish')),
@@ -485,6 +455,8 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       lateFinish: isoDatePrefix(tagText(own, 'LateFinish')),
       actualStart,
       actualFinish,
+      actualStartAt: isoAt(tagText(own, 'ActualStart')),
+      actualFinishAt: isoAt(tagText(own, 'ActualFinish')),
       baselineStart,
       baselineFinish,
       totalFloat: tf ?? 0,
@@ -496,10 +468,16 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       calendarId,
       constraintType,
       constraintDate: constraintType ? constraintDate : null,
+      constraintAt: constraintType ? isoAt(tagText(own, 'ConstraintDate')) : null,
+      wbsId: isSummary ? (wbsNodes.at(-1)?.id === uid ? uid : null) : level > 0 ? [...summaryUidStack].reverse().find(Boolean) ?? null : null,
       sourceId: uid,
     })
+    fileTimes[a.id] = {
+      earlyStart: isoAt(tagText(own, 'EarlyStart')) || isoAt(tagText(own, 'Start')), earlyFinish: isoAt(tagText(own, 'EarlyFinish')) || isoAt(tagText(own, 'Finish')),
+      lateStart: isoAt(tagText(own, 'LateStart')), lateFinish: isoAt(tagText(own, 'LateFinish')), totalFloat: tf,
+    }
     activities.push(a)
-    if (deadline && !isSummary) deadlines.push({ a, date: deadline })
+    if (deadline && !isSummary) deadlines.push({ a, date: deadline, at: isoAt(tagText(own, 'Deadline')) })
     byUid.set(uid, a)
     hpdByUid.set(uid, hpd)
     for (const link of allBlocks(block, 'PredecessorLink')) pendingLinks.push({ succUid: uid, block: link })
@@ -525,19 +503,18 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     const lagRaw = parseFloat(tagText(block, 'LinkLag') || '0') || 0
     const fmt = tagText(block, 'LagFormat')
     let lag: number
+    let exactLag: Pick<Relationship, 'lagMinutes' | 'lagCalendar'> = {}
     if (fmt === '19' || fmt === '20') {
       // percentage lag: LinkLag is percent × 10 of the predecessor duration
       lag = round2((lagRaw / 1000) * pred.duration)
       ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LagFormat (percent)', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Percentage lag converted to work days of the predecessor duration' })
     } else if (ELAPSED_FORMATS.has(fmt)) {
-      // elapsed units: LinkLag is in tenths of minutes of wall-clock time
+      // elapsed units: LinkLag is in tenths of minutes of wall-clock time, counted around the clock
       lag = round2(lagRaw / 600 / 24)
-      warnings.push(`Link ${pred.activityId} → ${succ.activityId}: elapsed lag converted to ${lag} calendar days`)
-      ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LagFormat (elapsed)', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Elapsed lag converted to work days (one per calendar day)' })
+      exactLag = { lagMinutes: Math.round(lagRaw / 10), lagCalendar: '24h' }
     } else {
-      const exact = lagRaw / (600 * (hpdByUid.get(succUid) ?? defaultHpd))
-      lag = round2(exact)
-      if (wasRounded(exact, lag)) ex.add({ severity: 'info', entity: 'relationship', field: 'PredecessorLink.LinkLag', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Lag converted to work days and rounded to 0.01 day' })
+      lag = round2(lagRaw / (600 * (hpdByUid.get(succUid) ?? defaultHpd)))
+      exactLag = { lagMinutes: Math.round(lagRaw / 10) }
     }
     // A link on a summary task applies to the work under it (summaries themselves are not scheduled).
     const leaves = (uid: string, a: Activity) => (a.activityType === 'summary' ? (workUnder.get(uid) ?? []).map(u => byUid.get(u)).filter((x): x is Activity => !!x && x.activityType !== 'summary') : [a])
@@ -551,7 +528,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       summaryLinks++
       ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink (summary task)', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Link on a summary task applied to each work task under it' })
     }
-    for (const p of preds) for (const q of succs) if (p !== q) relationships.push({ id: uuid(), scheduleId, predecessorId: p.id, successorId: q.id, type, lag })
+    for (const p of preds) for (const q of succs) if (p !== q) relationships.push({ id: uuid(), scheduleId, predecessorId: p.id, successorId: q.id, type, lag, ...exactLag })
   }
   if (summaryLinks > 0) warnings.push(`${summaryLinks} link${summaryLinks === 1 ? '' : 's'} on summary tasks ${summaryLinks === 1 ? 'was' : 'were'} applied to the work tasks under them`)
 
@@ -560,14 +537,17 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   // Finish On or Before constraint unless it already has a constraint, which it keeps.
   const hasSucc = new Set(relationships.map(r => r.predecessorId))
   let mustFinishBy: string | null = null
-  for (const { a, date } of deadlines) {
+  for (const { a, date, at } of deadlines) {
     if (!hasSucc.has(a.id)) {
-      if (!mustFinishBy || date > mustFinishBy) mustFinishBy = date
+      if (!mustFinishBy || date > mustFinishBy) { mustFinishBy = date; options.mustFinishByAt = at }
       ex.add({ severity: 'info', entity: 'project', field: 'Task.Deadline', disposition: 'converted', example: a.activityId, message: 'Deadline on an end task read as the project\'s required finish (Must Finish By)' })
     } else if (!a.constraintType) {
-      a.constraintType = 'FNLT'; a.constraintDate = date
+      a.constraintType = 'FNLT'; a.constraintDate = date; a.constraintAt = at
       ex.add({ severity: 'info', entity: 'constraint', field: 'Task.Deadline', disposition: 'converted', example: a.activityId, message: 'Deadline read as a Finish On or Before constraint' })
-    } else ex.add({ severity: 'warning', entity: 'constraint', field: 'Task.Deadline', disposition: 'dropped', example: a.activityId, message: 'Deadline on a task that already has a constraint is not kept (the constraint is)' })
+    } else if (a.constraintType !== 'MSO' && a.constraintType !== 'MFO') {
+      a.constraint2Type = 'FNLT'; a.constraint2Date = date; a.constraint2At = at
+      ex.add({ severity: 'info', entity: 'constraint', field: 'Task.Deadline (second constraint)', disposition: 'converted', example: a.activityId, message: 'Deadline on a task that has a constraint read as a second, Finish On or Before constraint' })
+    } else ex.add({ severity: 'warning', entity: 'constraint', field: 'Task.Deadline', disposition: 'dropped', example: a.activityId, message: 'Deadline on a task held by a Must Start On or Must Finish On constraint is not kept (the constraint is)' })
   }
 
   // base calendars plus any (resource) calendar a task actually uses
@@ -585,6 +565,9 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     relationships,
     calendars,
     defaultCalendarId,
+    options,
+    wbsNodes: orderWbs(wbsNodes),
+    fileTimes,
     warnings,
     exceptions: ex.report(),
     sourceType: 'ms_xml',

@@ -1,25 +1,45 @@
 // The import warning that compares the file's own finish dates and float with RunF9's
-// recalculation. Only fields that actually differ by more than one day are listed. Pure, so it is
-// unit tested.
+// recalculation. Only the fields that differ are listed: by more than one day, or by any working time when
+// the schedule is calculated to the minute. Pure, so it is unit tested.
 
-import type { RecalcDifference } from './schedule-analysis'
+import type { RecalcDifference, RecalcField, ScheduleAnalysis } from './schedule-analysis'
 import { fmtDate } from '@/lib/format'
 
 const DAY = 86_400_000
 const dayGap = (a: string, b: string) => Math.abs(Math.round((Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10))) / DAY))
 
-/** The fields of one differing activity that differ by more than 1 day, in plain words; empty when none do. */
+/** A date of the file and RunF9's beside it; with their times when they fall on the same day. */
+export function datePair(file: string, runf9: string): [string, string] {
+  const timed = file.slice(0, 10) === runf9.slice(0, 10) && file.length > 10 && runf9.length > 10
+  return [file, runf9].map(x => fmtDate(x) + (timed ? ` ${x.slice(11, 16)}` : '')) as [string, string]
+}
+
+/** What differs for one activity, in plain words; empty when nothing does (more than 1 day apart, or as the comparison to the minute found). */
 export function describeDifference(d: RecalcDifference): string {
   const parts: string[] = []
-  const date = (label: string, f: string | null | undefined, p: string | null | undefined) => {
-    if (f && p && dayGap(f, p) > 1) parts.push(`${label} file ${fmtDate(f)} / RunF9 ${fmtDate(p)}`)
+  const date = (key: RecalcField, label: string, f: string | null | undefined, p: string | null | undefined) => {
+    if (!f || !p || !(d.differs ? d.differs.includes(key) : dayGap(f, p) > 1)) return
+    const [file, runf9] = datePair(f, p)
+    parts.push(`${label} file ${file} / RunF9 ${runf9}`)
   }
-  date('start', d.fileStart, d.runf9Start)
-  date('finish', d.fileFinish, d.runf9Finish)
-  date('late start', d.fileLateStart, d.runf9LateStart)
-  date('late finish', d.fileLateFinish, d.runf9LateFinish)
-  if (d.fileFloat != null && d.runf9Float != null && Math.abs(d.fileFloat - d.runf9Float) > 1) parts.push(`float file ${d.fileFloat}d / RunF9 ${d.runf9Float}d`)
+  date('start', 'start', d.fileStart, d.runf9Start)
+  date('finish', 'finish', d.fileFinish, d.runf9Finish)
+  date('lateStart', 'late start', d.fileLateStart, d.runf9LateStart)
+  date('lateFinish', 'late finish', d.fileLateFinish, d.runf9LateFinish)
+  if (d.fileFloat != null && d.runf9Float != null && (d.differs ? d.differs.includes('float') : Math.abs(d.fileFloat - d.runf9Float) > 1)) parts.push(`float file ${d.fileFloat}d / RunF9 ${d.runf9Float}d`)
   return parts.length ? `${d.code}: ${parts.join(', ')}` : ''
+}
+
+type Recalc = NonNullable<ScheduleAnalysis['recalc']>
+/**
+ * A comparison stored before started work was left out of the early-start check (P6 writes its remaining
+ * start there, RunF9 its actual start): those differences are dropped, and activities with no other
+ * difference no longer count. `started` = codes of activities with an actual start.
+ */
+export function withoutStartedStarts(recalc: Recalc | null | undefined, started: ReadonlySet<string>): Recalc | null {
+  if (!recalc || recalc.precision) return recalc ?? null
+  const samples = recalc.samples.map(s => (started.has(s.code) ? { ...s, fileStart: null } : s)).filter((s, i) => s === recalc.samples[i] || !!describeDifference(s))
+  return { ...recalc, samples, differing: recalc.differing - (recalc.samples.length - samples.length) }
 }
 
 /** Notes about how RunF9 calculated the dates (src/lib/planning/complete-schedule.ts). */
@@ -44,8 +64,8 @@ export function importNotes(stored: string[], loadNote: string | null, analyzedB
   return out
 }
 
-export function recalcWarning(recalc: { compared: number; differing: number; samples: RecalcDifference[] } | null | undefined): string | null {
+export function recalcWarning(recalc: { compared: number; differing: number; samples: RecalcDifference[]; precision?: 'minute' } | null | undefined): string | null {
   if (!recalc || recalc.differing <= 0) return null
   const examples = recalc.samples.map(describeDifference).filter(Boolean).slice(0, 3)
-  return `${recalc.differing} of ${recalc.compared} open activities have dates or total float in the file that differ from RunF9's recalculation by more than 1 day${examples.length ? ` (e.g. ${examples.join('; ')})` : ''}; the QA/QC report lists every one.`
+  return `${recalc.differing} of ${recalc.compared} open activities have dates or total float in the file that differ from RunF9's recalculation${recalc.precision ? '' : ' by more than 1 day'}${examples.length ? ` (e.g. ${examples.join('; ')})` : ''}; the QA/QC report lists every one.`
 }

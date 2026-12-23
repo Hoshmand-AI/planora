@@ -57,7 +57,7 @@ describe('XER import checks', () => {
     const neg = sample.replace('1004\t1\t12\t100\t0\t', '1004\t1\t12\t100\t-15\t')
     const p = parseXER(neg, 'n')
     expect(p.activities.find(a => a.activityId === 'A1030')!.percentComplete).toBe(0)
-    expect(p.warnings.some(w => /A1030: percent complete -15 is outside 0–100; set to 0/.test(w))).toBe(true)
+    expect(p.warnings.some(w => /1 activity has a percent complete outside 0–100 in the file; set to 0 \(A1030\)/.test(w))).toBe(true)
   })
 
   it('names the tables RunF9 does not model and counts resource assignments', () => {

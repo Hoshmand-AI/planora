@@ -33,7 +33,7 @@ export async function loadScheduleResources(schedule: Schedule, orgId: string, a
     if (!f) return null
     const { parseScheduleFile } = await import('@/lib/parsers')
     try {
-      const parsed = await parseScheduleFile(f.fileName, f.content, schedule.id, { projectId: schedule.sourceType === 'p6_xer' || schedule.sourceType === 'p6_xml' ? schedule.projectKey ?? null : null })
+      const parsed = await parseScheduleFile(f.fileName, f.content, schedule.id, { projectId: schedule.sourceType === 'p6_xer' || schedule.sourceType === 'p6_xml' ? schedule.projectKey ?? null : null, allowIncomplete: true })
       data = parsed.resources ?? null
     } catch {
       data = null

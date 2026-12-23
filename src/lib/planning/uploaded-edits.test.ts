@@ -18,13 +18,15 @@ import { guidanceFor } from '@/lib/analysis/dcma-guidance'
 const xer = fs.readFileSync(path.join(__dirname, '../parsers/__fixtures__/sample.xer'), 'latin1')
 // The sample's finish milestone is pinned by a Finish On constraint (06/30/2026), so nothing upstream
 // can move the finish; without it, logic drives the finish (A1040 -> A1050 -> A1070).
-const logicDriven = xer.replace('\tCS_MEO\t', '\t\t')
+// The link from the other project's activity 9999 is taken out too: P6 holds A1050 at the date that work gives,
+// so no change to A1040 could bring it forward (the import used to lose that hold).
+const logicDriven = xer.replace('\tCS_MEO\t', '\t\t').replace(/%R\t9\t1006\t9999[^\r\n]*\r?\n/, '')
 
 function load(text = xer, id = 's1') {
   const p = parseXER(text, id)
   const net: NetworkInput = {
     activities: p.activities, relationships: p.relationships, calendars: p.calendars, defaultCalendarId: p.defaultCalendarId,
-    projectStart: p.projectStart, dataDate: p.dataDate, mustFinishBy: p.mustFinishBy ?? null, progressMode: 'retained',
+    projectStart: p.projectStart, dataDate: p.dataDate, mustFinishBy: p.mustFinishBy ?? null, progressMode: 'retained', options: p.options ?? null,
   }
   return { p, net }
 }

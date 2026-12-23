@@ -127,8 +127,8 @@ export interface ScheduleOptions {
   mustFinishByAt?: string | null
 }
 
-/** One node of the source file's work breakdown structure. */
-export interface WbsNode { id: string; parentId: string | null; code: string; name: string; sort?: number }
+/** One node of the source file's work breakdown structure; `seq` is its place in the file's order (parents before children). */
+export interface WbsNode { id: string; parentId: string | null; code: string; name: string; seq: number }
 
 export interface CpmLink {
   from: string
@@ -190,7 +190,7 @@ export interface CpmTimes {
   lateFinishAt?: string
   totalFloatMinutes?: number
   freeFloatMinutes?: number
-  /** Minute mode, in-progress work: when its remaining duration starts (P6 Remaining Early Start) */
+  /** In-progress work: when its remaining duration starts (P6 Remaining Early Start); a day, with its time in minute mode */
   remainingStart?: string
 }
 
@@ -651,6 +651,8 @@ export interface PlanActivity extends CpmActivity {
   percentComplete?: number
   baselineStart?: string | null
   baselineFinish?: string | null
+  /** When suspended work stopped (its resume date is on CpmActivity); exports write it back */
+  suspendDate?: string | null
   /** Placeholder for a withheld/classified constraint */
   placeholder?: boolean
   /**

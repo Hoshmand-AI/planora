@@ -2,8 +2,8 @@
 //
 // Produces the same ParsedSchedule as the XER parser, with the same field semantics, so the XER and
 // the P6 XML export of one project give identical activities, relationships, calendars and CPM:
-//   PlannedDuration / RemainingDuration / TotalFloat / FreeFloat / Lag are hours, converted to work
-//   days on the activity's calendar (lags on the predecessor's calendar, P6's default lag calendar);
+//   PlannedDuration / RemainingDuration / TotalFloat / FreeFloat / Lag are hours: kept to the minute for
+//   the calculation, and shown in days of the activity's calendar (lags in days of the lag calendar);
 //   PlannedStart/Finish are the target dates (baseline fields, as XER target_start/end_date);
 //   PhysicalPercentComplete (else PercentComplete) is the progress, as XER phys_complete_pct.
 // Resources, resource rates and assignments are read for resource analysis (./resources.ts), and
@@ -12,11 +12,12 @@
 // projects, baselines, unmapped fields) is listed in the import exception report.
 
 import type { Activity, Relationship } from '@/lib/db'
-import type { ConstraintType, ProgressMode, Weekday, WorkCalendar } from '@/lib/planning/types'
+import type { LagCalendar, ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import type { EmbeddedBaseline } from '@/lib/analysis/baseline'
 import { randomUUID as uuid } from 'crypto'
-import { ParsedSchedule, makeActivity, isoDatePrefix, round2, constraintFromLabel } from './types'
-import { ExceptionCollector, wasRounded, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
+import { ParsedSchedule, ParseOptions, makeActivity, isoDatePrefix, round2 } from './types'
+import { calendarFrom, criticalRuleFrom, ImportNotes, isoAt, isoAtOrDay, lagCalendarFrom, lagCalendarOf, minutesOf, orderWbs, outsideLinkNote, outsideLinks, p6Constraint, plural, shiftHoursIfDifferent, SHIFT_HOURS_NOTE, spansOf, type Span } from './p6-common'
+import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
 import { parseXmlTree, child, children, childText, XmlError, type XNode } from './xml-tree'
 import { p6XmlResourceData } from './resources'
 
@@ -49,90 +50,62 @@ function minutes(t: string): number | null {
 }
 
 /** P6 XML work periods: Finish is the last working minute (08:00–11:59 is four hours; 00:00 = midnight). */
-function periods(workTimes: XNode[]): [number, number][] {
-  const out: [number, number][] = []
-  for (const wt of workTimes) {
-    const s = minutes(childText(wt, 'Start'))
-    let f = minutes(childText(wt, 'Finish'))
-    if (s === null || f === null) continue
-    if (f % 30 === 29) f += 1 // last working minute on P6's half-hour grid (11:59 = 12:00, 17:29 = 17:30)
-    if (f <= s) f += 24 * 60
-    out.push([s, Math.min(f, 24 * 60)])
-  }
-  return out.sort((a, b) => a[0] - b[0])
+function periods(workTimes: XNode[]): Span[] {
+  return workTimes.flatMap(wt => {
+    const s = minutes(childText(wt, 'Start')), f = minutes(childText(wt, 'Finish'))
+    // The last working minute on P6's half-hour grid (11:59 = 12:00, 17:29 = 17:30, 23:59 = midnight).
+    return s === null || f === null ? [] : spansOf(s, f % 30 === 29 ? f + 1 : f)
+  })
 }
 
-const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
-const hoursOf = (p: [number, number][]) => p.reduce((n, [s, f]) => n + f - s, 0) / 60
+/** Elements of a calendar the import reads (anything else in it is reported). */
+const READ_CALENDAR = new Set(['ObjectId', 'Name', 'IsDefault', 'HoursPerDay', 'HoursPerWeek', 'HoursPerMonth', 'HoursPerYear', 'StandardWorkWeek', 'HolidayOrExceptions', 'HolidayExceptions',
+  'BaseCalendarObjectId', 'ProjectObjectId', 'Type', 'IsPersonal', 'CreateDate', 'CreateUser', 'LastUpdateDate', 'LastUpdateUser'])
 
-function parseCalendar(c: XNode, warnings: string[], ex: ExceptionCollector): { cal: WorkCalendar; isDefault: boolean } {
+function parseCalendar(c: XNode, notes: ImportNotes, ex: ExceptionCollector): { cal: WorkCalendar; isDefault: boolean } {
   const id = childText(c, 'ObjectId')
   const name = childText(c, 'Name') || `Calendar ${id}`
-  const workDays: Weekday[] = []
-  const dayHours = new Map<number, number>()
-  let workTimes: WorkCalendar['workTimes']
-  let workTimesHours = 0
-  const week = child(c, 'StandardWorkWeek')
-  if (week) {
-    for (const d of children(week, 'StandardWorkHours')) {
+  const std = child(c, 'StandardWorkWeek')
+  let week: (Span[] | undefined)[] | null = null
+  if (std) {
+    week = []
+    for (const d of children(std, 'StandardWorkHours')) {
       const n = DAY_NAMES.indexOf(childText(d, 'DayOfWeek').toLowerCase())
-      if (n < 0) continue
-      const p = periods(children(d, 'WorkTime'))
-      if (!p.length) continue
-      workDays.push(n as Weekday)
-      const h = hoursOf(p)
-      dayHours.set(n, h)
-      if (h > workTimesHours) { workTimesHours = h; workTimes = p.map(([s, f]) => ({ from: hm(s), to: hm(f) })) }
+      if (n >= 0) week[n] = periods(children(d, 'WorkTime'))
     }
   } else {
-    workDays.push(1, 2, 3, 4, 5)
-    warnings.push(`Calendar "${name}" has no StandardWorkWeek data; assumed Mon–Fri`)
+    notes.line('dates', `Calendar "${name}" has no work week in the file; Monday to Friday is assumed.`)
     ex.add({ severity: 'warning', entity: 'calendar', field: 'Calendar.StandardWorkWeek', disposition: 'defaulted', example: name, message: 'Calendar without a work week; Monday–Friday assumed' })
   }
-  workDays.sort((a, b) => a - b)
   if (childText(c, 'BaseCalendarObjectId')) ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar.BaseCalendarObjectId', disposition: 'dropped', example: name, message: 'Base calendar link not kept; the calendar\'s own work week and exceptions are used' })
+  for (const f of c.children) if (!READ_CALENDAR.has(f.name) && (f.children.length || !EMPTYISH.test(f.text.trim()))) {
+    // Nested data in a calendar can be work time: it must not go missing quietly.
+    ex.add({ severity: f.children.length ? 'warning' : 'info', entity: 'calendar', field: `Calendar.${f.name}`, disposition: 'dropped', example: name, message: `Part of the calendar RunF9 does not read; ${ORIGINAL_ONLY.toLowerCase()}` })
+    if (f.children.length) notes.add('dates', `calendar-part:${f.name}`, name, (n, eg) => `${plural(n, 'calendar has', 'calendars have')} a section RunF9 does not read (${f.name}), so ${n === 1 ? 'its' : 'their'} working time may be incomplete (${eg}).`)
+  }
 
-  const declared = parseFloat(childText(c, 'HoursPerDay'))
-  const derived = dayHours.size ? Math.max(...dayHours.values()) : 0
-  const hoursPerDay = declared > 0 ? declared : derived > 0 ? round2(derived) : 8
-
-  const holidays: string[] = []
-  const extraWorkDays: string[] = []
-  for (const e of children(child(c, 'HolidayExceptions'), 'HolidayException')) {
+  // Oracle's name is HolidayOrExceptions; the other spelling is what earlier RunF9 test files used.
+  const dated = new Map<string, Span[]>()
+  for (const e of [...children(child(c, 'HolidayOrExceptions'), 'HolidayOrException'), ...children(child(c, 'HolidayExceptions'), 'HolidayException')]) {
     const iso = isoDatePrefix(childText(e, 'Date'))
-    if (!iso) continue
-    const wd = new Date(iso + 'T00:00:00Z').getUTCDay()
-    const p = periods(children(e, 'WorkTime'))
-    if (!p.length) {
-      if (workDays.includes(wd as Weekday)) holidays.push(iso)
-    } else if (!workDays.includes(wd as Weekday)) {
-      extraWorkDays.push(iso)
-    } else if (Math.abs(hoursOf(p) - (dayHours.get(wd) ?? 0)) > 0.01) {
-      ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar.HolidayException.WorkTime', disposition: 'converted', example: `${name} ${iso}`, message: 'Exception changes the work hours of a work day; RunF9 counts it as a normal work day' })
-    }
+    if (iso) dated.set(iso, periods(children(e, 'WorkTime')))
   }
-  holidays.sort()
-  extraWorkDays.sort()
-  return {
-    cal: {
-      id, name, workDays, hoursPerDay, holidays,
-      ...(extraWorkDays.length ? { extraWorkDays } : {}),
-      ...(workTimes?.length ? { workTimes } : {}),
-      sourceName: name,
-    },
-    isDefault: yes(childText(c, 'IsDefault')),
-  }
+  const cal = calendarFrom({ id, name, hoursPerDay: parseFloat(childText(c, 'HoursPerDay')), week, dated })
+  const shift = shiftHoursIfDifferent(cal)
+  if (shift) ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar.HoursPerDay', disposition: 'converted', example: `${name}: works ${shift} h, set to ${cal.hoursPerDay} h/day`, message: SHIFT_HOURS_NOTE })
+  return { cal, isDefault: yes(childText(c, 'IsDefault')) }
 }
 
 /* ─── field coverage ────────────────────────────────────── */
 
 const READ_PROJECT = new Set(['ObjectId', 'Id', 'Name', 'DataDate', 'PlannedStartDate', 'StartDate', 'MustFinishByDate', 'ScheduledFinishDate', 'FinishDate', 'ActivityDefaultCalendarObjectId',
   'CurrentBaselineProjectObjectId', 'LastRecalculationDate', 'Calendar', 'WBS', 'Activity', 'Relationship', 'ResourceAssignment', 'ScheduleOptions', 'ActivityCodeType', 'ActivityCode', 'UDF', 'ActivityNote', 'ProjectNote',
-  'EarnedValueComputeType' /* earned value (./costs.ts) */])
+  'CriticalActivityFloatThreshold', 'CriticalActivityPathType', 'EarnedValueComputeType' /* earned value (./costs.ts) */])
 const READ_ACTIVITY = new Set(['ObjectId', 'Id', 'Name', 'Type', 'Status', 'CalendarObjectId', 'WBSObjectId', 'ProjectObjectId', 'PlannedDuration', 'RemainingDuration', 'AtCompletionDuration', 'ActualDuration',
   'PhysicalPercentComplete', 'PercentComplete', 'DurationPercentComplete', 'PercentCompleteType', 'PlannedStartDate', 'PlannedFinishDate', 'ActualStartDate', 'ActualFinishDate',
   'EarlyStartDate', 'EarlyFinishDate', 'RemainingEarlyStartDate', 'RemainingEarlyFinishDate', 'LateStartDate', 'LateFinishDate', 'StartDate', 'FinishDate', 'TotalFloat', 'FreeFloat',
   'PrimaryConstraintType', 'PrimaryConstraintDate', 'SecondaryConstraintType', 'SecondaryConstraintDate', 'DrivingPathFlag', 'IsLongestPath', 'IsCritical', 'Code', 'UDF',
+  'SuspendDate', 'ResumeDate', 'ExternalEarlyStartDate', 'ExternalLateFinishDate',
   'CalendarName', 'WBSCode', 'WBSName', 'ProjectId', 'GUID',
   // units % complete for earned value (./costs.ts)
   'ActualLaborUnits', 'ActualNonLaborUnits', 'RemainingLaborUnits', 'RemainingNonLaborUnits'])
@@ -176,9 +149,9 @@ const ORIGINAL_ONLY = 'The original file is kept with the upload; this data is n
 
 /* ─── main ──────────────────────────────────────────────── */
 
-export function parseP6Xml(content: string, scheduleId: string, opts: { projectId?: string | null } = {}): ParsedSchedule {
+export function parseP6Xml(content: string, scheduleId: string, opts: ParseOptions = {}): ParsedSchedule {
   const root = readRoot(content)
-  const warnings: string[] = []
+  const notes = new ImportNotes()
   const ex = new ExceptionCollector('import', 'p6_xml')
 
   /* ── Project ─────────────────────────────────────────── */
@@ -193,11 +166,16 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
   const projLabel = childText(project, 'Id') || childText(project, 'Name') || projObjectId
   if (projects.length > 1) {
     const others = projects.filter(p => p !== project)
-    warnings.push(`P6 XML contains ${projects.length} projects; imported "${projLabel}" only. Not imported: ${others.map(p => `"${childText(p, 'Id') || childText(p, 'ObjectId')}"`).join(', ')}.`)
+    notes.line('dates', `P6 XML contains ${projects.length} projects; imported "${projLabel}" only. Not imported: ${others.map(p => `"${childText(p, 'Id') || childText(p, 'ObjectId')}"`).join(', ')}.`)
     ex.add({ severity: 'warning', entity: 'project', field: 'Project', disposition: 'dropped', count: others.length, examples: others.map(p => childText(p, 'Id') || childText(p, 'ObjectId')), message: `Only "${projLabel}" was imported; ${ORIGINAL_ONLY.toLowerCase()}` })
     const otherActs = others.reduce((n, p) => n + actsOf(p), 0)
     if (otherActs) ex.add({ severity: 'warning', entity: 'activity', field: 'Activity (other projects)', disposition: 'dropped', count: otherActs, examples: others.flatMap(p => children(p, 'Activity').map(a => childText(a, 'Id'))), message: 'Activities of the projects not imported' })
   }
+
+  const projectsInFile = projects.map(p => ({
+    id: childText(p, 'ObjectId') || childText(p, 'Id'), code: childText(p, 'Id') || childText(p, 'ObjectId'), name: childText(p, 'Name') || childText(p, 'Id') || childText(p, 'ObjectId'),
+    activityCount: actsOf(p), dataDate: isoDatePrefix(childText(p, 'DataDate')), baseline: false, imported: p === project,
+  }))
 
   const projectName = childText(project, 'Id') || childText(project, 'Name') || 'Imported Schedule'
   const projectKey = childText(project, 'Id') || projObjectId || null
@@ -206,12 +184,39 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
   const mustFinishBy = isoDatePrefix(childText(project, 'MustFinishByDate'))
   const projectFinish = isoDatePrefix(childText(project, 'ScheduledFinishDate')) || mustFinishBy
 
+  // The day and time the file means; the day alone is kept beside it for display.
+  const options: ScheduleOptions = { timeUnit: 'minute' }
+  const startField = ['PlannedStartDate', 'StartDate'].map(f => childText(project, f)).find(isoDatePrefix)
+  const dataDateAt = isoAt(['DataDate', 'LastRecalculationDate'].map(f => childText(project, f)).find(isoDatePrefix) ?? startField)
+  if (dataDateAt) options.dataDateAt = dataDateAt
+  if (isoAt(startField)) options.projectStartAt = isoAt(startField)
+  if (isoAt(childText(project, 'MustFinishByDate'))) options.mustFinishByAt = isoAt(childText(project, 'MustFinishByDate'))
+
+  /* ── Scheduling options ──────────────────────────────── */
+  const so = child(project, 'ScheduleOptions')
+  let progressMode: ProgressMode | null = null
+  const oos = childText(so, 'OutOfSequenceScheduleType').toLowerCase().replace(/[^a-z]/g, '')
+  if (oos === 'progressoverride') progressMode = 'override'
+  else if (oos === 'retainedlogic') progressMode = 'retained'
+  else if (oos) {
+    notes.line('dates', 'The file schedules out-of-sequence progress with P6 "Actual Dates", which RunF9 does not model; RunF9 uses Retained Logic. Choose Progress Override for this upload if that matches your P6 settings better.')
+    ex.add({ severity: 'warning', entity: 'project', field: 'ScheduleOptions.OutOfSequenceScheduleType', disposition: 'converted', example: childText(so, 'OutOfSequenceScheduleType'), message: 'Out-of-sequence progress "Actual Dates" is not modeled; Retained Logic is used' })
+  }
+  const lagText = childText(so, 'RelationshipLagCalendar')
+  const lagCalendar: LagCalendar = lagCalendarFrom(lagText) ?? 'predecessor'
+  if (lagText && !lagCalendarFrom(lagText)) ex.add({ severity: 'warning', entity: 'relationship', field: 'ScheduleOptions.RelationshipLagCalendar', disposition: 'converted', example: lagText, message: 'Unknown lag calendar option; lags are counted on the predecessor calendar (P6 default)' })
+  if (lagCalendar !== 'predecessor') options.lagCalendar = lagCalendar
+  const fromEither = (f: string) => childText(so, f) || childText(project, f)
+  const criticalRule = criticalRuleFrom(fromEither('CriticalActivityPathType'), parseFloat(fromEither('CriticalActivityFloatThreshold')))
+  if (criticalRule) options.criticalRule = criticalRule
+  const ignoresOtherProjects = yes(childText(so, 'IgnoreOtherProjectRelationships'))
+
   /* ── Calendars (global and project) ──────────────────── */
   const calendars: WorkCalendar[] = []
   const calById = new Map<string, WorkCalendar>()
   let defaultFlag: string | null = null
   for (const c of [...children(root, 'Calendar'), ...children(project, 'Calendar')]) {
-    const { cal, isDefault } = parseCalendar(c, warnings, ex)
+    const { cal, isDefault } = parseCalendar(c, notes, ex)
     if (!cal.id || calById.has(cal.id)) continue
     calendars.push(cal)
     calById.set(cal.id, cal)
@@ -225,8 +230,8 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
   }
 
   /* ── WBS ─────────────────────────────────────────────── */
-  const wbsNodes = new Map<string, XNode>()
-  for (const w of children(project, 'WBS')) if (childText(w, 'ObjectId')) wbsNodes.set(childText(w, 'ObjectId'), w)
+  const wbsById = new Map<string, XNode>()
+  for (const w of children(project, 'WBS')) if (childText(w, 'ObjectId')) wbsById.set(childText(w, 'ObjectId'), w)
   const wbsCache = new Map<string, string>()
   const wbsPath = (wbsId: string): string => {
     if (!wbsId || wbsId === projObjectId) return ''
@@ -234,19 +239,24 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     if (cached !== undefined) return cached
     const parts: string[] = []
     const seen = new Set<string>()
-    let cur = wbsNodes.get(wbsId)
+    let cur = wbsById.get(wbsId)
     while (cur && !seen.has(childText(cur, 'ObjectId'))) {
       seen.add(childText(cur, 'ObjectId'))
       parts.unshift(childText(cur, 'Code') || childText(cur, 'Name') || childText(cur, 'ObjectId'))
-      cur = wbsNodes.get(childText(cur, 'ParentObjectId'))
+      cur = wbsById.get(childText(cur, 'ParentObjectId'))
     }
-    const leaf = wbsNodes.get(wbsId)
+    const leaf = wbsById.get(wbsId)
     let path = parts.join('.')
     if (!leaf) path = wbsId
     else if (childText(leaf, 'Name') && childText(leaf, 'Name') !== childText(leaf, 'Code')) path = `${path} ${childText(leaf, 'Name')}`
     wbsCache.set(wbsId, path)
     return path
   }
+
+  const wbsNodes = orderWbs([...wbsById].map(([id, w]) => ({
+    id, parentId: childText(w, 'ParentObjectId') || null, code: childText(w, 'Code') || id, name: childText(w, 'Name') || childText(w, 'Code') || id,
+    seq: childText(w, 'SequenceNumber') ? Number(childText(w, 'SequenceNumber')) : null,
+  })))
 
   /* ── Activities ──────────────────────────────────────── */
   const seen = new Set<string>()
@@ -259,7 +269,7 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     return true
   })
   if (duplicates.length) {
-    warnings.push(`Activity ObjectId repeated: ${duplicates.slice(0, 10).join(', ')}${duplicates.length > 10 ? ` and ${duplicates.length - 10} more` : ''}; only the first of each was imported.`)
+    notes.line('content', `Activity ObjectId repeated: ${duplicates.slice(0, 10).join(', ')}${duplicates.length > 10 ? ` and ${duplicates.length - 10} more` : ''}; only the first of each was imported.`)
     ex.add({ severity: 'loss', entity: 'activity', field: 'Activity.ObjectId', disposition: 'dropped', count: duplicates.length, examples: duplicates, message: 'Repeated activity ObjectIds; only the first of each was imported' })
   }
   // Percentages: P6 XML writes fractions (0.4 = 40%); a file with any value above 1 is read as 0–100.
@@ -267,25 +277,20 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
   const pctScale = pctValues.some(n => n > 1) ? 1 : 100
 
   const byObjectId = new Map<string, Activity>()
+  const fileTimes: NonNullable<ParsedSchedule['fileTimes']> = {}
   const unmappedFields = new Map<string, string[]>()
   const activities: Activity[] = actNodes.map(t => {
     const code = childText(t, 'Id') || childText(t, 'ObjectId')
     const calRaw = childText(t, 'CalendarObjectId')
     const clndrId = calRaw || defaultCalendarId
     if (calRaw && !calById.has(calRaw)) {
-      warnings.push(`Activity ${code}: calendar ${calRaw} not found in the file; using ${hoursPerDay(null)}h/day`)
-      ex.add({ severity: 'warning', entity: 'calendar', field: 'Activity.CalendarObjectId', disposition: 'defaulted', example: code, message: 'Activity calendar not in the file; the project default calendar\'s hours per day were used' })
+      notes.add('dates', 'calendar', `${code}: ${calRaw}`, (n, eg) => `${plural(n, 'activity uses a calendar', 'activities use a calendar')} that is not in the file; the project default calendar is used (${eg}).`)
+      ex.add({ severity: 'warning', entity: 'calendar', field: 'Activity.CalendarObjectId', disposition: 'defaulted', example: code, message: 'Activity calendar not in the file; the project default calendar is used' })
     }
     const hpd = hoursPerDay(clndrId)
-    const hrs = (field: string, report = false) => {
-      const v = childText(t, field)
-      // Empty or not a number (a damaged file): no value, never NaN.
-      if (v === '' || !Number.isFinite(parseFloat(v))) return null
-      const exact = parseFloat(v) / hpd
-      const r = round2(exact)
-      if (report && wasRounded(exact, r)) ex.add({ severity: 'info', entity: 'activity', field: `Activity.${field}`, disposition: 'converted', example: code, message: 'Hours converted to work days on the activity calendar and rounded to 0.01 day' })
-      return r
-    }
+    // Empty or not a number (a damaged file): no value, never NaN.
+    const hours = (field: string): number | null => { const h = parseFloat(childText(t, field)); return Number.isFinite(h) ? h : null }
+    const days = (h: number | null) => (h === null ? null : round2(h / hpd))
 
     const st = childText(t, 'Status').toLowerCase().replace(/\s+/g, '')
     const status: Activity['status'] = st === 'completed' ? 'complete' : st === 'inprogress' ? 'in_progress' : 'not_started'
@@ -300,13 +305,13 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     let pct = round2((parseFloat(rawPct) || 0) * pctScale)
     if (pctScale === 100 && parseFloat(rawPct) > 0) ex.add({ severity: 'info', entity: 'activity', field: 'Activity.PhysicalPercentComplete', disposition: 'converted', example: code, message: 'P6 XML percent (a fraction, 0–1) converted to 0–100' })
     if (pct < 0 || pct > 100) {
-      warnings.push(`Activity ${code}: percent complete ${pct} is outside 0–100; set to ${pct < 0 ? 0 : 100}`)
+      const set = pct < 0 ? 0 : 100
+      notes.add('content', `pct${set}`, code, (n, eg) => `${plural(n, 'activity has', 'activities have')} a percent complete outside 0–100 in the file; set to ${set} (${eg}).`)
       ex.add({ severity: 'warning', entity: 'activity', field: 'Activity.PhysicalPercentComplete', disposition: 'converted', example: code, message: 'Percent complete outside 0–100 was clamped' })
       pct = pct < 0 ? 0 : 100
     }
     if (status === 'complete' && pct === 0) pct = 100
-    const pctType = childText(t, 'PercentCompleteType')
-    if (pctType && !/physical/i.test(pctType)) ex.add({ severity: 'info', entity: 'activity', field: 'Activity.PercentCompleteType', disposition: 'converted', example: code, message: `Percent complete type ${pctType}: earned value applies it; the schedule's progress (as for XER) is the physical % complete and the remaining duration` })
+    if (pctKind && !['physical', 'duration', 'units'].includes(pctKind)) ex.add({ severity: 'warning', entity: 'activity', field: 'Activity.PercentCompleteType', disposition: 'converted', example: `${code} (${childText(t, 'PercentCompleteType')})`, message: 'Unknown percent complete type; the physical % complete is read' })
 
     const type = childText(t, 'Type').toLowerCase().replace(/\s+/g, '')
     let activityType: Activity['activityType'] = 'task'
@@ -317,34 +322,13 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     else if (type === 'resourcedependent') ex.add({ severity: 'warning', entity: 'activity', field: 'Activity.Type', disposition: 'converted', example: code, message: 'Resource dependent activities are scheduled as task dependent (on the activity calendar, not resource calendars)' })
     else if (type && type !== 'taskdependent') ex.add({ severity: 'warning', entity: 'activity', field: 'Activity.Type', disposition: 'converted', example: `${code} (${childText(t, 'Type')})`, message: 'Unknown activity type read as a task' })
 
-    const tf = hrs('TotalFloat')
-    const ff = hrs('FreeFloat')
+    const tf = days(hours('TotalFloat'))
+    const ff = days(hours('FreeFloat'))
 
-    let constraintType: ConstraintType | null = null
-    let constraintDate: string | null = null
-    const cstr = childText(t, 'PrimaryConstraintType')
-    if (cstr) {
-      const mapped = constraintFromLabel(cstr)
-      if (mapped === 'ALAP') {
-        warnings.push(`Activity ${code}: As Late As Possible constraint is not modeled; ignored`)
-        ex.add({ severity: 'loss', entity: 'constraint', field: 'Activity.PrimaryConstraintType=As Late As Possible', disposition: 'dropped', example: code, message: 'As Late As Possible is not modeled; the activity is scheduled as soon as possible' })
-      } else if (mapped) {
-        constraintDate = isoDatePrefix(childText(t, 'PrimaryConstraintDate'))
-        if (constraintDate) constraintType = mapped
-        else {
-          warnings.push(`Activity ${code}: constraint ${cstr} has no date; ignored`)
-          ex.add({ severity: 'loss', entity: 'constraint', field: 'Activity.PrimaryConstraintDate', disposition: 'dropped', example: code, message: 'Constraint without a date was ignored' })
-        }
-      } else if (!/^\s*<?none>?\s*$/i.test(cstr)) {
-        warnings.push(`Activity ${code}: unrecognized constraint type "${cstr}"`)
-        ex.add({ severity: 'loss', entity: 'constraint', field: 'Activity.PrimaryConstraintType', disposition: 'dropped', example: `${code} (${cstr})`, message: 'Unrecognized constraint type was ignored' })
-      }
-    }
-    const cstr2 = childText(t, 'SecondaryConstraintType')
-    if (cstr2 && !/^\s*<?none>?\s*$/i.test(cstr2)) {
-      warnings.push(`Activity ${code}: secondary constraint ${cstr2} ignored`)
-      ex.add({ severity: 'loss', entity: 'constraint', field: 'Activity.SecondaryConstraintType', disposition: 'dropped', example: `${code} (${cstr2})`, message: 'Secondary constraints are not modeled; only the primary constraint is used' })
-    }
+    const [first, second] = ['Primary', 'Secondary'].map(k => p6Constraint(childText(t, `${k}ConstraintType`), childText(t, `${k}ConstraintDate`), code, { type: `Activity.${k}ConstraintType`, date: `Activity.${k}ConstraintDate` }, notes, ex))
+    const original = hours('PlannedDuration'), remaining = hours('RemainingDuration')
+    const suspendDate = isoAtOrDay(childText(t, 'SuspendDate')), resumeDate = isoAtOrDay(childText(t, 'ResumeDate'))
+    if (suspendDate && !resumeDate && status === 'in_progress') notes.add('dates', 'suspended', code, (n, eg) => `${plural(n, 'activity is', 'activities are')} suspended with no resume date; ${n === 1 ? 'its' : 'their'} remaining work is scheduled from the data date (${eg}).`)
 
     // Activity codes, UDF values and fields RunF9 does not map.
     const codes = children(t, 'Code').length
@@ -363,8 +347,10 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
       activityId: code,
       name: childText(t, 'Name') || 'Unnamed Activity',
       wbs: wbsPath(childText(t, 'WBSObjectId')),
-      duration: hrs('PlannedDuration', true) ?? 0,
-      remainingDuration: hrs('RemainingDuration', true) ?? 0,
+      duration: days(original) ?? 0,
+      remainingDuration: days(remaining) ?? 0,
+      durationMinutes: minutesOf(original === null ? null : Math.max(0, original)),
+      remainingMinutes: minutesOf(remaining === null ? null : Math.max(0, remaining)),
       percentComplete: pct,
       earlyStart: isoDatePrefix(childText(t, 'EarlyStartDate')) || isoDatePrefix(childText(t, 'RemainingEarlyStartDate')),
       earlyFinish: isoDatePrefix(childText(t, 'EarlyFinishDate')) || isoDatePrefix(childText(t, 'RemainingEarlyFinishDate')),
@@ -372,6 +358,8 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
       lateFinish: isoDatePrefix(childText(t, 'LateFinishDate')),
       actualStart: isoDatePrefix(childText(t, 'ActualStartDate')),
       actualFinish: isoDatePrefix(childText(t, 'ActualFinishDate')),
+      actualStartAt: isoAt(childText(t, 'ActualStartDate')),
+      actualFinishAt: isoAt(childText(t, 'ActualFinishDate')),
       baselineStart: isoDatePrefix(childText(t, 'PlannedStartDate')),
       baselineFinish: isoDatePrefix(childText(t, 'PlannedFinishDate')),
       totalFloat: tf ?? 0,
@@ -381,10 +369,18 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
       activityType,
       milestoneKind,
       calendarId: clndrId || null,
-      constraintType,
-      constraintDate: constraintType ? constraintDate : null,
+      constraintType: first?.type ?? null, constraintDate: first?.date ?? null, constraintAt: first?.at ?? null,
+      constraint2Type: second?.type ?? null, constraint2Date: second?.date ?? null, constraint2At: second?.at ?? null,
+      suspendDate, resumeDate,
+      externalEarlyStart: ignoresOtherProjects ? null : isoAtOrDay(childText(t, 'ExternalEarlyStartDate')),
+      externalLateFinish: ignoresOtherProjects ? null : isoAtOrDay(childText(t, 'ExternalLateFinishDate')),
+      wbsId: wbsById.has(childText(t, 'WBSObjectId')) ? childText(t, 'WBSObjectId') : null,
       sourceId: childText(t, 'ObjectId') || null,
     })
+    fileTimes[a.id] = {
+      earlyStart: isoAt(childText(t, 'EarlyStartDate')) || isoAt(childText(t, 'RemainingEarlyStartDate')), earlyFinish: isoAt(childText(t, 'EarlyFinishDate')) || isoAt(childText(t, 'RemainingEarlyFinishDate')),
+      lateStart: isoAt(childText(t, 'LateStartDate')), lateFinish: isoAt(childText(t, 'LateFinishDate')), totalFloat: tf,
+    }
     if (childText(t, 'ObjectId')) byObjectId.set(childText(t, 'ObjectId'), a)
     return a
   })
@@ -394,6 +390,13 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
 
   /* ── Relationships ───────────────────────────────────── */
   const relationships: Relationship[] = []
+  const calOf = (id: string | null | undefined) => calById.get(id ?? '') ?? calById.get(defaultCalendarId ?? '')
+  const holdFromOutside = outsideLinks({ ignored: ignoresOtherProjects, lagCalendar, notes, fileTimes, calendarOf: calOf })
+  /** Activities of the projects not imported: their dates hold the work that waits for them. */
+  const elsewhere = new Map(projects.filter(p => p !== project).flatMap(p => children(p, 'Activity').map(a => [childText(a, 'ObjectId'), a] as const)))
+  const allRels = [...children(root, 'Relationship'), ...projects.flatMap(p => children(p, 'Relationship'))]
+  const outgoing = allRels.filter(r => byObjectId.has(childText(r, 'PredecessorActivityObjectId')) && !byObjectId.has(childText(r, 'SuccessorActivityObjectId')))
+  if (outgoing.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'Relationship (to other projects)', disposition: 'dropped', count: outgoing.length, examples: outgoing.map(r => `${byObjectId.get(childText(r, 'PredecessorActivityObjectId'))!.activityId} -> ${childText(r, 'SuccessorActivityId') || childText(r, 'SuccessorActivityObjectId')}`), message: 'Relationships to work in other projects are not followed; the activity\'s external late finish is used when the file gives one' })
   const relNodes = [...children(project, 'Relationship'), ...children(root, 'Relationship')]
     .filter(r => byObjectId.has(childText(r, 'SuccessorActivityObjectId')))
   const relFields = new Map<string, number>()
@@ -401,18 +404,27 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     const pred = byObjectId.get(childText(r, 'PredecessorActivityObjectId'))
     const succ = byObjectId.get(childText(r, 'SuccessorActivityObjectId'))!
     if (!pred) {
-      warnings.push(`Relationship ${childText(r, 'PredecessorActivityObjectId')} → ${childText(r, 'SuccessorActivityObjectId')} references an activity not in this project (external project?); skipped`)
-      ex.add({ severity: 'loss', entity: 'relationship', field: 'Relationship', disposition: 'dropped', example: `${childText(r, 'PredecessorActivityObjectId')} -> ${succ.activityId}`, message: 'Relationship to an activity not in the imported project (external project?) was skipped' })
+      const other = elsewhere.get(childText(r, 'PredecessorActivityObjectId'))
+      const from = childText(other, 'Id') || childText(r, 'PredecessorActivityId') || childText(r, 'PredecessorActivityObjectId')
+      const at = (...fields: string[]) => fields.map(f => isoAt(childText(other, f))).find(Boolean) ?? null
+      holdFromOutside({
+        id: `${from} → ${succ.activityId}`, type: linkTypeOf(r), lagHours: parseFloat(childText(r, 'Lag')) || 0, successor: succ,
+        other: other ? {
+          calendarId: childText(other, 'CalendarObjectId') || null, start: at('ActualStartDate', 'RemainingEarlyStartDate', 'EarlyStartDate', 'StartDate'),
+          finish: at('ActualFinishDate', 'RemainingEarlyFinishDate', 'EarlyFinishDate', 'FinishDate'),
+        } : null,
+      })
+      ex.add({ severity: 'loss', entity: 'relationship', field: 'Relationship', disposition: 'dropped', example: `${from} -> ${succ.activityId}`, message: outsideLinkNote(ignoresOtherProjects) })
       continue
     }
     const rt = childText(r, 'Type').toLowerCase().replace(/[^a-z]/g, '')
-    const type: Relationship['type'] = rt === 'starttostart' ? 'SS' : rt === 'finishtofinish' ? 'FF' : rt === 'starttofinish' ? 'SF' : 'FS'
+    const type = linkTypeOf(r)
     if (rt && !['finishtostart', 'starttostart', 'finishtofinish', 'starttofinish'].includes(rt)) ex.add({ severity: 'warning', entity: 'relationship', field: 'Relationship.Type', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId} (${childText(r, 'Type')})`, message: 'Unknown relationship type read as finish-to-start' })
-    const lagExact = (parseFloat(childText(r, 'Lag')) || 0) / hoursPerDay(pred.calendarId)
-    const lag = round2(lagExact)
-    if (wasRounded(lagExact, lag)) ex.add({ severity: 'info', entity: 'relationship', field: 'Relationship.Lag', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Lag hours converted to work days on the predecessor calendar and rounded to 0.01 day' })
+    // Lags are hours of the calendar the file's scheduling options name (the predecessor's unless it says otherwise).
+    const lagHours = parseFloat(childText(r, 'Lag')) || 0
+    const lag = round2(lagHours / (lagCalendarOf(lagCalendar, calOf(pred.calendarId), calOf(succ.calendarId), calOf(null))?.hoursPerDay || 8))
     for (const f of r.children) if (!READ_RELATIONSHIP.has(f.name) && !EMPTYISH.test(f.text.trim())) relFields.set(f.name, (relFields.get(f.name) ?? 0) + 1)
-    relationships.push({ id: uuid(), scheduleId, predecessorId: pred.id, successorId: succ.id, type, lag })
+    relationships.push({ id: uuid(), scheduleId, predecessorId: pred.id, successorId: succ.id, type, lag, lagMinutes: minutesOf(lagHours) })
   }
   for (const [f, n] of relFields) ex.add({ severity: 'info', entity: 'relationship', field: `Relationship.${f}`, disposition: 'dropped', count: n, message: `Field not mapped by RunF9; ${ORIGINAL_ONLY.toLowerCase()}` })
 
@@ -430,27 +442,12 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     for (const r of assignments) resourceCounts[childText(r, 'ActivityObjectId')]++
   }
 
-  /* ── Scheduling options ──────────────────────────────── */
-  const so = child(project, 'ScheduleOptions')
-  let progressMode: ProgressMode | null = null
-  if (so) {
-    const oos = childText(so, 'OutOfSequenceScheduleType').toLowerCase().replace(/[^a-z]/g, '')
-    if (oos === 'progressoverride') progressMode = 'override'
-    else if (oos === 'retainedlogic') progressMode = 'retained'
-    else if (oos) {
-      warnings.push('The file schedules out-of-sequence progress with P6 "Actual Dates", which RunF9 does not model; RunF9 uses Retained Logic. Choose Progress Override for this upload if that matches your P6 settings better.')
-      ex.add({ severity: 'warning', entity: 'project', field: 'ScheduleOptions.OutOfSequenceScheduleType', disposition: 'converted', example: childText(so, 'OutOfSequenceScheduleType'), message: 'Out-of-sequence progress "Actual Dates" is not modeled; Retained Logic is used' })
-    }
-    const lagCal = childText(so, 'RelationshipLagCalendar')
-    if (lagCal && !/predecessor/i.test(lagCal)) ex.add({ severity: 'warning', entity: 'relationship', field: 'ScheduleOptions.RelationshipLagCalendar', disposition: 'converted', example: lagCal, message: 'Lags are converted and scheduled on the predecessor calendar (P6 default); the file schedules lags on another calendar' })
-  }
-
   /* ── Baseline (the project's current baseline, when exported with it) ─ */
   const baselines = children(root, 'BaselineProject')
   const baseId = childText(project, 'CurrentBaselineProjectObjectId')
   const base = (baseId && baselines.find(b => childText(b, 'ObjectId') === baseId)) || (baselines.length === 1 && !baseId ? baselines[0] : undefined)
   const embeddedBaseline = base ? baselineOf(base) : null
-  if (embeddedBaseline) warnings.push(`The file carries the P6 project baseline "${embeddedBaseline.name}" (${Object.keys(embeddedBaseline.finishes).length} activities); variance, BEI and missed tasks are measured against it unless an upload of this project is designated as Baseline.`)
+  if (embeddedBaseline) notes.line('info', `The file carries the P6 project baseline "${embeddedBaseline.name}" (${Object.keys(embeddedBaseline.finishes).length} activities); variance, BEI and missed tasks are measured against it unless an upload of this project is designated as Baseline.`)
 
   /* ── Everything else in the file ─────────────────────── */
   const tally = new Map<string, { n: number; examples: string[] }>()
@@ -478,14 +475,20 @@ export function parseP6Xml(content: string, scheduleId: string, opts: { projectI
     ex.add({ severity, entity, field: name, disposition: 'dropped', count: t.n, examples: t.examples, message: `${message}; ${EV_ONLY.has(name) ? 'the original file is kept with the upload; RunF9\'s exports do not write it' : ORIGINAL_ONLY.toLowerCase()}` })
   }
   const notUsed = Array.from(tally.entries()).filter(([n]) => !n.startsWith('Project.') && !EV_ONLY.has(n))
-  if (notUsed.length) warnings.push(`Not used in RunF9's analysis: ${notUsed.map(([n, t]) => `${n} (${t.n})`).join('; ')}. They are kept in the original file but not in RunF9's exports.`)
+  if (notUsed.length) notes.line('info', `Not used in RunF9's analysis: ${notUsed.map(([n, t]) => `${n} (${t.n})`).join('; ')}. They are kept in the original file but not in RunF9's exports.`)
 
   return {
     projectName, dataDate, projectStart, projectFinish, mustFinishBy, projectKey, progressMode,
-    activities, relationships, calendars, defaultCalendarId, warnings,
+    activities, relationships, calendars, defaultCalendarId, options, wbsNodes, projectsInFile, fileTimes, warnings: notes.lines(),
     exceptions: ex.report(),
     sourceType: 'p6_xml', embeddedBaseline, resourceCounts, resources,
   }
+}
+
+/** "Start to Start" (any spacing or case) → SS; anything unknown is finish-to-start. */
+function linkTypeOf(r: XNode): Relationship['type'] {
+  const t = childText(r, 'Type').toLowerCase().replace(/[^a-z]/g, '')
+  return t === 'starttostart' ? 'SS' : t === 'finishtofinish' ? 'FF' : t === 'starttofinish' ? 'SF' : 'FS'
 }
 
 /** Per-activity baseline dates of a P6 XML BaselineProject (same rule as the XER embedded baseline). */

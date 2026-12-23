@@ -56,16 +56,15 @@ describe('XER import exceptions', () => {
 
   it('lists unmapped fields of the tables it reads, and conversions it made', () => {
     expect(rec(r, 'TASK.duration_type')).toMatchObject({ entity: 'activity', count: 9, severity: 'info' })
-    expect(rec(r, 'PROJWBS.seq_num')).toMatchObject({ count: 4, examples: ['EQ-1', 'SITE', 'FDN', 'STR'] })
-    expect(rec(r, 'TASK.cstr_type2')).toMatchObject({ entity: 'constraint', severity: 'loss', disposition: 'dropped', examples: ['A1040 (CS_MEOB)'] })
-    expect(rec(r, 'TASK.cstr_date2')).toMatchObject({ entity: 'constraint', severity: 'loss' })
+    // The WBS order and the secondary constraint used to be dropped; they are imported now, so they are not listed.
+    for (const f of ['PROJWBS.seq_num', 'TASK.cstr_type2', 'TASK.cstr_date2']) expect(rec(r, f)).toBeUndefined()
     // fields the parser reads are never reported
     expect(r.records.some(x => x.field === 'TASK.task_code' || x.field === 'TASK.target_drtn_hr_cnt')).toBe(false)
   })
 
   it('records dropped external relationships and multi-project files', () => {
     const sample = parseXER(readFileSync(path.join(fixtures, 'sample.xer'), 'utf8'), 's').exceptions!
-    expect(rec(sample, 'TASKPRED')).toMatchObject({ entity: 'relationship', disposition: 'dropped', severity: 'loss', count: 1, examples: ['9999 -> 1006'] })
+    expect(rec(sample, 'TASKPRED')).toMatchObject({ entity: 'relationship', disposition: 'dropped', severity: 'loss', count: 1, examples: ['9999 -> A1050'] })
     const two = parseXER([
       '%T\tPROJECT', '%F\tproj_id\tproj_short_name', '%R\t1\tP1', '%R\t2\tP2',
       '%T\tTASK', '%F\ttask_id\tproj_id\ttask_code\ttask_name', '%R\t10\t1\tA\tA', '%R\t11\t1\tB\tB', '%R\t20\t2\tC\tC', '%E',

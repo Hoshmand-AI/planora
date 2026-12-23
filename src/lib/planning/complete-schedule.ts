@@ -8,6 +8,7 @@ import type { Activity, Relationship } from '@/lib/db'
 import type { CpmResult, ProgressMode, ScheduleOptions, WorkCalendar } from './types'
 import { runCpm } from './cpm'
 import { assumedFinishOf, buildCpmInput, isMinutePrecise, networkActivityOf, networkLinkOf, scheduledRemaining } from './cpm-input'
+import type { FileTimes } from '@/lib/parsers/types'
 import { fmtDate } from '@/lib/format'
 
 export { assumedFinishOf, scheduledRemaining }
@@ -32,13 +33,16 @@ export interface FileValues {
   lateStart?: string | null
   lateFinish?: string | null
   totalFloat: number | null
+  /** The same dates with their time of day, right after an import (they are not stored) */
+  at?: FileTimes
 }
 
 /** True when the file arrived without usable calculated dates/float. */
 export function needsCompletion(activities: Activity[], projectFinish: string | null): boolean {
   const work = activities.filter(a => a.activityType !== 'summary')
   if (!work.length) return false
-  const noFloat = work.every(a => !a.totalFloat)
+  // Float of 0 everywhere is a real result when the file gives late dates (one critical chain).
+  const noFloat = work.every(a => !a.totalFloat) && !work.some(a => a.lateStart || a.lateFinish)
   const noDates = work.filter(a => a.earlyStart && a.earlyFinish).length < work.length * 0.5
   return noFloat || noDates || !projectFinish
 }
@@ -56,6 +60,8 @@ export function completeSchedule(input: {
   progressMode?: ProgressMode
   /** The schedule's calculation options (time unit, lag calendar, critical definition); none = whole days */
   options?: ScheduleOptions | null
+  /** The file's dates with their times (ParsedSchedule.fileTimes), at import */
+  fileTimes?: Record<string, FileTimes> | null
 }): CompletionResult {
   const { relationships, calendars } = input
   // Level of effort and WBS summary activities are never critical (nor counted or listed as such),
@@ -82,7 +88,7 @@ export function completeSchedule(input: {
   const projectStart = input.projectStart || earliest || input.dataDate || new Date().toISOString().slice(0, 10)
   const work = activities.filter(a => a.activityType !== 'summary' && a.activityType !== 'loe')
   const fileValues = fileHadResults
-    ? new Map<string, FileValues>(work.map(a => [a.id, { earlyStart: a.earlyStart, earlyFinish: a.earlyFinish, lateStart: a.lateStart, lateFinish: a.lateFinish, totalFloat: Number.isFinite(a.totalFloat) ? a.totalFloat : null }]))
+    ? new Map<string, FileValues>(work.map(a => [a.id, { earlyStart: a.earlyStart, earlyFinish: a.earlyFinish, lateStart: a.lateStart, lateFinish: a.lateFinish, totalFloat: input.fileTimes?.[a.id] ? input.fileTimes[a.id].totalFloat : Number.isFinite(a.totalFloat) ? a.totalFloat : null, ...(input.fileTimes?.[a.id] ? { at: input.fileTimes[a.id] } : {}) }]))
     : null
   let res: CpmResult
   try {

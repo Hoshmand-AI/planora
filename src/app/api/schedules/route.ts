@@ -7,10 +7,10 @@ import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs } from '@/lib/db'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs } from '@/lib/db'
 import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
-import { parseScheduleFile } from '@/lib/parsers'
+import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
 import { addDaysIso } from '@/lib/parsers/types'
 import { keepInTarget, keepOriginal, readUploadSource } from '@/lib/storage/upload-source'
 import { effectiveUploadLimit, tooLargeMessage } from '@/lib/upload-limit'
@@ -57,6 +57,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     const data = await loadScheduleData(scheduleId, ctx.orgId, { basis: basisFrom(req.nextUrl.searchParams) })
     if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     const { schedule, activities, relationships, brief, analysis, edits, editedActivityIds, basis, editsApplied } = data
+    // The file's WBS in its own order (activities name their node in wbsId); empty for files without one and older uploads.
+    const wbsNodes = await getScheduleWbs(scheduleId, ctx.orgId)
 
     const criticalActivities = activities.filter(a => a.isCritical)
     // Driving tasks: the driving path traced through any constraint that holds it (the P6 longest
@@ -82,7 +84,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     const percentComplete = schedulePercentComplete(activities)
 
     return NextResponse.json({
-      schedule, activities, relationships, brief, analysis, edits, editedActivityIds,
+      schedule, activities, relationships, wbsNodes, brief, analysis, edits, editedActivityIds,
       basis, basisLabel: basisLabel(basis, editsApplied), scenarioActivityIds: data.scenarioActivityIds,
       metrics: {
         totalActivities: activities.length,
@@ -167,6 +169,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const originInput = formData.get('origin') || null
     if (originInput !== null && !isOrigin(originInput)) return NextResponse.json({ error: 'origin must be own or third_party.' }, { status: 400 })
     const projectIdInput = (formData.get('projectId') as string) || null
+    /** Import an XER whose end marker is missing (the scheduler was told it is cut off and chose to go on) */
+    const allowIncomplete = formData.get('allowIncomplete') === 'true'
     const projectType = formData.get('projectType') as string | null
     const region = formData.get('region') as string | null
     const grossSqft = Number(formData.get('grossSqft')) || null
@@ -188,14 +192,14 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const bytes = source.bytes
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     try {
-      parsed = await parseScheduleFile(file.name, bytes, scheduleId, { projectId: projectIdInput })
+      parsed = await parseScheduleFile(file.name, bytes, scheduleId, { projectId: projectIdInput, allowIncomplete })
     } catch (err) {
       // A parser's own message says what is wrong with the file; a programming error's text is not shown.
       if (err instanceof TypeError || err instanceof RangeError || err instanceof ReferenceError || err instanceof SyntaxError) {
         log('warn', 'schedule parse failed', { error: err.message })
         return NextResponse.json({ error: 'RunF9 could not read this file. Check that it is a complete export and try again.' }, { status: 400 })
       }
-      return NextResponse.json({ error: (err as Error).message }, { status: 400 })
+      return NextResponse.json({ error: (err as Error).message, ...(err instanceof XerCutOffError ? { code: err.code } : {}) }, { status: 400 })
     }
 
     // Uploads of the same project form an update series.
@@ -205,12 +209,17 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // The same bytes uploaded again are not a new update: point at the existing one instead of adding a
     // duplicate to the series (send allowDuplicate=true to store it anyway).
     const same = allowDuplicate ? [] : await findScheduleFilesBySha(ctx.orgId, sha256, series.map(s => s.id))
-    const prior = same.length ? series.find(s => s.id === same[0]) : undefined
+    // The newest reading of these bytes, when they were imported more than once.
+    const prior = series.find(s => same.includes(s.id) && !!s.options) ?? series.find(s => s.id === same[0])
     // The same bytes read differently now (an importer fix found logic or activities the earlier upload
     // missed, e.g. a P6 Excel TASKPRED sheet): import it again instead of pointing at the stale upload.
-    const readsDifferently = !!prior && (prior.relationshipCount !== parsed.relationships.length || prior.activityCount !== parsed.activities.length)
+    const readsMore = !!prior && (prior.relationshipCount !== parsed.relationships.length || prior.activityCount !== parsed.activities.length)
+    /** Uploads from before RunF9 kept hours, calendar exceptions and second constraints are read again too. */
+    const readsHours = !!prior && !prior.options && !!parsed.options
+    const readsDifferently = readsMore || readsHours
     const existing = readsDifferently ? undefined : prior
-    if (readsDifferently && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads ${parsed.activities.length} activities and ${parsed.relationships.length} relationships from it (${prior.activityCount} and ${prior.relationshipCount} then), so it was imported again. Delete the earlier upload if it is no longer needed.`)
+    if (readsHours && !readsMore && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads its hours and working times, so it was imported again. Delete the earlier upload if it is no longer needed.`)
+    if (readsMore && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads ${parsed.activities.length} activities and ${parsed.relationships.length} relationships from it (${prior.activityCount} and ${prior.relationshipCount} then), so it was imported again. Delete the earlier upload if it is no longer needed.`)
     if (existing) {
       const warning = `This file is identical to ${existing.version} uploaded ${fmtDay(existing.uploadedAt)} (same SHA-256); no new update was created.`
       await audit({ action: 'schedule.upload_duplicate', targetType: 'schedule', targetId: existing.id, detail: { name: existing.name, version: existing.version, fileName: file.name, sha256 } })
@@ -273,7 +282,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const completed = completeSchedule({
       activities: parsed.activities, relationships: parsed.relationships, calendars: parsed.calendars, defaultCalendarId: parsed.defaultCalendarId,
       projectStart: parsed.projectStart, projectFinish: parsed.projectFinish, dataDate: parsed.dataDate,
-      mustFinishBy: parsed.mustFinishBy ?? null, progressMode, options,
+      mustFinishBy: parsed.mustFinishBy ?? null, progressMode, options, fileTimes: parsed.fileTimes ?? null,
     })
     parsed.activities = completed.activities
     parsed.projectStart = completed.projectStart
@@ -318,6 +327,9 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (profile.inherited.length) warnings.push(`Tags carried over from earlier uploads of this project: ${profile.inherited.map(k => ({ projectType: 'facility type', region: 'state', grossSqft: 'gross area' } as Record<string, string>)[k]).join(', ')}.`)
     const orderWarning = seriesDataDateWarning(series, parsed.dataDate, versionLabel)
     if (orderWarning) warnings.unshift(orderWarning)
+
+    // A cut-off file: said before anything else.
+    if (parsed.incomplete) warnings.unshift(...warnings.splice(warnings.findIndex(w => w.startsWith('This XER is cut off')), 1))
 
     // The original file in the firm's own storage (when chosen), saved before anything is recorded so a
     // storage failure leaves nothing half-created.
@@ -370,7 +382,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     await saveScheduleFile({ scheduleId: schedule.id, orgId: ctx.orgId, fileName: file.name, sha256, content: bytes, kept, from: source.from })
 
     const dataQuestions = checkInputs(analyzableFromDb(schedule, parsed.activities, parsed.relationships))
-    await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, workspaceId, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
+    await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
 
     return NextResponse.json({
       success: true, schedule,
@@ -394,6 +406,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         warnings,
         importExceptions,
         importExceptionSummary: exSummary,
+        projectsInFile: parsed.projectsInFile ?? null,
+        incomplete: !!parsed.incomplete,
       },
     })
   }

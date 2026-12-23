@@ -155,7 +155,8 @@ export function cpmActivityOf(a: NetworkActivity, ctx: { minute: boolean; dataDa
     ...(minute && open && a.remainingMinutes != null && (a.remainingMinutes > 0 || a.actualStart) ? { remainingMinutes: a.remainingMinutes } : {}),
     ...(a.actualStartAt ? { actualStartAt: a.actualStartAt } : {}), ...(a.actualFinishAt ? { actualFinishAt: a.actualFinishAt } : {}),
     ...(a.resumeDate ? { resumeDate: a.resumeDate } : {}),
-    ...(a.externalEarlyStart ? { externalEarlyStart: a.externalEarlyStart } : {}), ...(a.externalLateFinish ? { externalLateFinish: a.externalLateFinish } : {}),
+    // Work in another project cannot hold back a start that has happened.
+    ...(a.externalEarlyStart && !a.actualStart ? { externalEarlyStart: a.externalEarlyStart } : {}), ...(a.externalLateFinish ? { externalLateFinish: a.externalLateFinish } : {}),
   }
 }
 

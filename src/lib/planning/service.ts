@@ -3,7 +3,7 @@ import { applyBaseline, baselineFromUpload, resolveBaseline, type ResolvedBaseli
 import { orderSeries } from '@/lib/analysis/compare'
 import type { ScheduleAnalysis, SeriesBaseline } from '@/lib/analysis/schedule-analysis'
 import { computeFirmHistory, type FirmHistory } from './history'
-import { importNotes } from '@/lib/analysis/recalc-warning'
+import { importNotes, withoutStartedStarts } from '@/lib/analysis/recalc-warning'
 import type { AnalyzableSchedule, ProjectType } from './types'
 import { networkActivityOf, networkLinkOf } from './cpm-input'
 
@@ -177,7 +177,7 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   })
   // After the first upload the stored dates are RunF9's own recalculation, so a fresh comparison
   // would compare RunF9 with itself; the upload-time comparison with the file stays authoritative.
-  if (prior) analysis.recalc = prior.recalc ?? analysis.recalc
+  if (prior) analysis.recalc = withoutStartedStarts(prior.recalc, new Set(importedActivities.filter(a => a.actualStart).map(a => a.activityId))) ?? analysis.recalc
   const criticalCount = activities.filter(a => a.isCritical).length
   // Only the as-submitted analysis is the schedule's stored headline (lists, portfolio, dashboard status).
   if (basis === 'submitted' && (!prior || prior.forecastFinish !== analysis.forecastFinish || prior.varianceDays !== analysis.varianceDays || prior.status !== analysis.status
@@ -187,6 +187,8 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
     await updateScheduleAnalysis(schedule.id, orgId, { analysis, projectFinish: analysis.forecastFinish, varianceDays: analysis.varianceDays, criticalCount }).catch(() => {})
   }
   const warnings = importNotes(schedule.warnings, done.note, !!prior, analysis.recalc)
+  // Every P6 XML imported before minute precision lost its calendar holidays (they were read under the wrong tag name).
+  if (schedule.sourceType === 'p6_xml' && !schedule.options) warnings.unshift('This P6 XML was imported before RunF9 read calendar holidays from it, so its dates can be early. Upload the same file again to correct them.')
   const bw = basisWarning(basis, editsApplied)
   if (bw) warnings.unshift(bw)
   // Location and size for the overview: from the plan interview when this schedule was built in RunF9.
