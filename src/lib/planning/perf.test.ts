@@ -34,3 +34,20 @@ describe('CPM performance budget', () => {
     }, 60_000)
   }
 })
+
+describe('minute-precise CPM performance budget', () => {
+  for (const [n, budgetMs] of [[10_000, 2_000], [50_000, 10_000]] as const) {
+    it(`${n.toLocaleString()} activities in under ${budgetMs / 1000}s`, () => {
+      const input = network(n)
+      const holidays = Array.from({ length: 200 }, (_, i) => new Date(Date.UTC(2027, 0, 8 + i * 13)).toISOString().slice(0, 10))
+      const calendars = input.calendars.map(c => ({ ...c, holidays, workTimes: [{ from: '07:00', to: '11:30' }, { from: '12:00', to: '15:30' }] }))
+      const activities = input.activities.map((a, i) => ({ ...a, durationMinutes: a.duration * 480 + (a.duration ? i % 97 : 0) }))
+      const t = Date.now()
+      const r = runCpm({ ...input, activities, calendars, timeUnit: 'minute', linkFloat: true } as never)
+      const ms = Date.now() - t
+      console.log(`Minute CPM ${n} activities: ${ms} ms`)
+      expect(Object.keys(r.times).length).toBe(n)
+      expect(ms).toBeLessThan(budgetMs)
+    }, 60_000)
+  }
+})
