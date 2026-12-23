@@ -151,6 +151,19 @@ describe('time impact analysis engine', () => {
     expect(result.drivingPath.fragnetOnPath).toContain('F1')
   })
 
+  it('a Must Finish By missed by the last activity is stated when the milestone has its own date', () => {
+    const base = network()
+    const activities = [...base.activities, act('PL', 'Closeout', 10), act('FC', 'Final Completion', 0)]
+    const net = (mustFinishBy: string, enteredRequired: string | null = '2026-01-30') => network({ activities, extra: { relationships: [...base.relationships, rel('SC', 'PL'), rel('PL', 'FC')], mustFinishBy, enteredRequired } })
+    const said = (n: TiaNetwork) => runTia(n, event(one('F1', 5, 'A', 'B'))).result.findings.filter(f => f.includes('Must Finish By'))
+    // Final Completion 02/13/2026 before the event, 02/20/2026 after it.
+    expect(said(net('2026-02-16'))).toEqual(['The last activity (FC Final Completion) is forecast 02/20/2026, 4 calendar days after the Must Finish By 02/16/2026; without the fragnet it meets that date.'])
+    expect(said(net('2026-02-10'))).toEqual(['The last activity (FC Final Completion) is forecast 02/20/2026, 10 calendar days after the Must Finish By 02/10/2026; without the fragnet it is 3 calendar days after it.'])
+    expect(said(net('2026-02-20'))).toEqual([])
+    // Without a date of its own on the milestone, the finding that was there already says it once.
+    expect(said(net('2026-02-10', null))).toHaveLength(1)
+  })
+
   it('is deterministic and reproducible: same inputs give the same hash and results', () => {
     const r1 = runTia(network(), event(one('F1', 5, 'A', 'B')))
     const r2 = runTia(network(), event(one('F1', 5, 'A', 'B')))

@@ -147,7 +147,8 @@ describe('leveling', () => {
     expect(r.delays).toEqual([])
     expect(r.after.finish).toBe(r.before.finish)
     expect(r.remaining.length).toBeGreaterThan(0)
-    expect(r.unresolved[0].reason).toMatch(/within its float/)
+    // This read "can wait within its float", which is untrue of work that has float but not enough of it.
+    expect(r.unresolved[0].reason).toMatch(/can wait long enough within its own total float to clear it/)
     // Leveling without permission to extend behaves the same, and says how to resolve it.
     const lv = levelResources(planLevelingNetwork(g), { mode: 'level' })
     expect(lv.delays).toEqual([])

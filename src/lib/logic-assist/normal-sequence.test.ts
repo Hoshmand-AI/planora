@@ -78,6 +78,15 @@ describe('normal construction sequence', () => {
     const r = suggestLogic(names.map((name, i) => ({ id: `${i}`, activityId: `A${i}`, name, activityType: 'task', status: 'not_started' })), [{ predecessorId: '1', successorId: '2', type: 'FS', lag: 0 }])
     expect(r.suggestions.map(s => `${s.predecessor.name} > ${s.successor.name}`)).toEqual(['Final Site Lighting > Punch List'])
   })
+  it('a delay event is not the work it names: neither of its links has a usual order', () => {
+    const event = 'Differing Site Condition - Rock at Tower A Piers'
+    expect(net([[event, 'Drilled Piers - Tower A'], [event, 'Revised Pier Design and Owner Approval - Tower A']])).toEqual([])
+    for (const n of [event, 'Delay - footings', 'Stop work order at foundations', 'Change order 4 foundations', 'Weather impact to foundations', 'Suspension of work - piers']) expect(classifyName(n, 'Foundations').stage, n).toBeNull()
+    // Ordinary work with the same words keeps its trade.
+    expect(classifyName('Install impact windows').stage).toBe('skin')
+    expect(classifyName('Ceiling suspension grid').stage).toBe('finishes')
+    expect(classifyName('Drilled Piers - Tower A').stage).toBe('deepfdn')
+  })
   it('a wrong link on ten floors is one line that says ten', () => {
     const lines = net(Array.from({ length: 10 }, () => ['Paint walls', 'Hang drywall']))
     expect(lines).toHaveLength(1)

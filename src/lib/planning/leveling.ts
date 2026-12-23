@@ -263,7 +263,7 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
     }
     if (!accepted) {
       blocked.add(`${L.resource.id}|${day}`)
-      if (!reason) reason = mode === 'smooth' ? 'No activity using the resource that day can wait within its float, counted as its own total float (smoothing keeps the finish and milestones).' : 'Resolving it would take more than an activity\'s own total float, or delay the finish or a contract milestone; allow the finish to extend to level it.'
+      if (!reason) reason = mode === 'smooth' ? 'No activity using the resource that day can wait long enough within its own total float to clear it (smoothing keeps the finish and milestones).' : 'Resolving it would take more than an activity\'s own total float, or delay the finish or a contract milestone; allow the finish to extend to level it.'
       const last = unresolved[unresolved.length - 1]
       // One entry per resource and reason for a run of days.
       if (!last || last.resourceCode !== L.resource.code || last.reason !== reason) unresolved.push({ resourceCode: L.resource.code, date: fromDayNumber(day), reason })

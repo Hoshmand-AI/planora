@@ -37,6 +37,26 @@ describe('work started ahead of its forecast start', () => {
   })
 })
 
+describe('work started late but ahead on what is left', () => {
+  // B (16 d) is forecast 03/02 to 03/23. It started 03/05, three work days late; at 03/09 it has `left` days to go.
+  const before = update('S1', 'Baseline', '2026-03-02', '10', [{ activityId: 'B200', duration: 16 }, FIN], [['B200', 'F900']])
+  // A delay added ahead of it (D) moves the finish out; without it only B's own progress counts.
+  const after = (left: number, delay: boolean) => update('S2', 'Update 1', '2026-03-09', '10', [
+    ...(delay ? [{ activityId: 'D100', duration: 20 }] : []), { activityId: 'B200', duration: 16, actualStart: '2026-03-05', status: 'in_progress', remainingDuration: left, percentComplete: 40 }, FIN,
+  ], [...(delay ? [['D100', 'B200'] as [string, string]] : []), ['B200', 'F900']])
+  const driver = (left: number, delay: boolean) => analyzeWindow(before, after(left, delay)).drivers.find(d => d.code === 'B200')!
+  it('a gain is explained by the work left, never by the late start', () => {
+    const d = driver(7, true)
+    expect(d.days).toBeLessThan(0)
+    expect(d.changes.filter(c => c.kind === 'progress').map(c => c.detail)).toEqual(['7 wd remaining of 16 at the data date 03/09/2026'])
+  })
+  it('a loss names the late start and the work left', () => {
+    const d = driver(16, false)
+    expect(d.days).toBeGreaterThan(0)
+    expect(d.changes.filter(c => c.kind === 'progress').map(c => c.detail)).toEqual(['started 03/05/2026, forecast 03/02/2026; 16 wd remaining of 16 at the data date 03/09/2026'])
+  })
+})
+
 describe('windows analysis (half-step attribution)', () => {
   // Update 1: A(5) -> B(10) -> F, nothing started.
   const u1 = update('U1', 'Update 1', '2026-03-02', '10', [
