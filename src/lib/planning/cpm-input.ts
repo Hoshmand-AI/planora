@@ -136,7 +136,10 @@ const cpmConstraint = (k: NetworkActivity['constraint']): CpmConstraint | undefi
  */
 export function cpmActivityOf(a: NetworkActivity, ctx: { minute: boolean; dataDate: string | null | undefined; assumeFinish?: boolean }): CpmActivity {
   const milestone = a.type === 'milestone', { minute } = ctx
-  const assumed = ctx.assumeFinish !== false && a.status === 'complete' && !a.actualFinish ? assumedFinishOf(a, ctx.dataDate) : null
+  // A milestone needs only one date: with an actual start it is done then. A task never finishes before it started.
+  const given = ctx.assumeFinish !== false && a.status === 'complete' && !a.actualFinish && !(milestone && a.actualStart) ? assumedFinishOf(a, ctx.dataDate) : null
+  const began = a.actualStart?.slice(0, 10)
+  const assumed = given && began && given < began ? began : given
   const second = cpmConstraint(a.constraint2)
   const remaining = remainingDays(a, minute)
   const open = !milestone && a.status !== 'complete' && !a.actualFinish

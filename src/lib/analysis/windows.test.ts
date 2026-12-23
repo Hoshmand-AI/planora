@@ -3,6 +3,7 @@ import type { Activity, Relationship } from '@/lib/db'
 import { makeActivity } from '@/lib/parsers/types'
 import type { WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
+import { compareSchedules } from '@/lib/analysis/compare'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { analyzeWindow, analyzeWindows, windowsMarkdown, trendMarkdown, type WindowUpdate } from '@/lib/analysis/windows'
 import { fmtDate } from '@/lib/format'
@@ -192,5 +193,44 @@ describe('work marked complete without an actual finish', () => {
     const b = u.activities.find(a => a.activityId === 'B200')!
     expect(b.earlyStart?.slice(0, 10)).toBe('2026-03-30')
     expect(u.analysis.forecastFinish?.slice(0, 10)).toBe('2026-04-03')
+  })
+})
+
+describe('one update with exact hours and one without', () => {
+  // Ten-hour days shown as 8: in whole days 160 h is 20 shifts, to the minute 16.
+  const ten: WorkCalendar = { id: '1', name: '4x10', workDays: [1, 2, 3, 4], hoursPerDay: 8, holidays: [], workTimes: [{ from: '07:00', to: '12:00' }, { from: '12:30', to: '17:30' }] }
+  const make = (version: string, dataDate: string, exact: boolean): WindowUpdate => {
+    const minutes = exact ? { durationMinutes: 9600, remainingMinutes: 9600 } : {}
+    const activities = [makeActivity(version, { activityId: 'A', duration: 20, remainingDuration: 20, calendarId: '1', ...minutes }), makeActivity(version, { activityId: 'B', duration: 20, remainingDuration: 20, calendarId: '1', ...minutes }), makeActivity(version, { ...FIN, calendarId: '1', milestoneKind: 'finish' })]
+    const relationships: Relationship[] = [0, 1].map(i => ({ id: `${version}${i}`, scheduleId: version, predecessorId: activities[i].id, successorId: activities[i + 1].id, type: 'FS', lag: 0 }))
+    const net = { calendars: [ten], defaultCalendarId: '1', projectStart: '2026-01-05', dataDate, options: exact ? { timeUnit: 'minute' as const, projectStartAt: '2026-01-05T07:00', dataDateAt: `${dataDate}T07:00` } : null }
+    const done = completeSchedule({ ...net, activities, relationships, projectFinish: null })
+    return { schedule: { id: version, name: 'P', version, ...net }, activities: done.activities, relationships, analysis: analyzeSchedule({ activities: done.activities, links: [], cpm: done.cpm, reportedFinish: null, mustFinishBy: null }) }
+  }
+  const old = make('Update 1', '2026-01-05', false), exact = make('Update 2', '2026-01-05', true)
+  const NOTE = 'Both updates are measured in whole days, because Update 1 (data date 01/05/2026) was read without exact working hours. The finish of Update 2 (data date 01/05/2026) is therefore 03/12/2026 here, but 02/26/2026 in its own forecast. If the file of Update 1 came from P6 or MS Project, upload it again to measure both to the minute.'
+  it('says so first, with the finish here and the finish of its own forecast', () => {
+    const w = analyzeWindow(old, exact)
+    expect([w.after.finish, exact.analysis.forecastFinish]).toEqual(['2026-03-12', '2026-02-26'])
+    expect(w.precisionNote).toBe(NOTE)
+    expect(w.notes[0]).toBe(NOTE)
+  })
+  it('works the other way round, and the report and the comparison carry it once', () => {
+    expect(analyzeWindow(exact, old).precisionNote).toBe(NOTE)
+    const all = analyzeWindows([old, exact], { includeReissues: true })
+    expect(all.notes[0]).toBe(`Window 1: ${NOTE}`)
+    const md = windowsMarkdown(all, fmtDate).join('\n')
+    expect(md.startsWith(`**Window 1:** ${NOTE}`)).toBe(true)
+    expect(md.split(NOTE)).toHaveLength(2)
+    const side = (u: WindowUpdate) => ({ schedule: { ...u.schedule, forecastFinish: u.analysis.forecastFinish }, activities: u.activities, relationships: u.relationships })
+    expect(compareSchedules(side(old), side(exact), { window: all.windows[0] }).summary).toContain(`Windows attribution for this pair: ${NOTE}`)
+  })
+  it('two updates of the same kind have no such note', () => {
+    for (const u of [old, exact]) expect(analyzeWindow(u, u).precisionNote).toBeNull()
+    expect(analyzeWindow(exact, exact).after.finish).toBe('2026-02-26')
+  })
+  it('relaxing a mandatory date does not switch on the second constraint the calculation ignores beside it', () => {
+    const held = { ...exact, activities: exact.activities.map(a => (a.activityId === 'A' ? { ...a, constraintType: 'MSO', constraintDate: '2026-01-05', constraint2Type: 'FNET', constraint2Date: '2026-06-01' } : a)) }
+    expect(analyzeWindow(held, held).after.finish).toBe('2026-02-26')
   })
 })

@@ -406,6 +406,7 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   }
   if (finishHeldBy) summary.push(`The finish ${finishMovement === 0 ? 'did not move' : 'moved earlier'} only because a Mandatory Finish constraint on ${finishHeldBy.code} holds it at ${fmtDate(finishHeldBy.constraintDate)}; logic alone would finish it ${fmtDate(finishHeldBy.logicDate)}, ${n(finishHeldBy.days, 'work day')} later.`)
   if (finishBasis.after && !finishHeldBy) summary.push(`${finishBasis.after.code} is held by a ${finishBasis.after.type === 'MFO' ? 'Mandatory Finish' : 'Mandatory Start'} at ${fmtDate(finishBasis.after.constrainedFinish)}; the logic-driven finish is ${fmtDate(finishBasis.after.logicFinish)} (${n(finishBasis.after.days, 'work day')} later).`)
+  if (w?.precisionNote) summary.push(`Windows attribution for this pair: ${w.precisionNote}`)
   if (w && w.movement != null) {
     const sgn = (x: number) => (x > 0 ? `+${x}` : String(x))
     const items = finishCauses.filter(c => c.days != null && c.days !== 0)

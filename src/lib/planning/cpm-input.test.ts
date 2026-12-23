@@ -98,6 +98,53 @@ it('progress override and the calculation options really change this schedule (o
   expect(new Set(finishes).size).toBeGreaterThanOrEqual(4)
 })
 
+describe('windows and the project start time', () => {
+  // The project starts at 08:00, an hour after the data date and the shift: 160 h run one hour into a 17th shift.
+  const net = { calendars: [cal], defaultCalendarId: 'c1', projectStart: '2026-01-05', dataDate: '2026-01-05' }
+  const options: ScheduleOptions = { timeUnit: 'minute', projectStartAt: '2026-01-05T08:00', dataDateAt: '2026-01-05T07:00' }
+  const acts = [A('a', 160, { calendarId: 'c1' }), A('b', 160, { calendarId: 'c1' }), A('f', 0, { activityType: 'milestone', milestoneKind: 'finish', calendarId: 'c1' })]
+  const rels = [R('a', 'b'), R('b', 'f')]
+  const update = (o: ScheduleOptions, id: string): WindowUpdate => {
+    const done = completeSchedule({ ...net, activities: acts, relationships: rels, projectFinish: null, options: o })
+    return { schedule: { ...net, id, name: 'P', version: id, options: o }, activities: done.activities, relationships: rels, analysis: analyzeSchedule({ activities: done.activities, links: [], cpm: done.cpm, reportedFinish: null, mustFinishBy: null }) as ScheduleAnalysis }
+  }
+  it('a project start later in the day than the data date gives the main calculation’s finish', () => {
+    const u = update(options, 'U1'), main = u.activities.find(x => x.id === 'f')!.earlyFinish
+    expect(main).toBe('2026-03-02')
+    const w = analyzeWindow(u, u)
+    expect([w.before.finish, w.after.finish, w.movement]).toEqual([main, main, 0])
+  })
+  it('with two times on the same day, the earlier one counts, as with two dates', () => {
+    const w = analyzeWindow(update(options, 'U1'), update({ ...options, projectStartAt: '2026-01-05T07:00' }, 'U2'))
+    expect(w.after.finish).toBe('2026-02-26')
+  })
+})
+
+describe('work marked complete without an actual finish', () => {
+  const base = { calendars: [five], defaultCalendarId: 'c2', projectStart: '2026-01-05', projectFinish: null, dataDate: '2026-01-19', options: { timeUnit: 'minute', dataDateAt: '2026-01-19T08:00' } as ScheduleOptions }
+  const done = (m: Partial<Activity>, lagHours = 120) => completeSchedule({ ...base, activities: [A('m', 0, { status: 'complete', earlyFinish: '2026-01-15', ...m }), A('t', 40)], relationships: [R('m', 't', 'FS', lagHours)] })
+  it('a milestone with an actual start is done on that date, not on its planned one', () => {
+    for (const milestoneKind of ['start', null] as const) {
+      const r = done({ activityType: 'milestone', milestoneKind, actualStart: '2026-01-06', actualStartAt: '2026-01-06T08:00' })
+      expect(r.cpm!.times.m.earlyFinish).toBe('2026-01-06')
+      expect(r.projectFinish).toBe('2026-02-02')
+    }
+  })
+  it('a milestone with neither date keeps the assumed finish', () => {
+    expect(done({ activityType: 'milestone', milestoneKind: 'start' }).cpm!.times.m.earlyFinish).toBe('2026-01-15')
+  })
+  it('a task is never taken to finish before it started', () => {
+    const t = done({ duration: 5, durationMinutes: 2400, actualStart: '2026-01-14', earlyFinish: '2026-01-09' }).cpm!.times.m
+    expect([t.earlyStart, t.earlyFinish]).toEqual(['2026-01-14', '2026-01-14'])
+  })
+  it('windows takes the same finish for it as the main calculation', () => {
+    const acts = [A('m', 40, { status: 'complete', actualStart: '2026-01-05', earlyFinish: '2026-01-09' }), A('t', 40)], rels = [R('m', 't', 'FS', 120)]
+    const main = completeSchedule({ ...base, activities: acts, relationships: rels })
+    const u: WindowUpdate = { schedule: { ...base, id: 'U', name: 'P', version: 'U' }, activities: main.activities, relationships: rels, analysis: analyzeSchedule({ activities: main.activities, links: [], cpm: main.cpm, reportedFinish: null, mustFinishBy: null }) as ScheduleAnalysis }
+    expect(analyzeWindow(u, u).after.finish).toBe(main.projectFinish)
+  })
+})
+
 it('a schedule stored before the options existed is calculated in whole days, exactly as before', () => {
   const old = activities().map(a => ({ ...a, durationMinutes: null, remainingMinutes: null, actualStartAt: null, resumeDate: null, constraint2Type: null, constraint2Date: null }))
   const input = { activities: old, relationships: relationships().map(r => ({ ...r, lagMinutes: null })), calendars: [five], defaultCalendarId: 'c2', projectStart: '2026-03-02', projectFinish: null, dataDate: '2026-03-06' }

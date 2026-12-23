@@ -40,6 +40,7 @@ import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule, scheduledRemaining, type CompletionResult } from '@/lib/planning/complete-schedule'
+import { isMinutePrecise } from '@/lib/planning/cpm-input'
 import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
 import { baselineExecution, roundIndex } from '@/lib/analysis/dcma'
 import { fmtDate } from '@/lib/format'
@@ -131,6 +132,8 @@ export interface WindowRow {
   /** Finish milestone total float (work days) in the later update */
   finishFloat: number | null
   counts: { added: number; deleted: number; logicChanged: number; durationsChanged: number; constraintsChanged: number; calendarsChanged: number }
+  /** Set when only one of the two updates has exact hours, so both were measured in whole days (also the first of `notes`) */
+  precisionNote: string | null
   notes: string[]
 }
 
@@ -269,12 +272,12 @@ function makePair(E: WindowUpdate, L: WindowUpdate, finishCode: string | null): 
 
 /**
  * How a hybrid network is calculated: to the minute only when both updates were (an older upload has no
- * minutes to give), with the data date's time from the progress side and the lag calendar from the logic side.
+ * minutes to give), with the data date's time from the progress side, the lag calendar from the logic side and
+ * the time of the project start the hybrid uses.
  */
-function hybridOptions(e: ScheduleOptions | null | undefined, l: ScheduleOptions | null | undefined, progress: ScheduleOptions | null | undefined, logic: ScheduleOptions | null | undefined): ScheduleOptions | null {
-  const minute = e?.timeUnit === 'minute' && l?.timeUnit === 'minute'
+function hybridOptions(minute: boolean, projectStartAt: string | undefined, progress: ScheduleOptions | null | undefined, logic: ScheduleOptions | null | undefined): ScheduleOptions | null {
   if (!minute && !logic?.lagCalendar) return null
-  return { ...(minute ? { timeUnit: 'minute' as const, dataDateAt: progress?.dataDateAt } : {}), ...(logic?.lagCalendar ? { lagCalendar: logic.lagCalendar } : {}) }
+  return { ...(minute ? { timeUnit: 'minute' as const, dataDateAt: progress?.dataDateAt, projectStartAt } : {}), ...(logic?.lagCalendar ? { lagCalendar: logic.lagCalendar } : {}) }
 }
 
 /** Build the hybrid network for one step (see header), activities keyed by code. */
@@ -355,21 +358,29 @@ function hybrid(P: Pair, o: Mix, basis: Basis) {
       remainingDuration: p.status === 'in_progress' ? p.remainingDuration : d.status === 'not_started' && !d.actualStart ? d.remainingDuration : d.duration,
       remainingMinutes: p.status === 'in_progress' ? p.remainingMinutes : d.status === 'not_started' && !d.actualStart ? d.remainingMinutes : d.durationMinutes,
       constraintType, constraintDate: k.constraintDate ?? null, constraintAt: k.constraintAt,
-      constraint2Type: k.constraint2Type, constraint2Date: k.constraint2Date, constraint2At: k.constraint2At,
+      // The calculation ignores a second constraint beside a mandatory one; relaxing the first must not switch it on.
+      constraint2Type: isMandatory(ct) ? null : k.constraint2Type, constraint2Date: k.constraint2Date, constraint2At: k.constraint2At,
       // Dates given by other projects travel with the constraints: both are typed limits, not this network's logic.
       externalEarlyStart: k.externalEarlyStart, externalLateFinish: k.externalLateFinish,
       calendarId: calRef(c, cs),
-      earlyStart: null, earlyFinish: null, lateStart: null, lateFinish: null, totalFloat: 0, freeFloat: 0, isCritical: false,
+      // Work complete without an actual finish is taken to have finished on its own date, as in the main calculation.
+      earlyStart: null, earlyFinish: p.status === 'complete' && !p.actualFinish ? p.earlyFinish : null, lateStart: null, lateFinish: null, totalFloat: 0, freeFloat: 0, isCritical: false,
     }
   })
   const relationships: Relationship[] = links.filter(l => set.has(l.p) && set.has(l.s))
     .map((l, i) => ({ id: `r${i}`, scheduleId: 'windows', predecessorId: `c:${l.p}`, successorId: `c:${l.s}`, type: l.type, lag: l.lag, lagMinutes: l.lagMinutes, lagCalendar: l.lagCalendar }))
 
   const u = o.progress === 'L' ? L : E
-  const starts = [E.schedule.projectStart, L.schedule.projectStart].filter((x): x is string => !!x).sort()
+  const minute = isMinutePrecise(E.schedule.options) && isMinutePrecise(L.schedule.options)
+  // The earlier of the two project starts, with its own time of day.
+  const [start] = [E, L].flatMap(({ schedule: s }) => {
+    if (!s.projectStart) return []
+    const day = s.projectStart.slice(0, 10), at = s.options?.projectStartAt
+    return [{ day: s.projectStart, at: minute && at?.slice(0, 10) === day ? at : undefined }]
+  }).sort((a, b) => (a.at ?? a.day).localeCompare(b.at ?? b.day))
   return {
     activities, relationships, calendars: cals, defaultCalendarId: target.schedule.defaultCalendarId,
-    projectStart: starts[0] ?? u.schedule.dataDate, dataDate: u.schedule.dataDate, progressMode: o.mode, options: hybridOptions(E.schedule.options, L.schedule.options, u.schedule.options, (o.logic === 'L' ? L : E).schedule.options),
+    projectStart: start?.day ?? u.schedule.dataDate, dataDate: u.schedule.dataDate, progressMode: o.mode, options: hybridOptions(minute, start?.at, u.schedule.options, (o.logic === 'L' ? L : E).schedule.options),
   }
 }
 
@@ -455,6 +466,23 @@ const pathCodes = (res: CompletionResult, code: string | null): string[] => {
   return codes
 }
 
+/**
+ * Only one update of the pair has exact hours: both are then measured in whole days, so the finish of the exact
+ * one can differ from the finish its own page shows. Says so, with both dates; null when the pair matches.
+ */
+function precisionNoteOf(E: WindowUpdate, L: WindowUpdate, code: string | null, shown: { before: string | null; after: string | null }, mandatory: boolean): string | null {
+  const exactE = isMinutePrecise(E.schedule.options)
+  if (exactE === isMinutePrecise(L.schedule.options)) return null
+  const [exact, whole, here] = exactE ? [E, L, shown.before] : [L, E, shown.after]
+  const name = (u: WindowUpdate) => `${u.schedule.version}${u.schedule.dataDate ? ` (data date ${fmtDate(u.schedule.dataDate)})` : ''}`
+  const a = code ? exact.activities.find(x => x.activityId === code) : null
+  const own = a ? a.actualFinish || a.earlyFinish : exact.analysis.forecastFinish
+  const differs = here && own && here.slice(0, 10) !== own.slice(0, 10)
+  return `Both updates are measured in whole days, because ${name(whole)} was read without exact working hours.`
+    + (differs ? ` The finish of ${name(exact)} is therefore ${fmtDate(here)} here${mandatory ? ' as scheduled' : ''}, but ${fmtDate(own)} in its own forecast.` : '')
+    + ` If the file of ${whole.schedule.version} came from P6 or MS Project, upload it again to measure both to the minute.`
+}
+
 /** One window: the earlier and later update of a consecutive pair. */
 export function analyzeWindow(E: WindowUpdate, L: WindowUpdate, index = 1, finishCode?: string | null): WindowRow {
   const eCodes = new Set(E.activities.filter(isWork).map(a => a.activityId))
@@ -509,6 +537,9 @@ export function analyzeWindow(E: WindowUpdate, L: WindowUpdate, index = 1, finis
   const sL = hasMandatory ? run(finalMix, 'scheduled') : run(finalMix)
   const asScheduled = { before: finishOf(sE.res, code), after: finishOf(sL.res, code), movement: null as number | null }
   asScheduled.movement = calDays(asScheduled.before, asScheduled.after)
+
+  const precisionNote = precisionNoteOf(E, L, code, asScheduled, hasMandatory)
+  if (precisionNote) notes.unshift(precisionNote)
 
   // Activity-level attribution along the later logic-driven driving path.
   const e0 = run(base).res, l1 = run(finalMix)
@@ -594,7 +625,7 @@ export function analyzeWindow(E: WindowUpdate, L: WindowUpdate, index = 1, finis
       added: [...lCodes].filter(c => !eCodes.has(c)).length, deleted: [...eCodes].filter(c => !lCodes.has(c)).length,
       logicChanged, durationsChanged, constraintsChanged, calendarsChanged,
     },
-    notes,
+    precisionNote, notes,
   }
 }
 
@@ -648,7 +679,7 @@ export function analyzeWindows(series: WindowUpdate[], opts: { includeReissues?:
   const finishCode = fm?.code ?? null
   const windows: WindowRow[] = []
   for (let i = 1; i < updates.length; i++) windows.push(analyzeWindow(updates[i - 1], updates[i], i, finishCode))
-  const notes: string[] = []
+  const notes: string[] = windows.filter(w => w.precisionNote).map(w => `Window ${w.window}: ${w.precisionNote}`)
   for (const p of periods) {
     if (p.superseded.length) notes.push(`${p.uploads} uploads have the data date ${fmtDate(p.dataDate)}; ${p.superseded.map(x => x.version).join(', ')} ${p.superseded.length === 1 ? 'is' : 'are'} superseded by the reissue ${p.analyzed.map(x => x.version).join(', ')} and left out of the windows.`)
     else if (p.uploads > 1) notes.push(`${p.uploads} uploads have the data date ${fmtDate(p.dataDate)}; reissues are included, so a window compares revisions of the same period.`)
@@ -707,6 +738,8 @@ export function windowsMarkdown(w: WindowsAnalysis, fmt: (d: string | null | und
   const cell = (v: unknown) => String(v ?? '—').replace(/\|/g, '/').replace(/\s+/g, ' ')
   const table = (head: string[], rows: unknown[][]) => rows.length ? [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(cell).join(' | ')} |`)].join('\n') : '_None._'
   const out = [
+    // First, because these dates differ from the ones the schedule page shows for the same update.
+    ...w.windows.filter(x => x.precisionNote).flatMap(x => [`**Window ${x.window}:** ${x.precisionNote}`, '']),
     `Finish measured on ${w.finishCode ? `${w.finishCode}${w.finishName ? ` ${w.finishName}` : ''}` : 'the project forecast finish'} (logic-driven: mandatory constraints cannot hide delay). Each window applies the later update's progress to the earlier update's logic (half-step) and recalculates, then the later update's added/deleted activities (with the links that replace them), logic, durations, constraints and calendars, credited symmetrically (average of both orders).`, '',
     table(['#', 'Earlier (data date)', 'Later (data date)', 'Finish before → after', 'Movement (cd)', 'As scheduled (cd)', 'Progress', 'Added/deleted', 'Logic', 'Durations', 'Constraints', 'Calendars', 'Driving path (later)'],
       w.windows.map(x => [x.window, `${x.before.version} (${fmt(x.before.dataDate)})`, `${x.after.version} (${fmt(x.after.dataDate)})`, `${fmt(x.before.finish)} → ${fmt(x.after.finish)}`,
@@ -718,7 +751,7 @@ export function windowsMarkdown(w: WindowsAnalysis, fmt: (d: string | null | und
     out.push('', 'Driving activities (calendar days; work days on the activity\'s calendar):', '')
     for (const x of drv) out.push(`- Window ${x.window}: ${[...x.drivers.map(driverText), ...(x.unattributed ? [`unattributed ${signed(x.unattributed)} cd`] : [])].join('; ')}`)
   }
-  const notes = w.windows.flatMap(x => x.notes.map(n => `- Window ${x.window}: ${n}`))
+  const notes = w.windows.flatMap(x => x.notes.filter(n => n !== x.precisionNote).map(n => `- Window ${x.window}: ${n}`))
   if (notes.length) out.push('', ...notes)
   return out
 }
