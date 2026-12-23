@@ -70,6 +70,15 @@ describe('the second constraint', () => {
     expect(w.counts.constraintsChanged).toBe(1)
     expect(windowsMarkdown(analyzeWindows([u1, u2], { includeReissues: true }), d => String(d)).join('\n')).not.toMatch(NOISE)
   })
+  it('on an open-ended task leaves the finish milestone and its dates as they are', () => {
+    const net = (first: string) => update('U1', '2026-01-05', [task('A', 24_000), task('B', 24_000), { ...FIN, name: 'Building Complete' },
+      task('S', 2400, { name: 'Order spare parts', constraintType: first, constraintDate: '2026-01-12', constraint2Type: 'FNLT', constraint2Date: '2026-01-23' })], [['A', 'B'], ['B', 'F'], ['A', 'S']])
+    for (const first of ['SNET', 'MSO']) {
+      const { finishMilestone, forecastFinish } = net(first).analysis!
+      expect(finishMilestone).toMatchObject({ code: 'F', constraint: null })
+      expect(finishMilestone!.forecastFinish!.slice(0, 10)).toBe(forecastFinish!.slice(0, 10))
+    }
+  })
   it('is in the reasons a driving activity slipped', () => {
     const acts = (minutes: number, second: string) => [task('A', minutes, { constraintType: 'SNET', constraintDate: '2026-03-02', constraint2Type: 'FNLT', constraint2Date: second }), FIN]
     const w = analyzeWindow(update('U1', '2026-03-02', acts(2400, '2026-03-10'), [['A', 'F']]), update('U2', '2026-03-02', acts(3000, '2026-03-05'), [['A', 'F']]))

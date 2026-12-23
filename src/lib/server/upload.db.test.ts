@@ -385,6 +385,9 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
     expect([r.status, r.data.code]).toEqual([400, 'project_not_in_file'])
     expect(r.data.error).toMatch(/has no project "77"\. It holds PICK-.* \(projectId 1\)/)
     expect((await send('p.xer', xer(named('PICK'), WORK), { projectId: '1' })).status).toBe(200)
+    // Typed in another case or with spaces, it is the same project.
+    const code = named('PICK').toLowerCase()
+    expect((await send('p.xer', xer(named('PICK'), WORK), { projectId: ` ${code} ` })).status).toBe(200)
   })
 
   it('the note about the finish in the file follows a data date set later', async () => {

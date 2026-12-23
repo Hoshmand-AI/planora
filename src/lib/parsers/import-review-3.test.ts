@@ -48,6 +48,19 @@ describe('an Active column', () => {
     const p = await csv('ID,Active,Task Name,Duration', '1,Yes,a,5 days', '2,No,b,5 days')
     expect(p.activities.map(a => a.name)).toEqual(['a'])
   })
+  it('so are its own durations and dates, without an ID column', async () => {
+    const own = ['No,a,5 days,Mon 3/2/26,Fri 3/6/26,0%', 'Yes,b,5 days,Mon 3/9/26,Fri 3/13/26,0%']
+    const p = await csv('Active,Task Name,Duration,Start,Finish,% Complete', ...own)
+    expect(p.activities.map(a => a.name)).toEqual(['b'])
+    expect(record(p, 'Active')).toMatchObject({ severity: 'loss', count: 1, examples: ['a'] })
+    // With coded IDs, or ordinary durations and dates, the sheet can be from anywhere: the work stays in, and the note does not say where it is from.
+    const coded = await csv('Active,Activity ID,Task Name,Duration,Start,Finish', 'No,A1,a,5 days,Mon 3/2/26,Fri 3/6/26', 'Yes,A2,b,5 days,Mon 3/9/26,Fri 3/13/26')
+    const plain = await csv('Active,Task Name,Duration,Start,Finish', 'No,a,5,3/2/26,3/6/26', 'Yes,b,5,3/9/26,3/13/26')
+    for (const s of [coded, plain]) {
+      expect(s.activities).toHaveLength(2)
+      expect(s.warnings.join('\n')).toMatch(/nothing else in this sheet shows that it comes from there\. If it does, add the ID column/)
+    }
+  })
 })
 
 describe('group titles of one kind are read alike', () => {

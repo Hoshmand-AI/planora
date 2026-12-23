@@ -263,6 +263,12 @@ export function detectHeader(grid: Cell[][]): HeaderInfo | null {
 
 /** Columns only MS Project writes: its outline, its scheduling mode, its own IDs. */
 const MSP_TITLES = new Set(['taskmode', 'outlinenumber', 'uniqueid', 'resourcenames', 'resourceinitials', 'indicators'])
+/** MS Project's own cell formats: "5 days", "2 wks?", "3 ehrs" and "Mon 3/2/26". */
+const MSP_DURATION = /^\d+([.,]\d+)?\s+e?(mins?|minutes?|hrs?|hours?|days?|wks?|weeks?|mons?|months?)\??$/i
+const MSP_DATE = /^(mon|tue|wed|thu|fri|sat|sun)\s+\S/i
+/** Its default table without the ID column: "Task Name", with durations and dates all as MS Project writes them. */
+export const inMsProjectFormat = (titles: string[], durations: string[], dates: string[]): boolean =>
+  titles.some(t => normHeader(t) === 'taskname') && durations.length > 0 && durations.every(d => MSP_DURATION.test(d)) && dates.length > 0 && dates.every(d => MSP_DATE.test(d))
 /** The sheet shows another sign of MS Project than its Active column: one of its columns, or rows numbered instead of coded. */
 export const fromMsProject = (titles: string[], fields: Map<Field, number>, codes: string[]): boolean =>
   fields.has('outlineLevel') || fields.has('summary') || titles.some(t => MSP_TITLES.has(normHeader(t))) || (codes.length > 0 && codes.every(c => /^\d+$/.test(c)))

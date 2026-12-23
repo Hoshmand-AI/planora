@@ -159,7 +159,8 @@ export function parseP6Xml(content: string, scheduleId: string, opts: ParseOptio
   if (!projects.length) throw new Error('The P6 XML file contains no <Project>. Export a project (not only global data) from P6')
   const actsOf = (p: XNode) => children(p, 'Activity').length
   const want = (opts.projectId || '').trim().toLowerCase()
-  const requested = want ? projects.find(p => childText(p, 'Id').toLowerCase() === want || childText(p, 'ObjectId') === want) : undefined
+  // The chooser sends ObjectId, so it wins over another project's ID that reads the same.
+  const requested = want ? projects.find(p => childText(p, 'ObjectId') === want) ?? projects.find(p => childText(p, 'Id').toLowerCase() === want) : undefined
   const project = requested || projects.find(p => actsOf(p) > 0)
   if (!project) throw new Error('The P6 XML file has no activities in any project')
   const projObjectId = childText(project, 'ObjectId')

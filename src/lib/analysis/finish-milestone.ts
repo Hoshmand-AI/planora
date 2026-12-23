@@ -9,7 +9,9 @@
 //   3. other activities with no successors: milestones (P6 finish milestones over start milestones),
 //      finish-constrained first
 // Interim milestones (dry-in, topping out, enclosure, mobilization, NTP...) are never preferred over a
-// completion milestone, whatever constraint they carry. Ties go to the latest forecast.
+// completion milestone, whatever constraint they carry. Ties go to the milestone whose second constraint limits its
+// finish, then to the latest forecast. A second constraint decides nothing else: on ordinary P6 tasks they are common,
+// and so are open ends, so an open-ended task with one must not replace the finish milestone.
 
 export interface FinishCandidate {
   id: string
@@ -53,7 +55,7 @@ export function finishScore(c: FinishCandidate): number | null {
   const completion = !interim && (substantial || COMPLETION.test(c.name))
   // An activity with successors only qualifies as the finish when its name says it is a completion.
   if (c.hasSuccessor && !completion) return null
-  const constrained = [c.constraintType, c.constraint2Type].some(t => FINISH_CONSTRAINTS.has(normalizeConstraint(t)))
+  const constrained = FINISH_CONSTRAINTS.has(normalizeConstraint(c.constraintType))
   return (interim ? -100 : 0)
     + (completion ? 40 : 0)
     + (constrained ? 20 : 0)
@@ -61,6 +63,12 @@ export function finishScore(c: FinishCandidate): number | null {
     + (c.isMilestone ? 8 : 0)
     + (c.milestoneKind === 'finish' ? 4 : c.milestoneKind === 'start' ? -8 : 0)
     + (c.hasSuccessor ? 0 : 2)
+}
+
+/** A milestone held by its second constraint. Beside a mandatory one the second does not count (finishLimitOf, contract-target.ts). */
+const heldBySecond = (c: FinishCandidate) => {
+  const first = normalizeConstraint(c.constraintType)
+  return c.isMilestone && !FINISH_CONSTRAINTS.has(first) && !['MSO', 'MANDSTART'].includes(first) && FINISH_CONSTRAINTS.has(normalizeConstraint(c.constraint2Type))
 }
 
 export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], designated?: string | null): { pick: T; designated: boolean } | null {
@@ -71,6 +79,6 @@ export function pickFinishCandidate<T extends FinishCandidate>(cands: T[], desig
   }
   const scored = cands.map(c => ({ c, s: finishScore(c) })).filter((x): x is { c: T; s: number } => x.s !== null)
   if (!scored.length) return null
-  scored.sort((x, y) => y.s - x.s || (y.c.finish || '').localeCompare(x.c.finish || ''))
+  scored.sort((x, y) => y.s - x.s || Number(heldBySecond(y.c)) - Number(heldBySecond(x.c)) || (y.c.finish || '').localeCompare(x.c.finish || ''))
   return { pick: scored[0].c, designated: false }
 }

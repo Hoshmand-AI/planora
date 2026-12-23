@@ -39,7 +39,9 @@ export function parseXER(content: string, scheduleId: string, opts: ParseOptions
   const taskCount = (pid: string) => (tasksOf.get(pid) ?? 0) + unowned
   const candidates = projects.filter(p => !p['orig_proj_id'])
   const pool = candidates.length ? candidates : projects
-  const project = (opts.projectId && projects.find(p => p['proj_id'] === opts.projectId || p['proj_short_name'] === opts.projectId))
+  // The chooser sends proj_id, so an ID wins over another project's name that reads the same.
+  const want = (opts.projectId || '').trim(), same = (v: string | undefined) => v?.trim().toLowerCase() === want.toLowerCase()
+  const project = (want && (projects.find(p => p['proj_id'] === want) ?? projects.find(p => p['proj_short_name'] === want) ?? projects.find(p => same(p['proj_id']) || same(p['proj_short_name']))))
     || [...pool].sort((a, b) => taskCount(b['proj_id']) - taskCount(a['proj_id']))[0] || {}
   const projId = project['proj_id'] || null
   if (projects.length > 1) {

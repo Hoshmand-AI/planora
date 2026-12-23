@@ -20,6 +20,17 @@ describe('pickFinishCandidate', () => {
   it('uses the P6 milestone type: a finish milestone beats a start milestone at the end of the network', () => {
     expect(pickFinishCandidate([c('S1', 'Milestone 1', { milestoneKind: 'start', finish: '2026-07-01' }), c('F1', 'Milestone 2', { milestoneKind: 'finish' })])?.pick.code).toBe('F1')
   })
+  it('a second finish constraint on an open-ended task does not replace the finish milestone, beside a mandatory start or not', () => {
+    const end = c('C', 'Building Complete', { milestoneKind: 'finish', finish: '2026-05-22' })
+    for (const constraintType of ['SNET', 'CS_MSOA', 'MSO', 'CS_MANDSTART', null])
+      expect(pickFinishCandidate([c('S', 'Order spare parts', { isMilestone: false, constraintType, constraint2Type: 'FNLT', finish: '2026-01-16' }), end])?.pick.code).toBe('C')
+  })
+  it('between two like milestones, the one its second constraint limits is the finish, unless the first is mandatory', () => {
+    const two = (constraintType: string) => pickFinishCandidate([c('A', 'Area A done', { constraintType, constraint2Type: 'FNLT', finish: '2026-05-01' }), c('B', 'Area B done', { finish: '2026-05-22' })])?.pick.code
+    expect([two('SNET'), two('MSO')]).toEqual(['A', 'B'])
+    const task = c('T', 'Order spare parts', { isMilestone: false, constraintType: 'SNET', constraint2Type: 'FNLT', finish: '2026-01-16' })
+    expect(pickFinishCandidate([task, c('W', 'Paint', { isMilestone: false, finish: '2026-05-22' })])?.pick.code).toBe('W')
+  })
   it('honours a designated milestone by id or code', () => {
     const list = [c('M9000', 'Substantial Completion'), c('M5000', 'Owner move-in', { hasSuccessor: true })]
     expect(pickFinishCandidate(list, 'M5000')).toMatchObject({ pick: { code: 'M5000' }, designated: true })

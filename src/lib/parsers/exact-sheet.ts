@@ -10,26 +10,36 @@ import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 
 export const EXACT_SHEET = 'EXACT HOURS'
 export const EXACT_COLUMNS = ['Kind', 'Item', 'Second Item', 'Values'] as const
-/** Changed days per row: an Excel cell holds 32,767 characters. */
-const PER_ROW = 400
+/** Characters of changed days per row: an Excel cell holds 32,767, and the row says a little more than its days. */
+const PER_CELL = 30_000
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 const sameDay = (at: unknown, day: string | null | undefined) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at) && !!day && at.slice(0, 10) === day.slice(0, 10)
 const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(v)
 const minutes = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 60 * 24 * 36_600
 
+/** The changed days in groups that each fit a cell. A day takes 35 characters, or 93 and more with two periods of work. */
+function dayGroups(days: NonNullable<WorkCalendar['exceptions']>): (typeof days)[] {
+  const out: (typeof days)[] = []
+  let size = Infinity
+  for (const d of days) {
+    const n = JSON.stringify(d).length + 1
+    if (size + n > PER_CELL) { out.push([]); size = 0 }
+    out[out.length - 1].push(d)
+    size += n
+  }
+  return out
+}
+
 export function exactSheetRows(s: GeneratedSchedule): string[][] {
   const code = new Map(s.activities.map(a => [a.id, a.code]))
   const row = (kind: string, a: string, b: string, v: object): string[][] => { const t = JSON.stringify(v); return t === '{}' ? [] : [[kind, a, b, t]] }
   return [
     ...row('Options', '', '', s.options ?? {}),
-    ...s.calendars.flatMap(c => {
-      const days = c.exceptions ?? []
-      return [
-        ...row('Calendar', c.name, '', { hours: c.hoursPerDay, workTimes: c.workTimes, dayTimes: c.dayTimes }),
-        ...Array.from({ length: Math.ceil(days.length / PER_ROW) }, (_, i) => row('Calendar', c.name, '', { hours: c.hoursPerDay, exceptions: days.slice(i * PER_ROW, (i + 1) * PER_ROW) })).flat(),
-      ]
-    }),
+    ...s.calendars.flatMap(c => [
+      ...row('Calendar', c.name, '', { hours: c.hoursPerDay, workTimes: c.workTimes, dayTimes: c.dayTimes }),
+      ...dayGroups(c.exceptions ?? []).flatMap(exceptions => row('Calendar', c.name, '', { hours: c.hoursPerDay, exceptions })),
+    ]),
     ...s.activities.flatMap(a => row('Activity', a.code, '', {
       minutes: a.durationMinutes ?? undefined, remaining: a.remainingMinutes ?? undefined, startAt: a.actualStartAt ?? undefined, finishAt: a.actualFinishAt ?? undefined,
       constraintAt: a.constraint?.at ?? undefined, constraint2: a.constraint2, resume: a.resumeDate ?? undefined, suspend: a.suspendDate ?? undefined, externalStart: a.externalEarlyStart ?? undefined, externalFinish: a.externalLateFinish ?? undefined,
@@ -62,18 +72,23 @@ export function applyExactSheet(sheets: { name: string; grid: readonly (readonly
   for (const { kind, a: item, b, v } of rows) {
     if (kind === 'Calendar') {
       const c = calendars.get(item)
-      // Hours, work days and holidays edited on the CALENDARS sheet win.
+      // Hours, work days, holidays and extra work days edited on the CALENDARS sheet win.
       if (!c || v.hours !== c.hoursPerDay) continue
       const usual = periods(v.workTimes), week = Array.isArray(v.dayTimes) && v.dayTimes.length === 7 ? v.dayTimes.map(periods) : null
       if (usual) c.workTimes = usual
       if (week?.every(d => d !== null) && week.every((d, i) => !d!.length || c.workDays.includes(i as never))) c.dayTimes = week as WorkPeriod[][]
-      if (Array.isArray(v.exceptions)) c.exceptions = [...(c.exceptions ?? []), ...v.exceptions.flatMap(x => { const times = periods(x?.times); return times && isDay(x.date) && !times.length === c.holidays.includes(x.date) ? [{ date: x.date as string, times }] : [] })]
+      const listed = (date: string, works: boolean) => works !== c.holidays.includes(date) && (!works || c.workDays.includes(new Date(`${date}T00:00:00Z`).getUTCDay() as never) || !!c.extraWorkDays?.includes(date))
+      if (Array.isArray(v.exceptions)) c.exceptions = [...(c.exceptions ?? []), ...v.exceptions.flatMap(x => { const times = periods(x?.times); return times && isDay(x.date) && listed(x.date, times.length > 0) ? [{ date: x.date as string, times }] : [] })]
     } else if (kind === 'Activity') {
       const x = byCode.get(item)
       if (!x) continue
       const perDay = (calOf.get(x.calendarId ?? '')?.hoursPerDay ?? 8) * 60
       const shows = (m: unknown, days: number): m is number => minutes(m) && m >= 0 && Math.abs(round2(m / perDay) - days) < 0.011
-      if (shows(v.minutes, x.duration)) x.durationMinutes = v.minutes
+      if (shows(v.minutes, x.duration)) {
+        x.durationMinutes = v.minutes
+        // Two minutes of work read 0.00 days, which the other sheet takes for a milestone.
+        if (v.minutes > 0 && x.activityType === 'milestone') { x.activityType = 'task'; x.milestoneKind = undefined }
+      }
       if (shows(v.remaining, x.remainingDuration)) x.remainingMinutes = v.remaining
       if (sameDay(v.startAt, x.actualStart)) x.actualStartAt = v.startAt as string
       if (sameDay(v.finishAt, x.actualFinish)) x.actualFinishAt = v.finishAt as string
