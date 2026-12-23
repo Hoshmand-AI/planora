@@ -13,11 +13,13 @@ import { ExceptionCollector } from './exceptions'
 import { decodeText, storableText } from './text-decode'
 import { zipEntries } from './zip-directory'
 import {
-  agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, farFromSpan, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, manyOff, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
+  agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
   usesDecimalComma, weekdaysInclusive, type Cell, type DateSample, type NumberStyle,
 } from './field-values'
 import { detectHeader, matchHeader, normHeader, unitNear, UNIT_DAYS, UNIT_NAME, type ColumnUnit, type Field, type HeaderInfo } from './sheet-header'
 import { arrangeRows, isYesNo, type SheetRow } from './sheet-rows'
+import { pickSheet } from './sheet-pick'
+import { spanCheck, type Span } from './span-check'
 import { fmtDate } from '@/lib/format'
 
 export { parseDateCell, parseDurationDays } from './field-values'
@@ -350,24 +352,6 @@ function weigh(t: SheetTable): { rows: number; keys: Set<string>; names: Set<str
   return { rows, keys, names, score: keys.size * core * (t.h.fields.has('name') ? 1 : 0.25) }
 }
 
-/** Sheets kept for comparison or out of use, by their name. */
-const OLD_SHEET = /\b(baselines?|bl\d*|old|previous|prior|archived?|superseded|obsolete|backup)\b/i
-
-/**
- * The sheet that is the schedule: the first one, unless it is plainly something else (a short list of milestones, an
- * assignment table) next to a much larger schedule. A longer sheet alone proves nothing: a baseline or an earlier
- * update still lists the activities deleted since. Hidden sheets are read only when no visible one has activities;
- * sheets named as a baseline or an old copy come after the others.
- */
-function pickSheet(candidates: SheetTable[], scoreOf: (c: SheetTable) => number): SheetTable | undefined {
-  const open = candidates.filter(c => !c.x.hidden && scoreOf(c) > 0)
-  const pool = open.length ? open : candidates
-  const firstLarge = (list: SheetTable[]) => { const most = Math.max(...list.map(scoreOf)); return list.find(c => scoreOf(c) >= most * 0.5) }
-  const old = pool.filter(c => OLD_SHEET.test(c.x.name.replace(/_/g, ' '))), live = pool.filter(c => !old.includes(c))
-  const a = firstLarge(live), b = firstLarge(old)
-  return a && b ? (scoreOf(a) >= scoreOf(b) * 0.2 ? a : b) : a ?? b
-}
-
 export async function parseSpreadsheet(buffer: Buffer, fileName: string, scheduleId: string): Promise<ParsedSchedule> {
   const isCsv = /\.(csv|tsv|txt)$/i.test(fileName)
   const sheets = await loadSheets(buffer, isCsv)
@@ -383,7 +367,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   // With a relationship sheet, the activity sheet is the one whose activity IDs it refers to (a workbook can also
   // carry an MS Project sheet numbered by row, as RunF9's own export does).
   const weights = new Map(candidates.map(c => [c, candidates.length > 1 ? weigh(c) : null]))
-  let pick = candidates.length > 1 ? pickSheet(candidates, c => weights.get(c)!.score)! : candidates[0]
+  let pick = candidates.length > 1 ? pickSheet(candidates.map(c => ({ ...weights.get(c)!, c, name: c.x.name, hidden: !!c.x.hidden })))!.c : candidates[0]
   if (relAll.length && candidates.length > 1) {
     const refs = new Set(relAll.flatMap(r => r.rows.flatMap(x => [x.pred.toLowerCase(), x.succ.toLowerCase()])))
     const cover = (c: SheetTable) => {
@@ -460,6 +444,11 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const unrecognized = header.unrecognized.filter(l => !isCostColumn(l))
   if (unrecognized.length) warn(2, `Unrecognized columns ignored: ${unrecognized.join(', ')}`)
   if (header.duplicates.length) warn(2, `Duplicate columns ignored (an earlier column already supplies the field): ${header.duplicates.join(', ')}`)
+  for (const t of header.ties ?? []) {
+    const others = t.ignored.map(g => `"${g}"`).join(', ')
+    warn(0, `The titles "${t.used}" and ${others} do not say which dates are the current ones. The dates under "${t.used}" were used; those under ${others} were not imported. If that is wrong, keep only the current dates and upload again.`)
+    ex.add({ severity: 'loss', entity: 'activity', lead: true, field: 'Which dates are current', disposition: 'dropped', count: t.ignored.length, examples: t.ignored, message: `Several groups of dates could be the current ones; those under "${t.used}" were used` })
+  }
   if (header.combined.length) ex.add({ severity: 'warning', entity: 'other', field: 'Two-row header', disposition: 'converted', count: header.combined.length, examples: header.combined, message: 'Group titles were joined to the titles below them to tell the date columns apart' })
   if (header.baselineAsDuration) {
     warn(0, 'The only duration column is Baseline Duration, so it was used as the duration of every activity.')
@@ -634,7 +623,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const resourceRows: { act: Activity; resources: string; units: Cell; hoursPerDay: number }[] = []
   const unread = new Map<string, string[]>()
   let computedDurations = 0, filledDurations = 0
-  const spans: { id: string; days: number; work: number; all: number }[] = []
+  const spans: Span[] = []
+  const openHeadings: string[] = []
 
   for (const x of rows) {
     if (x.kind === 'band') continue
@@ -659,7 +649,9 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     const cal = (calName && calendars.get(calName)) || DEFAULT_CALENDAR
     const typeLabel = parseTypeLabel(txt(row, 'type'))
     let duration = days(durCell, 'duration', cal, start)
-    if (duration === null && start && finish) {
+    // A row whose WBS code leads the codes below it, without a duration of its own: its dates are not work.
+    if (duration === null && x.leads) openHeadings.push(name || code)
+    else if (duration === null && start && finish) {
       if (!F.has('duration')) { duration = weekdaysInclusive(start, finish); computedDurations++ }
       // A blank or unreadable duration between two different dates is their span, not zero.
       else if (finish > start && typeLabel !== 'milestone') {
@@ -757,17 +749,16 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     for (const [f, v] of unread) ex.add({ severity: 'loss', entity: 'activity', field: f, disposition: 'dropped', count: v.length, examples: v, message: 'The cell holds something that is not a date RunF9 can read; it was left blank' })
   }
   // Durations far from the file's own dates point at a wrong unit (weeks or hours read as days).
-  const off = spans.filter(s => farFromSpan(s.days, s.work, s.all))
-  if (manyOff(off.length, spans.length)) {
-    const ratios = off.map(s => s.work / s.days).sort((a, b) => a - b)
-    const mid = ratios[Math.floor(ratios.length / 2)]
-    const hint = mid > 3.5 && mid < 7 ? ' The numbers look like weeks.' : mid > 15 && mid < 30 ? ' The numbers look like months.' : mid > 0.08 && mid < 0.16 ? ' The numbers look like hours.' : ''
-    warn(0, `${off.length} of ${plural(spans.length, 'duration')} do not fit the file's own dates (${off.slice(0, 2).map(s => `${s.id}: ${s.days} days, but ${s.work} work days from start to finish`).join('; ')}).${hint} RunF9 calculates from the durations, so check their unit.`)
-    ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Duration against dates', disposition: 'converted', count: off.length, examples: off.map(s => `${s.id} (${s.days} d against ${s.work} d)`), message: `Durations differ widely from the work days between Start and Finish; the durations were used.${hint}` })
-  }
+  const off = spanCheck(spans, 'sheet')
+  if (off) { warn(0, off.text); ex.add(off.record) }
   if (computedDurations) {
     warn(1, `No duration column: ${computedDurations} durations computed as Mon–Fri days between Start and Finish`)
     ex.add({ severity: 'warning', entity: 'activity', field: 'Duration', disposition: 'defaulted', count: computedDurations, message: 'No duration column: durations computed as Monday–Friday days between Start and Finish' })
+  }
+  if (openHeadings.length) {
+    const one = openHeadings.length === 1
+    warn(1, `${plural(openHeadings.length, 'row')} without a duration (${listed(openHeadings, 3)}) ${one ? 'has a WBS code' : 'have WBS codes'} above other rows, but ${one ? 'its dates do' : 'their dates do'} not match the rows below: imported with 0 days. Check whether ${one ? 'it is a heading' : 'they are headings'}.`)
+    ex.add({ severity: 'warning', entity: 'activity', field: 'WBS headings without a duration', disposition: 'defaulted', count: openHeadings.length, examples: openHeadings, message: 'The WBS code leads the codes of other rows and the duration is blank, but the dates do not sum up those rows; 0 days used' })
   }
   if (filledDurations) warn(1, `${plural(filledDurations, 'blank or unreadable duration')} computed as Mon–Fri days between Start and Finish`)
   if (calendars.size) {

@@ -139,6 +139,8 @@ export interface HeaderInfo {
   combined: string[]
   /** The only duration column is the baseline's, so it was used as the duration */
   baselineAsDuration?: boolean
+  /** Groups of Start/Finish columns that could equally be the current dates: the one used and the ones left out */
+  ties?: { used: string; ignored: string[] }[]
 }
 
 const HEADER_ROWS = 15
@@ -161,12 +163,15 @@ function mapTitles(titles: { label: string; field: Field | null; rank: number }[
 
 /** Titles that appear under a group title such as "Baseline" or "Current". */
 const SUB_FIELDS = new Set<Field>(['start', 'finish', 'duration', 'remaining', 'pct', 'totalFloat', 'freeFloat'])
+/** The titles of an earlier issue of the schedule: their dates are used only when nothing else gives any. */
+const EARLIER = /\b(previous|prev|prior|last|old|superseded)\b/i
 type GroupKind = 'baseline' | 'actual' | 'late' | 'current' | 'plan'
 function groupKind(t: string): GroupKind | null {
   if (/\b(baselines?|bl\d*|target|original|contract)\b/i.test(t)) return 'baseline'
   if (/\bactuals?\b/i.test(t)) return 'actual'
   if (/\blate(st dates)?\b/i.test(t)) return 'late'
-  if (/\b(current|forecast(ed)?|revised|latest|updated?|projected|expected)\b/i.test(t)) return 'current'
+  if (EARLIER.test(t)) return 'plan'
+  if (/\b(current|new|now|forecast(ed)?|revised|latest|updated?|projected|expected|this (month|update|period|week|submission|submittal|report|revision|issue|schedule))\b/i.test(t)) return 'current'
   if (/\b(plan(ned)?|scheduled?|early|dates)\b/i.test(t)) return 'plan'
   return null
 }
@@ -182,7 +187,7 @@ function combineRows(grid: Cell[][], top: number): HeaderInfo | null {
   const a = grid[top], b = grid[top + 1]
   if (!a || !b) return null
   const width = Math.max(a.length, b.length)
-  const titles: { label: string; field: Field | null; rank: number }[] = []
+  const titles: { label: string; field: Field | null; rank: number; group?: string }[] = []
   const combined: string[] = []
   const overKey = new Set(Array.from(b, (c, i) => { const f = matchHeader(cellText(c)); return f === 'code' || f === 'name' ? cellText(a[i]) : '' }))
   const under: Record<'start' | 'finish', Set<string>> = { start: new Set(), finish: new Set() }
@@ -211,10 +216,19 @@ function combineRows(grid: Cell[][], top: number): HeaderInfo | null {
         : kind === 'actual' ? (sub === 'start' ? 'actualStart' : sub === 'finish' ? 'actualFinish' : sub === 'pct' ? 'pct' : null)
           : kind === 'late' ? (sub === 'start' ? 'lateStart' : sub === 'finish' ? 'lateFinish' : null)
             : sub)
-    titles.push({ label, field, rank: kind === 'current' ? 0 : kind === 'plan' ? 2 : kind ? 1 : 3 })
+    titles.push({ label, field, group, rank: EARLIER.test(group) ? 4 : kind === 'current' ? 0 : kind === 'plan' ? 2 : kind ? 1 : 3 })
     if (field) { groups++; combined.push(label) }
   }
-  return groups >= 2 && (under.start.size >= 2 || under.finish.size >= 2) ? mapTitles(titles, top + 1, top, combined) : null
+  if (groups < 2 || (under.start.size < 2 && under.finish.size < 2)) return null
+  const header = mapTitles(titles, top + 1, top, combined)
+  const ties = new Map<string, Set<string>>()
+  for (const f of ['start', 'finish'] as const) {
+    const used = header.fields.has(f) ? titles[header.fields.get(f)!] : undefined
+    if (!used?.group) continue
+    for (const t of titles) if (t.field === f && t.group && t.group !== used.group && t.rank === used.rank) (ties.get(used.group) ?? ties.set(used.group, new Set()).get(used.group)!).add(t.group)
+  }
+  if (ties.size) header.ties = [...ties].map(([used, ignored]) => ({ used, ignored: [...ignored] }))
+  return header
 }
 
 export function detectHeader(grid: Cell[][]): HeaderInfo | null {

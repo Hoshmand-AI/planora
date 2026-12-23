@@ -18,6 +18,8 @@ export interface SheetRow {
   group: string
   /** Summary rows above this one, outermost first (only with a trusted outline) */
   parents: SheetRow[]
+  /** The WBS code leads the codes of other rows and the duration is blank, but nothing proves the row a heading */
+  leads?: boolean
 }
 
 export interface RowReader {
@@ -93,6 +95,10 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
     return out
   }
 
+  /* ── outline numbers (hand-made "WBS | Task Name" sheets) ── */
+  const headings = summaries ? new Map<SheetRow, string>() : codedHeadings(rows, r)
+  const byNumber = new Map([...headings].map(([x, c]) => [c, x]))
+
   /* ── bands (P6 layouts, hand-made sheets) ── */
   const both = rows.filter(x => x.code && x.name).length
   const mostlyBoth = r.has('code') && r.has('name') && both >= 2 && both >= rows.length * 0.5
@@ -103,12 +109,13 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
   const durated = r.has('duration') ? rows.filter(x => x.code && r.text(x.row, 'duration') !== '') : []
   const workShapes = new Set(durated.map(x => shape(x.code)))
   const parentsOf = (code: string) => { const p = code.split('.'); return p.slice(1).map((_, i) => p.slice(0, i + 1).join('.')) }
-  const undurated = durated.length >= 2 ? rows.filter(x => x.code && x.name && r.text(x.row, 'duration') === '' && !hasLogic(x, r) && r.text(x.row, 'type') === '' && !refs.has(x.code.toLowerCase())) : []
+  const undurated = durated.length >= 2 ? rows.filter(x => !headings.has(x) && x.code && x.name && r.text(x.row, 'duration') === '' && !hasLogic(x, r) && r.text(x.row, 'type') === '' && !refs.has(x.code.toLowerCase())) : []
   const leads = new Map<string, number>()
   for (const x of undurated) for (const p of parentsOf(x.code)) leads.set(p, (leads.get(p) ?? 0) + 1)
   const coded = new Set(undurated.filter(x => leads.has(x.code) || !workShapes.has(shape(x.code))))
-  const heading = rows.map(x => coded.has(x) || (mostlyBoth && (!x.code || !x.name)))
+  const heading = rows.map(x => headings.has(x) || coded.has(x) || (mostlyBoth && (!x.code || !x.name)))
   const isBand = (x: SheetRow, i: number): 'plain' | 'coded' | 'guess' | null => {
+    if (headings.has(x)) return null
     if (r.has('code') && !x.code && blankWork(x)) return 'plain'
     if (r.has('duration') && blankWork(x) && !hasLogic(x, r)) return 'plain'
     // One activity below is proof enough when the code belongs to the same tree as another band's.
@@ -143,9 +150,62 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
       return
     }
     x.group = stack.length ? stack[stack.length - 1].path : ''
-    x.kind = summaries?.has(x) ? 'summary' : inactive(x) ? 'inactive' : 'work'
+    if (headings.size) placeUnderHeadings(x, byNumber, r)
+    x.kind = summaries?.has(x) || headings.has(x) ? 'summary' : inactive(x) ? 'inactive' : 'work'
   })
   return out
+}
+
+/** The outline number in a WBS cell: "1.2" of "1.2", "1.2." and "1.2.0"; '' when the cell holds something else. */
+const outlineNumber = (t: string) => (/^[A-Za-z]{0,3}\d*(\.\d+)*\.?$/.test(t) && /\d/.test(t) ? t.replace(/\.$/, '').replace(/(\.0+)+$/, '') : '')
+/** "1", "1.2" for "1.2.3" */
+const codesAbove = (code: string) => { const p = code.split('.'); return p.slice(1).map((_, i) => p.slice(0, i + 1).join('.')) }
+
+/**
+ * Headings of a sheet whose WBS column numbers its rows ("1 Site", "1.1 Clear", "1.2 Dig"), with their numbers: the
+ * number leads those of other rows, the duration is blank and the dates are the earliest start and latest finish of the
+ * work under it. Rows with everything but matching dates are marked `leads`. In a P6 sheet the WBS cell is the group
+ * an activity belongs to, the same on many rows, and says nothing about headings.
+ */
+function codedHeadings(rows: SheetRow[], r: RowReader): Map<SheetRow, string> {
+  const out = new Map<SheetRow, string>()
+  if (!r.has('wbs') || !(r.has('duration') || r.has('start') || r.has('finish'))) return out
+  const code = new Map<SheetRow, string>()
+  for (const x of rows) { const c = outlineNumber(r.text(x.row, 'wbs')); if (c) code.set(x, c) }
+  const used = new Map<string, number>()
+  for (const c of code.values()) used.set(c, (used.get(c) ?? 0) + 1)
+  if (code.size < 2 || used.size < code.size * 0.8) return out
+  const above = new Set([...code.values()].flatMap(codesAbove))
+  const open = new Set(rows.filter(x => x.name && above.has(code.get(x) ?? '') && used.get(code.get(x)!) === 1
+    && r.text(x.row, 'duration') === '' && r.text(x.row, 'type') === '' && !YES.test(r.text(x.row, 'milestone'))))
+  if (!open.size) return out
+  const span = new Map<string, { s: string; f: string }>()
+  for (const x of rows) {
+    if (open.has(x) || !code.has(x)) continue
+    const s = r.date(x.row, 'start') ?? r.date(x.row, 'finish'), f = r.date(x.row, 'finish') ?? s
+    if (!s || !f) continue
+    for (const c of codesAbove(code.get(x)!)) {
+      const have = span.get(c)
+      if (!have) span.set(c, { s, f })
+      else { if (s < have.s) have.s = s; if (f > have.f) have.f = f }
+    }
+  }
+  for (const x of open) {
+    const c = code.get(x)!, s = r.date(x.row, 'start'), f = r.date(x.row, 'finish'), below = span.get(c)
+    const undated = !r.filled(x.row, 'start') && !r.filled(x.row, 'finish')
+    if (undated || (below && (s || f) && (!s || s === below.s) && (!f || f === below.f))) out.set(x, c)
+    else x.leads = true
+  }
+  return out
+}
+
+/** Puts a row under the headings whose numbers lead its own. */
+function placeUnderHeadings(x: SheetRow, headings: Map<string, SheetRow>, r: RowReader) {
+  const above = codesAbove(outlineNumber(r.text(x.row, 'wbs'))).filter(c => headings.has(c))
+  if (!above.length) return
+  x.parents = above.map(c => headings.get(c)!)
+  const nearest = above[above.length - 1]
+  x.group = `${nearest} ${headings.get(nearest)!.name}`
 }
 
 /** True when the outline levels cannot come from an unsorted, unfiltered export. */
