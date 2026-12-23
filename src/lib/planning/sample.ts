@@ -7,7 +7,7 @@ import type { Answer, AnswerValue, GeneratedSchedule } from './types'
 import { generateSchedule } from './generator'
 import { elicit } from './elicitation'
 
-export const SAMPLE_NAME = 'Sample: Riverside Medical Office Building'
+export { PLAN_SAMPLE_NAME as SAMPLE_NAME } from './sample-key'
 
 const k = (value: AnswerValue, at: string, note?: string): Answer => ({ status: 'known', value, answeredAt: at, source: 'user', ...(note ? { note } : {}) })
 
