@@ -11,6 +11,9 @@ import { DocxReadError, readZipEntry } from '@/lib/rag/docx'
 import { parseSpreadsheet } from './excel-parser'
 import { parsePdfText } from './pdf-parser'
 import type { ParsedSchedule } from './types'
+import { ExceptionCollector } from './exceptions'
+import { parseDateCell, parseDurationDays, US_DATES } from './field-values'
+import { matchHeader, type Field } from './sheet-header'
 
 const MAX_SLIDES = 400
 const MAX_TABLE_ROWS = 20_000
@@ -64,7 +67,7 @@ function cellText(cell: string, ns: 'w' | 'a'): string {
 }
 
 /** Every table in a Word body or a PowerPoint slide, as rows of cell text. A table inside a cell is a table of its own. */
-export function ooxmlTables(xml: string, ns: 'w' | 'a', depth = 0): string[][][] {
+export function ooxmlTables(xml: string, ns: 'w' | 'a', depth = 0, minRows = 2): string[][][] {
   const tables: string[][][] = []
   for (const t of elements(xml, `${ns}:tbl`)) {
     const rows: string[][] = [], nested: string[][][] = []
@@ -75,7 +78,7 @@ export function ooxmlTables(xml: string, ns: 'w' | 'a', depth = 0): string[][][]
         // A table inside this cell is read on its own, and its text is not this cell's text.
         const inside = elements(body, `${ns}:tbl`)
         if (inside.length) {
-          for (const n of inside) { body = body.replace(n, ''); if (depth < 4) for (const nt of ooxmlTables(n, ns, depth + 1)) nested.push(nt) }
+          for (const n of inside) { body = body.replace(n, ''); if (depth < 4) for (const nt of ooxmlTables(n, ns, depth + 1, minRows)) nested.push(nt) }
         }
         cells.push(cellText(body, ns))
         // Word writes a cell merged across columns once, with its span; PowerPoint writes the covered cells itself.
@@ -88,7 +91,7 @@ export function ooxmlTables(xml: string, ns: 'w' | 'a', depth = 0): string[][][]
       if (cells.some(Boolean)) rows.push(cells)
       if (rows.length > MAX_TABLE_ROWS) break
     }
-    if (rows.length >= 2) tables.push(rows)
+    if (rows.length >= minRows) tables.push(rows)
     for (const n of nested) tables.push(n)
   }
   return tables
@@ -103,19 +106,81 @@ function ooxmlLines(xml: string, ns: 'w' | 'a'): string[] {
 const csvCell = (v: string) => (/[",;\t\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
 const toCsv = (rows: string[][]) => rows.map(r => r.map(csvCell).join(',')).join('\n')
 
+const headerKey = (row: string[]) => row.map(c => c.toLowerCase()).join('\u0001')
+const fieldsOf = (row: string[]) => row.map(c => matchHeader(c))
+/** A schedule table names its activities and says when they are. */
+const isScheduleHeader = (f: (Field | null)[]) => (f.includes('code') || f.includes('name')) && (['start', 'finish', 'duration'] as Field[]).filter(x => f.includes(x)).length >= 2
+
+/** The rows of `next`, moved under the columns of `into`; a column `into` lacks is added to it. */
+function appendByColumn(into: string[][], next: string[][]): void {
+  const keyOf = (label: string, f: Field | null) => f ?? `"${label.toLowerCase()}"`
+  const keys = into[0].map((c, i) => keyOf(c, fieldsOf(into[0])[i]))
+  const target = next[0].map((c, i) => {
+    const key = keyOf(c, fieldsOf(next[0])[i])
+    const at = keys.indexOf(key)
+    if (at >= 0 || !c) return at
+    keys.push(key)
+    into[0].push(c)
+    return keys.length - 1
+  })
+  for (const r of into) while (r.length < keys.length) r.push('')
+  for (const r of next.slice(1)) {
+    const row = keys.map(() => '')
+    r.forEach((cell, i) => { if (target[i] >= 0) row[target[i]] = cell })
+    into.push(row)
+  }
+}
+
+/** True when a table without titles carries on the columns of `into`: its dates sit under the date columns. */
+function continues(into: string[][], next: string[][]): boolean {
+  const fields = fieldsOf(into[0])
+  if (next[0].length !== into[0].length || next[0].filter(c => matchHeader(c)).length >= 2) return false
+  const isDate = (c: string) => !!parseDateCell(c) || !!parseDateCell(c, { ...US_DATES, order: 'dmy' })
+  const under = (fs: Field[], ok: (c: string) => boolean) => {
+    const cells = fields.flatMap((f, i) => (f && fs.includes(f) ? next.map(r => r[i] ?? '') : [])).filter(Boolean)
+    return cells.length ? cells.filter(ok).length / cells.length : null
+  }
+  const dates = under(['start', 'finish'], isDate), durations = under(['duration'], c => parseDurationDays(c) !== null)
+  return dates !== null ? dates >= 0.6 && (durations ?? 1) >= 0.6 : fields.includes('duration') && !fields.includes('start') && !fields.includes('finish') && (durations ?? 0) >= 0.8
+}
+
 /**
- * A table that continues on the next page or slide repeats its header row. Tables with the same header are
- * joined into one, in the order they appear.
+ * A table that continues on the next page or slide. Tables with the same header are joined in the order they
+ * appear, and so are schedule tables whose titles mean the same ("Start Date" for "Start", other column order) and
+ * the rows of a table without titles that directly follows a schedule table and fits its columns. A table that
+ * repeats activities already listed (a look-ahead, a milestone extract) stays on its own.
  */
 export function joinContinuedTables(tables: string[][][]): string[][][] {
   const joined: string[][][] = [], byHeader = new Map<string, string[][]>()
+  let last: string[][] | null = null
   for (const t of tables) {
-    const key = t[0].map(c => c.toLowerCase()).join('\u0001')
+    const key = headerKey(t[0])
     const first = byHeader.get(key)
-    if (first) { for (const r of t.slice(1)) first.push(r) }
-    else { const copy = t.map(r => [...r]); byHeader.set(key, copy); joined.push(copy) }
+    if (first) {
+      // The first table may have gained columns since; the titles still say where each cell goes.
+      if (first[0].length === t[0].length) { for (const r of t.slice(1)) first.push([...r]) } else appendByColumn(first, t)
+      last = first
+      continue
+    }
+    if (last && isScheduleHeader(fieldsOf(last[0])) && continues(last, t)) { for (const r of t) last.push([...r]); continue }
+    const fields = fieldsOf(t[0])
+    if (isScheduleHeader(fields) && t.length > 1) {
+      const into: string[][] | undefined = joined.find(j => {
+        const mine = fieldsOf(j[0])
+        if (!isScheduleHeader(mine) || mine.includes('code') !== fields.includes('code')) return false
+        const id: Field = mine.includes('code') ? 'code' : 'name'
+        const listed = new Set(j.slice(1).map(r => (r[mine.indexOf(id)] ?? '').toLowerCase()))
+        const ids = t.slice(1).map(r => (r[fields.indexOf(id)] ?? '').toLowerCase()).filter(Boolean)
+        return (['start', 'finish', 'duration'] as Field[]).filter(x => mine.includes(x) && fields.includes(x)).length >= 2 && ids.filter(x => listed.has(x)).length <= ids.length * 0.2
+      })
+      if (into) { appendByColumn(into, t); last = into; continue }
+    }
+    const copy = t.map(r => [...r])
+    byHeader.set(key, copy)
+    joined.push(copy)
+    last = copy
   }
-  return joined
+  return joined.filter(t => t.length >= 2)
 }
 
 function readParts(data: Buffer, kind: 'docx' | 'pptx'): { tables: string[][][]; lines: string[] } {
@@ -123,7 +188,7 @@ function readParts(data: Buffer, kind: 'docx' | 'pptx'): { tables: string[][][];
     const xml = readZipEntry(data, 'word/document.xml')
     if (!xml) throw new DocxReadError('This file is not a Word .docx document.')
     const text = xml.toString('utf8')
-    return { tables: ooxmlTables(text, 'w'), lines: ooxmlLines(text, 'w') }
+    return { tables: ooxmlTables(text, 'w', 0, 1), lines: ooxmlLines(text, 'w') }
   }
   const tables: string[][][] = [], lines: string[] = []
   let found = 0, total = 0
@@ -135,7 +200,7 @@ function readParts(data: Buffer, kind: 'docx' | 'pptx'): { tables: string[][][];
     total += xml.length
     if (total > MAX_DECK_XML_BYTES) throw new DocxReadError('This .docx document is too large to read.')
     const text = xml.toString('utf8')
-    for (const t of ooxmlTables(text, 'a')) tables.push(t)
+    for (const t of ooxmlTables(text, 'a', 0, 1)) tables.push(t)
     for (const l of ooxmlLines(text, 'a')) lines.push(l)
   }
   if (!found) throw new DocxReadError('This file is not a PowerPoint .pptx presentation.')
@@ -154,22 +219,34 @@ export async function parseOfficeDocument(data: Buffer, fileName: string, schedu
     throw new Error(`This ${what} could not be read. It may be damaged; save it again and upload it.`)
   }
   // Each table is offered to the spreadsheet reader; the one that gives the most activities is the schedule.
-  let best: ParsedSchedule | null = null
+  let best: ParsedSchedule | null = null, bestTable: string[][] | null = null
+  const read: { table: string[][]; dated: number }[] = []
   for (const table of joinContinuedTables(parts.tables)) {
     try {
       const parsed = await parseSpreadsheet(Buffer.from(toCsv(table), 'utf8'), fileName.replace(/\.[a-z0-9]+$/i, '.csv'), scheduleId)
-      if (!best || parsed.activities.length > best.activities.length) best = parsed
+      read.push({ table, dated: parsed.activities.filter(a => a.earlyStart || a.earlyFinish || a.duration > 0).length })
+      if (!best || parsed.activities.length > best.activities.length) { best = parsed; bestTable = table }
     } catch { /* not a schedule table: a title block, a legend, a sign-off table */ }
   }
   const sourceType = kind === 'docx' ? 'word' as const : 'powerpoint' as const
   if (best && best.activities.length) {
-    return { ...best, sourceType, warnings: [`Read from the schedule table in this ${what}. Only what the table holds was imported.`, ...best.warnings] }
+    // Another table with activities in it that could not be joined: say what was left out.
+    const unused = read.filter(r => r.table !== bestTable && r.dated > 0)
+    const rowsOf = (n: number) => `${n.toLocaleString('en-US')} row${n === 1 ? '' : 's'}`
+    const firstRow = (t: string[][]) => t[1].filter(Boolean).slice(0, 4).join(' | ')
+    const ex = new ExceptionCollector('import', best.exceptions?.format ?? 'csv')
+    for (const u of unused) ex.add({ severity: 'loss', entity: 'activity', field: 'Tables not imported', disposition: 'dropped', count: u.table.length - 1, example: firstRow(u.table), message: 'A table with activity rows was not imported; it has other columns or repeats activities of the table that was read' })
+    const lost = unused.length ? [`${unused.length === 1 ? 'Another table' : `${unused.length} other tables`} in this ${what} ${unused.length === 1 ? 'was' : 'were'} NOT imported: ${unused.slice(0, 3).map(u => `${rowsOf(u.table.length - 1)} starting "${firstRow(u.table)}"`).join('; ')}. Give all schedule tables the same columns, or upload a spreadsheet.`] : []
+    return {
+      ...best, sourceType, exceptions: { direction: 'import', format: ex.format, records: [...ex.report().records, ...(best.exceptions?.records ?? [])] },
+      warnings: [`Read from the schedule table in this ${what}. Only what the table holds was imported.`, ...lost, ...best.warnings],
+    }
   }
   // No table the reader understands: read the text line by line, as for a printed schedule.
   const text = parts.lines.join('\n')
   if (!text.trim()) throw new Error(`This ${what} has no text to read (its schedule may be a picture). Export the schedule from the scheduling tool, or upload it as a PDF or a spreadsheet.`)
   const fromText = parsePdfText(text, scheduleId)
-  if (!fromText.activities.length || fromText.activities.every(a => /SUMMARY/.test(a.activityId))) {
+  if (!fromText.activities.length) {
     throw new Error(`No schedule was found in this ${what}: it needs a table (or lines) with activity names and dates. Export the schedule from the scheduling tool, or upload it as a spreadsheet.`)
   }
   return { ...fromText, sourceType, warnings: [`No schedule table was found in this ${what}, so its lines of text were read for activities and dates. Check the result against the original.`, ...fromText.warnings] }
