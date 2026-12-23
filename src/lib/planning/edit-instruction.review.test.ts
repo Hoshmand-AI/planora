@@ -68,6 +68,15 @@ describe('plain-English edits: no amount is lost or turned around', () => {
     expect(read('A1040 -2 days after A1030')).toBeNull()
     expect(read('A1040 2 days after A1030')).toEqual(link('x', 'y', 2))
   })
+  it('a dash that may not be a minus sign is refused; an activity ID that looks like a type and a lag is an ID', () => {
+    expect(read('link A1030 to A1040 (-2 days)')).toEqual(link('x', 'y', -2))
+    expect(readClause('link A1030 to A1040 - 2 days lag', two)).toHaveProperty('error')
+    expect(read('link A1030 to A1040 FF - 3 days')).toEqual(link('x', 'y', -3, 'FF'))
+    const ids: RefActivity[] = [{ id: 'x', code: 'A1030', name: 'Footings' }, { id: 's', code: 'SS-2W', name: 'Panels' }, { id: 't', code: 'A-2D', name: 'Pour' }]
+    expect(readClause('link A1030 to SS-2W', ids)).toEqual({ step: link('x', 's', 0) })
+    expect(readClause('link SS-2W to A1030', ids)).toEqual({ step: link('s', 'x', 0) })
+    expect(readClause('A-2D before A1030', ids)).toEqual({ step: link('t', 'x', 0) })
+  })
   it('days before "before", and an overlap, are refused and not read as a plain link', () => {
     for (const t of ['start A1030 3 days before A1040', 'A1030 must start 2 weeks before A1040', 'A1040 starts 3 days before A1030 finishes', 'finish A1030 5 days before A1040', 'A1030 must finish 3 days before A1040 starts', 'A1040 starts before A1030 finishes']) expect([t, read(t)]).toEqual([t, null])
     expect(read('Cure 7 days before A1040')).toEqual(link('c', 'y', 0))

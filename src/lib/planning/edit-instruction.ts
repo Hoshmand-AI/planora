@@ -65,12 +65,13 @@ export function parseDays(s: string): number | null {
 const COUNT = `(?:\\d+(?:\\.\\d+)?|${Object.keys(WORDS).join('|')})\\s*(?:work(?:ing)?\\s*|business\\s*|calendar\\s*)?(?:days?|d|wd|weeks?|wks?|w|hours?|hrs?|h)\\b`
 const COUNTS = new RegExp(`\\b${COUNT}`, 'gi')
 const LEAD = new RegExp(`\\b${COUNT}\\s+(?:of\\s+)?lead\\b|\\blead\\s+(?:time\\s+)?(?:of\\s+)?[-−+]?${COUNT}`, 'i')
-const MINUS = new RegExp(`(?:^|\\s)(?:[-−]|minus\\s+|negative\\s+)${COUNT}`, 'i')
+const MINUS = new RegExp(`(?:^|[\\s(])(?:[-−]|minus\\s+|negative\\s+)${COUNT}`, 'i')
 /** Two amounts in one place ("5 days and A1040 by 3 days", "1 week and 2 days"): using only the first would apply half the edit. */
 const twoCounts = (s: string) => (s.match(COUNTS)?.length ?? 0) > 1
 
 /** The lag of "link A to B with …": negative for a lead ("2 days lead", "a lead of 2 days") or a minus sign. */
 function parseLag(s: string): number | null {
+  if (/^[-−]\s/.test(s)) return null // "A1040 - 2 days": a minus sign or a dash, so it is not guessed
   const n = parseDays(s.replace(/\blead\b/gi, ' '))
   return n && (LEAD.test(s) || MINUS.test(s)) ? -n : n
 }
@@ -204,7 +205,7 @@ export function readClause(clause: string, acts: RefActivity[], opts: { allowStr
   const negativeAfter = new RegExp(`${MINUS.source}\\s+(?:after|once|following)\\b`, 'i').test(c)
 
   // Relationships. Lag "N days after"; SS "starts … after X starts"; FF "finishes with X".
-  if ((m = /^(?:link|tie|connect)\s+(.+?)\s+(?:to|→|->)\s+(.+?)(?:\s+(?:as\s+)?(FS|SS|FF|SF))?(?:\s+(?:with\s+)?(?:a\s+)?(?:lag\s+(?:of\s+)?)?(.+?)(?:\s+lag)?)?$/i.exec(c.replace(/\b(FS|SS|FF|SF)\s*([-−+])\s*(?=\d+(?:\.\d+)?\s*(?:d|w))/i, '$1 $2')))) {
+  if ((m = /^(?:link|tie|connect)\s+(.+?)\s+(?:to|→|->)\s+(.+?)(?:\s+(?:as\s+)?(FS|SS|FF|SF))?(?:\s+(?:with\s+)?(?:a\s+)?(?:lag\s+(?:of\s+)?)?(.+?)(?:\s+lag)?)?$/i.exec(c.replace(/(?<!(?:\b(?:link|tie|connect|to)|→|->)\s+)\b(FS|SS|FF|SF)\s*([-−+])\s*(?=\d+(?:\.\d+)?\s*(?:d|w))/i, '$1 $2')))) {
     const lag = m[4] ? parseLag(m[4]) : 0
     if (m[4] && lag == null) return { error: 'Give the lag in days, e.g. "with 3 days lag".' }
     const type = (m[3]?.toUpperCase() || 'FS') as LinkType
@@ -235,7 +236,7 @@ export function readClause(clause: string, acts: RefActivity[], opts: { allowStr
     return two(m[3], m[1], (a, b) => ({ op: 'link', from: a.id, to: b.id, type: 'FS', lag: lag ?? 0 }))
   }
   if ((m = /^(?:do\s+|finish\s+)?(.+?)\s+(?:must|should|has to|needs to)?\s*(?:finish|be (?:done|complete|completed|finished)|happen|go|come)?\s*before\s+(.+?)(?:\s+(?:starts|begins|can start))?$/i.exec(c))) {
-    const named = (s: string) => acts.some(a => norm(a.name) === norm(s) || norm(`${a.code} ${a.name}`) === norm(s))
+    const named = (s: string) => acts.some(a => norm(a.name) === norm(s) || norm(a.code) === norm(s) || norm(`${a.code} ${a.name}`) === norm(s))
     // "start A 3 days before B" and "A starts before B finishes" are not "A before B": read so, the days or the overlap were lost.
     if (!named(m[1]) && /\b(?:(?:\d+(?:\.\d+)?\s*)?(?:days?|weeks?|wks?|hours?|hrs?)|\d+(?:\.\d+)?\s*(?:d|wd|w|h))$/i.test(m[1])) return null
     if (!named(m[1]) && !named(m[2]) && /^(?:start|begin)\b|\b(?:start|begin)s?$/i.test(m[1]) && /\s(?:finish(?:es)?|ends?|completes?|is (?:done|finished|complete|completed))$/i.test(m[2])) return null
