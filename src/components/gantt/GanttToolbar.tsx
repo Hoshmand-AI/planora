@@ -45,7 +45,9 @@ export function GanttToolbar({ view, set, filters, counts, levels, columns, drop
             </button>
           ))}
         </div>
-        <label className="relative w-full sm:w-60 md:ml-auto">
+        {/* The controls wrap as one, so a narrow window has two tidy rows and not one stray button. */}
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full md:ml-auto">
+        <label className="relative w-full sm:w-60">
           <span className="sr-only">Find an activity or WBS</span>
           <Search size={15} aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-warm-500" />
           <input value={view.query} onChange={e => set({ query: e.target.value })} onKeyDown={e => { if (e.key === 'Escape' && view.query) { e.preventDefault(); set({ query: '' }) } }} placeholder="Find an activity or WBS"
@@ -104,6 +106,7 @@ export function GanttToolbar({ view, set, filters, counts, levels, columns, drop
               className="pressable grid h-[34px] w-9 place-items-center rounded-r-lg text-ink hover:bg-warm-100 disabled:text-warm-300 disabled:hover:bg-transparent"><Plus size={15} aria-hidden="true" /></button>
           </div>
         )}
+        </div>
       </div>
       {view.window === 'custom' && (
         <div className="flex flex-wrap items-center gap-2 text-body text-warm-700">

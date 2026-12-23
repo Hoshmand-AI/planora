@@ -76,7 +76,7 @@ export function ExportMenu({ scheduleId, classification, editsCount }: { schedul
       )}
       <ul className="-mx-2">
         {exportFormats(classification).map(f => (
-          <li key={f.id}><button type="button" disabled={!!busy} onClick={() => save(f.id, exportUrl(scheduleId, f.id, used))} className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-2 text-left text-body font-medium text-ink hover:bg-warm-100 disabled:text-warm-600">{f.label}{busy === f.id && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}</button></li>
+          <li key={f.id}><button type="button" disabled={!!busy} onClick={() => save(f.id, exportUrl(scheduleId, f.id, used))} className="flex h-10 w-full items-center justify-between gap-2 rounded-lg px-2 text-left text-body font-medium text-ink hover:bg-warm-100 disabled:text-warm-600">{f.label}{busy === f.id && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}</button></li>
         ))}
       </ul>
       {error && <p role="alert" className="mt-2 text-body text-status-at-risk">{error}</p>}

@@ -38,7 +38,8 @@ export function ActivityPicker({ label, options, value, onChange, empty, placeho
       e.preventDefault()
       if (!open) { setQuery(''); setAt(0); return }
       setAt(i => (i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length)
-    } else if (e.key === 'Enter' && open) { e.preventDefault(); pick(list[Math.min(at, list.length - 1)]) }
+    } else if (e.key === 'Enter' && !open) { e.preventDefault(); setQuery(''); setAt(0) } // Enter in a list field opens it; it never sends the form.
+    else if (e.key === 'Enter') { e.preventDefault(); pick(list[Math.min(at, list.length - 1)]) }
     else if (e.key === 'Escape' && open) { e.stopPropagation(); setQuery(null) }
   }
   return (
@@ -46,7 +47,7 @@ export function ActivityPicker({ label, options, value, onChange, empty, placeho
       <label htmlFor={id} className="block text-body font-medium text-warm-700 mb-1.5">{label}</label>
       <input ref={input} id={id} role="combobox" aria-expanded={open} aria-controls={`${id}-list`} aria-autocomplete="list" aria-activedescendant={open ? `${id}-${Math.min(at, list.length - 1)}` : undefined}
         autoComplete="off" placeholder={open ? placeholder : undefined} value={open ? query : text} className={inputClass}
-        onFocus={() => { setQuery(''); setAt(0) }} onBlur={() => setQuery(null)} onChange={e => { setQuery(e.target.value); setAt(e.target.value.trim() ? 1 : 0) }} onKeyDown={onKey} />
+        onFocus={() => { setQuery(''); setAt(0) }} onClick={() => { if (!open) { setQuery(''); setAt(0) } }} onBlur={() => setQuery(null)} onChange={e => { setQuery(e.target.value); setAt(e.target.value.trim() ? 1 : 0) }} onKeyDown={onKey} />
       {open && (
         <ul id={`${id}-list`} role="listbox" aria-label={label} className="absolute inset-x-0 z-20 mt-1 max-h-[300px] overflow-y-auto rounded-lg border border-warm-300 bg-white p-1 shadow-[0_18px_40px_-18px_rgb(29_33_37/0.45)]">
           {list.map((o, i) => (

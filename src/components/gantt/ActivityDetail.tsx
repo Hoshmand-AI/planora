@@ -40,16 +40,16 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
   ]
   return (
     <aside aria-label={`Activity ${a.activityId}`}
-      className="max-md:rise-in max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:mb-16 max-md:max-h-[70vh] max-md:rounded-t-3xl max-md:shadow-[0_-16px_40px_-20px_rgba(29,33,37,0.35)] flex-shrink-0 overflow-y-auto border-t border-warm-300 bg-white md:max-h-[272px]">
-      <div className="sticky top-0 z-10 flex items-start gap-3 bg-white px-4 pb-2 pt-3">
-        <div className="min-w-0 flex-1">
+      className="max-md:rise-in max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:mb-16 max-md:max-h-[70vh] max-md:rounded-t-3xl max-md:shadow-[0_-16px_40px_-20px_rgba(29,33,37,0.35)] flex-shrink-0 overflow-y-auto border-t border-warm-300 bg-white md:max-h-[min(272px,30vh)]">
+      <div className="sticky top-0 z-10 flex items-start gap-3 bg-white px-4 pb-2 pt-3 max-md:flex-wrap">
+        <div className="min-w-0 flex-1 max-md:basis-[70%]">
           <h2 className="text-subhead font-semibold leading-snug text-ink"><span className="tabular-nums text-warm-600">{a.activityId}</span> {a.name}</h2>
           <p className="truncate text-caption text-warm-600" title={place}>{place}{a.isCritical && open ? <>{place ? ' · ' : ''}<span className="font-semibold text-status-at-risk">On the critical path</span></> : ''}</p>
         </div>
-        {open && <button type="button" aria-pressed={tracing} onClick={onTrace} className="pressable inline-flex min-h-[34px] flex-shrink-0 items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3 text-body font-semibold text-ink hover:bg-warm-100"><Route size={14} aria-hidden="true" /> {tracing ? 'Show everything' : <>Trace what drives this</>}</button>}
+        {open && <button type="button" aria-pressed={tracing} onClick={onTrace} className="pressable max-md:order-last inline-flex min-h-[34px] flex-shrink-0 items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3 text-body font-semibold text-ink hover:bg-warm-100"><Route size={14} aria-hidden="true" /> {tracing ? 'Show everything' : <>Trace what drives this</>}</button>}
         <button type="button" onClick={onClose} aria-label="Close activity details" className="grid h-9 w-9 flex-shrink-0 place-items-center rounded-lg text-warm-600 hover:bg-warm-100 hover:text-ink"><X size={18} aria-hidden="true" /></button>
       </div>
-      <div className="grid gap-x-8 gap-y-4 px-4 pb-4 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
+      <div className="grid gap-x-8 gap-y-4 px-4 pb-4 md:max-lg:grid-cols-2 md:max-lg:[&>dl]:row-span-2 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
         <dl className="divide-y divide-warm-200">
           {rows.map(([k, v]) => <div key={k} className="flex justify-between gap-3 py-1 text-body"><dt className="flex-shrink-0 text-warm-600">{k}</dt><dd className="text-right font-medium tabular-nums text-ink">{v}</dd></div>)}
         </dl>
@@ -73,7 +73,7 @@ function Links({ title, links, end, byId, onOpen }: { title: string; links: Gant
           return (
             <li key={i}>
               <button type="button" data-compact onClick={() => onOpen(x.id)} className="flex min-h-[34px] w-full items-baseline gap-2 rounded px-1 py-1 text-left text-body hover:bg-warm-50">
-                <span className="w-[62px] flex-shrink-0 tabular-nums text-warm-600">{l.type}{l.lag ? ` ${l.lag > 0 ? '+' : ''}${l.lag}d` : ''}</span>
+                <span className="w-[52px] flex-shrink-0 tabular-nums text-warm-600">{l.type}{l.lag ? ` ${l.lag > 0 ? '+' : ''}${l.lag}d` : ''}</span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-ink"><span className="tabular-nums text-warm-600">{x.activityId}</span> {x.name}</span>
                   <span className="block text-caption tabular-nums text-warm-600">{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? `, float ${x.totalFloat}d` : ''}{!l.driving && l.freeFloat != null && l.freeFloat > 0 ? `, ${l.freeFloat}d before it drives` : ''}</span>

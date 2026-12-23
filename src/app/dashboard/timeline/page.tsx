@@ -143,12 +143,14 @@ function Timeline() {
 
   /* ── Opening an activity from anywhere: clear what hides it, open its groups, bring it into view ── */
   const pending = useRef<{ id: string; focus: boolean } | null>(null)
+  const [asked, setAsked] = useState(0)
+  const seek = useCallback((id: string, focus = false) => { pending.current = { id, focus }; setAsked(n => n + 1) }, [])
   const goTo = useCallback((id: string) => {
     const a = byId.get(id)
     if (!a) return
-    pending.current = { id, focus: false }
+    seek(id)
     set({ activity: a.activityId, ...(keep(a) ? {} : { filter: 'all', query: '', window: 'all', from: '', to: '', check: null, codes: [], trace: '' }) })
-  }, [byId, keep, set])
+  }, [byId, keep, set, seek])
   useEffect(() => {
     const p = pending.current
     if (!p || !data) return
@@ -159,8 +161,8 @@ function Timeline() {
     }
     pending.current = null
     requestAnimationFrame(() => chart.current?.show(p.id, p.focus))
-    // The open activity and the trace are not read: they say that a click asked for a row, even one already on screen.
-  }, [rows, groups, data, open, view.activity, view.trace])
+    // `asked` is not read: it says that something asked for a row, even one already in the list.
+  }, [rows, groups, data, open, asked])
   // An activity named in the address is brought into view once, when the schedule arrives.
   const arrived = useRef<string | null>(null)
   useEffect(() => {
@@ -169,9 +171,9 @@ function Timeline() {
     if (current) goTo(current.id)
   }, [data, current, goTo])
   const close = useCallback(() => {
-    if (current) pending.current = { id: current.id, focus: true }
+    if (current) seek(current.id, true)
     set({ activity: '' })
-  }, [current, set])
+  }, [current, set, seek])
   const narrowId = current?.id
   useEffect(() => {
     // Escape closes the details and returns to the row, from anywhere on the page but an open menu or a field in use.
@@ -189,7 +191,7 @@ function Timeline() {
     )
   }
 
-  const scope: Scope | null = traced ? { label: `What drives ${traced.activityId} ${traced.name}`, count: matches, onClear: () => { pending.current = { id: traced.id, focus: false }; set({ trace: '' }) } }
+  const scope: Scope | null = traced ? { label: `What drives ${traced.activityId} ${traced.name}`, count: matches, onClear: () => { seek(traced.id); set({ trace: '' }) } }
     : view.trace && data ? { label: `No activity ${view.trace} in this schedule`, count: 0, onClear: () => set({ trace: '' }) }
     : view.check != null && check !== null ? { label: check ? `Check ${check.id}: ${check.name}` : 'Loading the check…', count: matches, onClear: () => set({ check: null }) }
     : view.codes.length ? { label: 'Activities from a finding', count: matches, onClear: () => set({ codes: [] }) } : null
@@ -238,12 +240,12 @@ function Timeline() {
         <div className="space-y-2" aria-busy="true">{[0, 1, 2, 3].map(i => <div key={i} className="skeleton h-12 rounded-xl" />)}</div>
       ) : (
         <GanttChart ref={chart} rows={rows} span={span} dataDate={dataDate} zoom={view.zoom} columns={columns} onDropped={setDropped} sort={chain ? null : view.sort} onSort={sortBy}
-          selected={current?.id ?? null} onSelect={id => { const a = byId.get(id); if (!a) return; if (current?.id === id) set({ activity: '' }); else { pending.current = { id, focus: false }; set({ activity: a.activityId }) } }}
+          selected={current?.id ?? null} onSelect={id => { const a = byId.get(id); if (!a) return; if (current?.id === id) set({ activity: '' }); else { seek(id); set({ activity: a.activityId }) } }}
           onToggle={key => setOpen(o => { const g = find(groups, key); return g ? { ...o, [key]: !isOpen(g) } : o })}
           marks={marks} links={drawn} calendar={calendar} heading={narrowed ? `${matches.toLocaleString()} ${matches === 1 ? 'activity' : 'activities'}` : 'Activity'}
           empty={narrowed ? 'No activities match.' : 'No activities with dates in this schedule.'}
           detail={current && <ActivityDetail key={current.id} a={current} place={place(current)} calendar={calendar(current.calendarId)} preds={into.get(current.id) ?? []} succs={from.get(current.id) ?? []} byId={byId}
-            tracing={traced?.id === current.id} onTrace={() => { pending.current = { id: current.id, focus: false }; set({ trace: traced?.id === current.id ? '' : current.activityId, ...(traced?.id === current.id ? {} : { filter: 'all', query: '', window: 'all', check: null, codes: [] }) }) }} onOpen={goTo} onClose={close} />} />
+            tracing={traced?.id === current.id} onTrace={() => { seek(current.id); set({ trace: traced?.id === current.id ? '' : current.activityId, ...(traced?.id === current.id ? {} : { filter: 'all', query: '', window: 'all', check: null, codes: [] }) }) }} onOpen={goTo} onClose={close} />} />
       )}
     </div>
   )

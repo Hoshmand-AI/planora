@@ -35,6 +35,8 @@ type ScheduleClassification = typeof CLASSIFICATIONS[number]
 const isClassification = (v: unknown): v is ScheduleClassification => typeof v === 'string' && (CLASSIFICATIONS as readonly string[]).includes(v)
 const ORIGINS = ['own', 'third_party'] as const
 const isOrigin = (v: unknown): v is 'own' | 'third_party' => typeof v === 'string' && (ORIGINS as readonly string[]).includes(v)
+/** 2026-02-30 is well formed and not a day. */
+const isRealDate = (d: string) => { const t = Date.parse(d + 'T00:00:00Z'); return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d }
 /** Activities that must carry an actual finish for an as-built schedule (not LOE or WBS summaries). */
 const workCounts = (acts: { activityType: string; actualFinish: string | null }[]) => {
   const work = acts.filter(a => a.activityType !== 'loe' && a.activityType !== 'summary')
@@ -502,7 +504,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     // A date typed here wins over the file's own, which stays visible beside it (src/lib/planning/contract-target.ts).
     const raw = body.requiredFinish
     const next = raw === null || raw === '' ? null : typeof raw === 'string' ? raw.trim() : undefined
-    if (next === undefined || (next && (!/^(19|20)\d{2}-\d{2}-\d{2}$/.test(next) || new Date(next + 'T00:00:00Z').toISOString().slice(0, 10) !== next))) return NextResponse.json({ error: 'The required date must be a calendar date, or empty to use the one in the file.' }, { status: 400 })
+    if (next === undefined || (next && (!/^(19|20)\d{2}-\d{2}-\d{2}$/.test(next) || !isRealDate(next)))) return NextResponse.json({ error: 'The required date must be a calendar date, or empty to use the one in the file.' }, { status: 400 })
     const before = s.requiredFinish ?? null
     if (before !== next) {
       await setScheduleRequiredFinish(s.id, ctx.orgId, next)

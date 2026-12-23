@@ -86,6 +86,20 @@ for (const name of DEVICES) {
         if (lab && line) { if (line.x < lab.x - 2 || line.x > lab.x + lab.width + 2) fail(name, `Schedule data-date line at ${Math.round(line.x)} is not under its label (${Math.round(lab.x)}–${Math.round(lab.x + lab.width)})`); else console.log('   ✓ Schedule data-date line is under its label') }
         await tap(page.getByRole('button', { name: 'Zoom in' })); await page.waitForTimeout(300)
         await fits('Schedule zoomed')
+        await tap(page.getByRole('button', { name: 'Zoom out' })); await page.waitForTimeout(300)
+        // Opening an activity must leave the bars their width (the detail panel used to take it), and Escape must close it.
+        const bars = () => page.evaluate(() => { const f = document.querySelector('[aria-label^="Activities. Arrow"]'); return Math.round(f.clientWidth - f.querySelector('.sticky .sticky').getBoundingClientRect().width) })
+        const wide = await bars()
+        const act = page.locator('button[data-row][aria-pressed]').first()
+        await tap(act); await page.waitForTimeout(400)
+        const open = await bars(), panel = page.locator('aside[aria-label^="Activity"]')
+        if (!(await panel.isVisible())) fail(name, 'Schedule: the activity did not open')
+        else if (open < wide || open < 400) fail(name, `Schedule: ${open}px of chart with an activity open (${wide}px before)`)
+        else console.log(`   ✓ Schedule keeps ${open}px of chart with an activity open`)
+        if (!(await panel.getByText('Predecessors').isVisible())) fail(name, 'Schedule: the open activity shows no predecessors')
+        await fits('Schedule with an activity open')
+        await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+        if (await panel.isVisible()) fail(name, 'Schedule: Escape does not close the activity')
       } else {
         // Phones get a list in place of the chart: every activity row must show its dates in words, and no zoom control.
         const row = await page.locator('button[aria-pressed]').filter({ hasText: /\d{2}\/\d{2}\/\d{4}/ }).first().textContent().catch(() => null)

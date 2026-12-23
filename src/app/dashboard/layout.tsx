@@ -323,7 +323,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     try { localStorage.setItem('runf9.sidebar', next) } catch { /* storage blocked */ }
   }
 
-  useLayoutTitle([pageLabel(pathname), inProject ? selectedSchedule?.name : null])
+  useLayoutTitle([pageLabel(pathname).replace('Gantt chart · Gantt', 'Gantt chart'), inProject ? selectedSchedule?.name : null])
 
   /* ── Auth ── */
   useEffect(() => {
@@ -771,7 +771,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 Your projects could not be loaded. <button type="button" onClick={() => { refreshSchedules() }} className="underline font-medium">Try again</button>
               </p>
             )}
-            <div key={pathname} className={`${pageWidth} mx-auto page-enter ${fillScreen ? 'w-full flex-1 flex flex-col [@media(min-height:640px)]:min-h-0' : ''}`}>
+            <div key={pathname} className={`${pageWidth} relative mx-auto page-enter ${fillScreen ? 'w-full flex-1 flex flex-col [@media(min-height:640px)]:min-h-0' : ''}`}>
               {children}
               <AskTextHost />
             </div>

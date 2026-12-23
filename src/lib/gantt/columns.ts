@@ -12,6 +12,8 @@ export interface Column {
   /** The whole name, for the chooser and the heading's title */
   full: string
   width: number; right?: boolean
+  /** Text at the left after a number at the right needs a little room between them */
+  pad?: boolean
   text: (a: GanttActivity, calendar: (id: string | null | undefined) => string) => string
   sort: (a: GanttActivity) => string | number | null
 }
@@ -31,12 +33,12 @@ export const COLUMNS: readonly Column[] = [
   { id: 'dur', label: 'Dur.', full: 'Original duration', width: 54, right: true, text: a => days(a.duration), sort: a => a.duration },
   { id: 'rem', label: 'Rem.', full: 'Remaining duration', width: 54, right: true, text: a => (open(a) ? days(a.remainingDuration) : '0d'), sort: a => (open(a) ? a.remainingDuration : 0) },
   { id: 'free', label: 'Free', full: 'Free float', width: 54, right: true, text: a => (open(a) ? days(a.freeFloat) : ''), sort: a => (open(a) ? a.freeFloat ?? null : null) },
-  { id: 'lateStart', label: 'Late start', full: 'Late start', width: 86, text: a => (open(a) ? date(a.lateStart) : ''), sort: a => (open(a) ? a.lateStart ?? null : null) },
+  { id: 'lateStart', label: 'Late start', full: 'Late start', width: 94, pad: true, text: a => (open(a) ? date(a.lateStart) : ''), sort: a => (open(a) ? a.lateStart ?? null : null) },
   { id: 'lateFinish', label: 'Late finish', full: 'Late finish', width: 86, text: a => (open(a) ? date(a.lateFinish) : ''), sort: a => (open(a) ? a.lateFinish ?? null : null) },
-  { id: 'blFinish', label: 'Baseline', full: 'Baseline finish', width: 86, text: a => date(a.baselineFinish), sort: a => a.baselineFinish ?? null },
+  { id: 'blFinish', label: 'Baseline', full: 'Baseline finish', width: 94, pad: true, text: a => date(a.baselineFinish), sort: a => a.baselineFinish ?? null },
   { id: 'var', label: 'Var.', full: 'Finish variance against the baseline (calendar days)', width: 58, right: true, text: a => { const v = finishVariance(a); return v == null ? '' : `${v > 0 ? '+' : ''}${v}d` }, sort: finishVariance },
-  { id: 'cal', label: 'Calendar', full: 'Calendar', width: 120, text: (a, c) => c(a.calendarId), sort: a => a.calendarId ?? null },
-  { id: 'cstr', label: 'Constraint', full: 'Constraint', width: 124, text: a => (a.constraintType ? `${a.constraintType} ${date(a.constraintDate)}`.trim() : ''), sort: a => a.constraintType ?? null },
+  { id: 'cal', label: 'Calendar', full: 'Calendar', width: 128, pad: true, text: (a, c) => c(a.calendarId), sort: a => a.calendarId ?? null },
+  { id: 'cstr', label: 'Constraint', full: 'Constraint', width: 132, pad: true, text: a => (a.constraintType ? `${a.constraintType} ${date(a.constraintDate)}`.trim() : ''), sort: a => a.constraintType ?? null },
 ]
 export const COLUMN = new Map(COLUMNS.map(c => [c.id, c]))
 export const DEFAULT_COLUMNS: ColumnId[] = ['start', 'finish', 'float', 'pct']

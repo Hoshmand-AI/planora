@@ -40,7 +40,8 @@ interface Props {
 
 /** `null` until measured. A phone shows a list; everything wider has bars. */
 type Size = { width: number; phone: boolean; coarse: boolean; max: number }
-const LABEL = 92 // px a ruler label needs
+/** Pixels a ruler label needs: a month or a quarter, and a week's full date */
+const LABEL = 58, WEEK_LABEL = 86
 
 export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, ref) {
   const { rows, span, zoom, selected } = p
@@ -53,7 +54,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
     const measure = () => {
       const top = el.getBoundingClientRect().top + window.scrollY
       // The frame ends at the bottom of the screen, so its own scrollbars are always in reach; never so short that the bars are lost.
-      const max = Math.max(hasDetail ? 560 : 420, window.innerHeight - top - 20)
+      const max = Math.max(hasDetail ? 480 : 420, window.innerHeight - top - 20)
       const next = { width: el.clientWidth, phone: window.innerWidth < 768, coarse: window.matchMedia('(pointer: coarse)').matches, max }
       setSize(s => (s && s.width === next.width && s.phone === next.phone && s.coarse === next.coarse && s.max === next.max ? s : next))
     }
@@ -85,10 +86,12 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
   const px = useCallback((t: number) => (span ? ((t - span.lo) / (span.hi - span.lo)) * chart : 0), [span, chart])
   const ruler = useMemo(() => {
     if (!span || !chart) return []
-    const ticks = axisTicks(span.lo, span.hi, zoom, Math.max(1, cols.chart / LABEL)).ticks.filter(x => px(x.t) < chart - 24)
+    let axis = axisTicks(span.lo, span.hi, zoom, Math.max(1, cols.chart / LABEL))
+    if (axis.unit === 'week') axis = axisTicks(span.lo, span.hi, zoom, Math.max(1, cols.chart / WEEK_LABEL))
+    const ticks = axis.ticks.filter(x => px(x.t) < chart - 24)
     const next = ticks.find(x => !x.lead)
     // The partial first period keeps its label only when there is room for it before the next one.
-    return ticks[0]?.lead && next && px(next.t) < LABEL * 0.8 ? ticks.slice(1) : ticks
+    return ticks[0]?.lead && next && px(next.t) < LABEL ? ticks.slice(1) : ticks
   }, [span, chart, zoom, cols.chart, px])
   const dd = p.dataDate && span && at(p.dataDate) >= span.lo && at(p.dataDate) <= span.hi ? px(at(p.dataDate)) : null
   const perDay = span ? chart / ((span.hi - span.lo) / DAY) : 0
@@ -98,7 +101,8 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
   const [cursor, setCursor] = useState<string | null>(null)
   const wantFocus = useRef(false)
   const cur = cursor != null && index.has(cursor) ? index.get(cursor)! : selected && index.has(selected) ? index.get(selected)! : first
-  const reveal = useCallback((i: number) => {
+  /** `centre`: a row brought from elsewhere lands a third of the way down, with what comes before and after it in view */
+  const reveal = useCallback((i: number, centre = false) => {
     const s = scroller.current, b = body.current
     if (!s || !b) return
     if (phone) {
@@ -107,11 +111,13 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
       return
     }
     const head = b.offsetTop, y = tops[i] + head
-    if (y < s.scrollTop + head) s.scrollTop = Math.max(0, y - head)
+    const out = y < s.scrollTop + head || tops[i + 1] + head > s.scrollTop + s.clientHeight - (centre ? heights.act * 2 : 0)
+    if (centre && out) s.scrollTop = Math.max(0, tops[i] - (s.clientHeight - head) / 3)
+    else if (y < s.scrollTop + head) s.scrollTop = Math.max(0, y - head)
     else if (tops[i + 1] + head > s.scrollTop + s.clientHeight) s.scrollTop = tops[i + 1] + head - s.clientHeight
-  }, [phone, tops])
+  }, [phone, tops, heights.act])
   useImperativeHandle(ref, () => ({
-    show: (key, focus) => { const i = index.get(key); if (i == null) return; if (focus) wantFocus.current = true; setCursor(key); reveal(i) },
+    show: (key, focus) => { const i = index.get(key); if (i == null) return; if (focus) wantFocus.current = true; setCursor(key); reveal(i, true) },
   }), [index, reveal])
   useEffect(() => {
     if (!wantFocus.current || cursor == null) return
@@ -161,13 +167,13 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
     return { x, w: Math.max(3, end - x), out: end < 0 || x > chart }
   }
   // A function, not a component: a component made here would be a new one on every render, and the button would lose the focus.
-  const head = (k: SortKey, label: string, title: string, width?: number, right?: boolean) => {
+  const head = (k: SortKey, label: string, title: string, width?: number, right?: boolean, pad?: boolean) => {
     const on = p.sort?.key === k
     const Icon = p.sort?.desc ? ArrowDown : ArrowUp
     return (
-      <button key={k} type="button" data-compact onClick={() => p.onSort(k)} title={`Sort by ${title.toLowerCase()}`} aria-label={`${title}${on ? `, sorted ${p.sort!.desc ? 'high to low' : 'low to high'}` : ''}. Sort by this column`}
-        style={width ? { width } : undefined} className={`flex h-full flex-shrink-0 items-center gap-0.5 hover:text-ink ${width ? '' : 'min-w-0 flex-1'} ${right ? 'justify-end' : ''} ${on ? 'text-ink' : ''}`}>
-        <span className="truncate">{label}</span>{on && <Icon size={12} aria-hidden="true" className="flex-shrink-0" />}
+      <button key={k} type="button" data-compact onClick={() => p.onSort(k)} title={`Sort by ${title.toLowerCase()}`}
+        style={width ? { width } : undefined} className={`flex h-full flex-shrink-0 items-center gap-0.5 hover:text-ink ${width ? '' : 'min-w-0 flex-1'} ${right ? 'justify-end' : ''} ${pad ? 'pl-2' : ''} ${on ? 'text-ink' : ''}`}>
+        <span className="truncate">{label}</span><span className="sr-only">{`. ${on ? `Sorted by ${title.toLowerCase()}, ${p.sort!.desc ? 'high to low' : 'low to high'}` : `Sort by ${title.toLowerCase()}`}`}</span>{on && <Icon size={12} aria-hidden="true" className="flex-shrink-0" />}
       </button>
     )
   }
@@ -182,7 +188,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
               {phone ? <span>{p.heading}</span> : <>
                 {cols.id && head('id', 'ID', 'Activity ID', ID_WIDTH - 4)}
                 {head('name', p.heading, 'Activity name')}
-                {cols.shown.map(c => { const col = COLUMN.get(c)!; return head(c, col.label, col.full, col.width - 4, col.right) })}
+                {cols.shown.map(c => { const col = COLUMN.get(c)!; return head(c, col.label, col.full, col.width - 4, col.right, col.pad) })}
               </>}
             </div>
             {!phone && (
@@ -251,7 +257,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                       {/* The bar's meaning in words, so its length and color are not the only signal */}
                       <span className="sr-only">{`, ${s ? `${ms ? 'on' : 'from'} ${fmtDate(s)}` : 'no dates'}${s && f && !ms ? ` to ${fmtDate(f)}` : ''}${prog === 'complete' ? ', complete' : a.isCritical ? ', critical' : ''}`}</span>
                     </span>
-                    {!phone && cols.shown.map(c => { const col = COLUMN.get(c)!; const late = (c === 'float' && (a.totalFloat ?? 0) < 0 && prog !== 'complete'); return <span key={c} aria-hidden="true" className={`flex-shrink-0 truncate text-caption tabular-nums ${late ? 'font-semibold text-status-at-risk' : 'text-warm-700'} ${col.right ? 'text-right' : ''}`} style={{ width: col.width - 4 }}>{col.text(a, p.calendar)}</span> })}
+                    {!phone && cols.shown.map(c => { const col = COLUMN.get(c)!; const late = (c === 'float' && (a.totalFloat ?? 0) < 0 && prog !== 'complete'); return <span key={c} aria-hidden="true" className={`flex-shrink-0 truncate text-caption tabular-nums ${col.pad ? 'pl-2' : ''} ${late ? 'font-semibold text-status-at-risk' : 'text-warm-700'} ${col.right ? 'text-right' : ''}`} style={{ width: col.width - 4 }}>{col.text(a, p.calendar)}</span> })}
                   </span>
                   {!phone && <span aria-hidden="true" className="relative h-full overflow-hidden" style={{ width: chart }}>
                     {!ms && a.baselineStart && a.baselineFinish && span && <span className="absolute bottom-[4px] h-[3px] rounded-full bg-warm-400" style={{ left: px(at(a.baselineStart)), width: Math.max(3, px(at(a.baselineFinish) + DAY) - px(at(a.baselineStart))) }} />}
