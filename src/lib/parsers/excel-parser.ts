@@ -22,7 +22,7 @@ import { pickSheet } from './sheet-pick'
 import { spanCheck, type Span } from './span-check'
 import { fmtDate } from '@/lib/format'
 import { applyExactSheet } from './exact-sheet'
-import { isRunF9InfoSheet, readCalendarSheet, readSettingsSheet } from './calendar-sheet'
+import { isRunF9InfoSheet, readCalendarSheet, readSettingsSheet, readWbsSheet, WBS_SHEET } from './calendar-sheet'
 
 export { parseDateCell, parseDurationDays } from './field-values'
 
@@ -365,6 +365,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   // Calendars and settings from RunF9's own import workbook, when this is one.
   const ownCalendars = isCsv ? null : readCalendarSheet(sheets)
   const ownSettings = ownCalendars ? readSettingsSheet(sheets) : null
+  const ownWbs = ownCalendars ? readWbsSheet(sheets) : null
   const calendarNamed = (name: string) => ownCalendars?.get(name) ?? inferCalendar(name)
 
   // Logic kept on its own sheet (P6 Excel import/export: TASKPRED with Predecessor, Successor,
@@ -393,7 +394,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const header = pick.h
   const relSheets = relAll.filter(r => r.x !== sheet)
   if (!isCsv && sheets.length > 1) {
-    const read = [sheet.name, ...relSheets.map(r => r.x.name)]
+    const read = [sheet.name, ...relSheets.map(r => r.x.name), ...(ownWbs ? [WBS_SHEET] : [])]
     warn(2, `Read worksheet${read.length > 1 ? 's' : ''} ${read.map(n => `"${n}"`).join(' and ')} (workbook has ${sheets.length} sheets)`)
     const mine = weights.get(pick)
     // The same schedule numbered by row for MS Project (as in RunF9's own import workbook): nothing is lost with it.
@@ -726,11 +727,13 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
       spans.push({ id: exId, days: duration, work: countWorkDaysInclusive(start, finish, cal), all: Math.round((Date.parse(finish) - Date.parse(start)) / 86_400_000) + 1 })
     }
 
+    const own = ownWbs?.byCode.get(txt(row, 'wbs'))
     const act = makeActivity(scheduleId, {
       // Without an ID column, logic refers to a task by its row number in the table.
       activityId: code || String(F.has('code') ? activities.length + 1 : x.n),
       name: name || code,
-      wbs: (x.parents.length ? x.group : txt(row, 'wbs')) || x.group,
+      wbs: own ? own.wbs : (x.parents.length ? x.group : txt(row, 'wbs')) || x.group,
+      ...(own?.id ? { wbsId: own.id } : {}),
       duration: duration ?? 0,
       // No Remaining column: work in progress has the share of its duration that its percent complete leaves.
       remainingDuration: rd ?? (status === 'complete' ? 0 : status === 'in_progress' && pct > 0 && pct < 100 ? Math.max(1, round2(((duration ?? 0) * (100 - pct)) / 100)) : duration ?? 0),
@@ -986,6 +989,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     warnings: ranked.sort((a, b) => a.rank - b.rank).map(w => w.text),
     exceptions: ex.report(),
     sourceType: isCsv ? 'csv' : 'excel',
+    ...(ownWbs ? { wbsNodes: ownWbs.nodes, wbsProject: ownWbs.project } : {}),
     resources: spreadsheetResourceData(resourceRows, isCsv ? 'csv' : 'excel'),
   }
 }

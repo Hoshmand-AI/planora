@@ -346,7 +346,7 @@ export function parseXER(content: string, scheduleId: string, opts: ParseOptions
   return {
     projectName, dataDate, projectStart, projectFinish, mustFinishBy, projectKey, progressMode,
     runf9Export: isRunF9Xer(content),
-    activities, relationships, calendars, defaultCalendarId, options, wbsNodes, projectsInFile, fileTimes,
+    activities, relationships, calendars, defaultCalendarId, options, wbsNodes, wbsProject: { code: projectName, name: projectNameOf(project, tables['PROJWBS']) || project['proj_long_name'] || projectName }, projectsInFile, fileTimes,
     ...(ended ? {} : { incomplete: true }),
     warnings: notes.lines(),
     exceptions: ex.report(),

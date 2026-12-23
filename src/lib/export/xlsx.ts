@@ -6,13 +6,14 @@
 
 import ExcelJS from 'exceljs'
 import type { ConstraintType, GeneratedSchedule, ProgressMode, WorkCalendar } from '@/lib/planning/types'
-import { buildWbs, type WbsRow } from './wbs'
+import { buildWbs, type WbsNode, type WbsRow } from './wbs'
+import { outline } from './msp-xml'
 import { fmtDate } from '@/lib/format'
 import { exactDurations } from './exact'
 import { isMinutePrecise } from '@/lib/planning/cpm-input'
 import { compileMinuteCalendar, MINUTES_PER_DAY } from '@/lib/planning/minute-calendar'
 import { criticalText, lagIsElapsed, num2 } from '@/lib/figures'
-import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
+import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, WBS_COLUMNS, WBS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
 import { EXACT_COLUMNS, EXACT_SHEET, exactSheetRows } from '@/lib/parsers/exact-sheet'
 import { markFilledSheet, markingRows, type ExportMarking } from './markings'
 
@@ -66,7 +67,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   const mk = opts.marking ?? null
   const prov = opts.prov ?? null
   wb.creator = 'RunF9'
-  const { root, rows } = buildWbs(s, projectName)
+  const { root, nodes, rows } = buildWbs(s, projectName)
   const t = s.cpm?.times || {}
 
   // MS Project: one row per task, outline levels create the WBS summary tasks; predecessors by row ID.
@@ -93,10 +94,12 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   const rowOf = new Map<string, number>()
   rows.forEach((r, i) => { if (r.activity) rowOf.set(r.activity.id, i + 1) })
   const preds = mspPredecessors(s, rowOf)
+  // The codes of the MS Project XML: without the project, and each one once.
+  const mspWbs = outline(s, projectName).map(l => l.wbs)
   rows.forEach((r, i) => {
     const a = r.activity
     msp.addRow({
-      id: i + 1, name: r.name, lvl: r.level, wbs: r.kind === 'wbs' ? r.code : r.wbsCode,
+      id: i + 1, name: r.name, lvl: r.level, wbs: mspWbs[i],
       dur: a ? (a.type === 'milestone' ? '0 days' : duration(a)) : '',
       pred: a ? preds.get(a.id) ?? '' : '', code: a ? a.code : '', notes: a ? a.rationale.summary : '', cal: a ? calOf(a)?.name ?? '' : '',
     })
@@ -144,12 +147,13 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   header(pred, predOff + 2)
   pred.columns.forEach(c => { c.width = 18 })
 
-  const wbs = wb.addWorksheet('PROJWBS')
+  const wbs = wb.addWorksheet(WBS_SHEET)
   const wbsOff = markSheet(wbs, mk)
   wbs.getRow(wbsOff + 1).values = ['wbs_short_name', 'wbs_name', 'parent_wbs']
-  wbs.getRow(wbsOff + 2).values = ['WBS Code', 'WBS Name', 'Parent WBS']
-  wbs.addRow([root, projectName, ''])
-  for (const r of rows) if (r.kind === 'wbs') wbs.addRow([r.code, r.name, r.code.split('.').slice(0, -1).join('.')])
+  wbs.getRow(wbsOff + 2).values = [...WBS_COLUMNS]
+  wbs.addRow([root, s.sourceWbs?.name || projectName, ''])
+  const wbsRow = (parent: string) => (n: WbsNode): void => { wbs.addRow([n.code, n.name, parent]); n.children.forEach(wbsRow(n.code)) }
+  nodes.forEach(wbsRow(root))
   wbs.getRow(wbsOff + 1).font = { color: { argb: 'FF8A8178' }, size: 9 }
   header(wbs, wbsOff + 2)
   wbs.columns.forEach((c, i) => { c.width = [18, 40, 18][i] })
@@ -224,6 +228,8 @@ const BAR_WBS = 'FF1F1F1F'
 /** Rows x week columns up to which the P6 layout styles every time-scale cell (grid lines, WBS band fill). */
 export const P6_LAYOUT_STYLED_CELLS = 1_000_000
 
+const EXCEL_LEVELS = 7
+
 function mondayOf(iso: string): number {
   const d = new Date(iso.slice(0, 10) + 'T00:00:00Z')
   const wd = (d.getUTCDay() + 6) % 7
@@ -234,7 +240,8 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
   const wb = new ExcelJS.Workbook()
   wb.creator = 'RunF9'
   const ws = wb.addWorksheet('Schedule', {
-    properties: { outlineLevelRow: 3 },
+    // The band is above its rows, and Excel has 7 outline levels at most.
+    properties: { outlineLevelRow: EXCEL_LEVELS, outlineProperties: { summaryBelow: false, summaryRight: false } },
     pageSetup: { orientation: 'landscape', paperSize: 5 as unknown as ExcelJS.PaperSize, fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   })
   // A CUI marking takes the first rows; everything else moves down by `off`.
@@ -319,14 +326,14 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
       for (let c = 1; c < styledTo; c++) ws.getCell(r, c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } }
       xr.font = { bold: true }
       ws.getCell(r, 2).alignment = { indent: (n.level - 1) * 2 }
-      xr.outlineLevel = n.level - 1
+      xr.outlineLevel = Math.min(EXCEL_LEVELS, n.level - 1)
       paintBar(r, n.start, n.finish, BAR_WBS)
     } else {
       const a = row.activity!
       const tm = row.times
       xr.values = [a.code, a.name, a.type === 'milestone' ? 0 : num2(a.duration), toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm ? num2(tm.totalFloat) : '', tm?.critical ? 'Yes' : 'No']
       ws.getCell(r, 2).alignment = { indent: (row.level - 1) * 2 }
-      xr.outlineLevel = row.level - 1
+      xr.outlineLevel = Math.min(EXCEL_LEVELS, row.level - 1)
       if (tm?.critical) { ws.getCell(r, 6).font = { color: { argb: BAR_CRIT }, bold: true }; ws.getCell(r, 7).font = { color: { argb: BAR_CRIT } } }
       if (a.placeholder) xr.font = { italic: true, color: { argb: 'FF6B6359' } }
       paintBar(r, tm?.earlyStart, tm?.earlyFinish, a.actualFinish || a.status === 'complete' ? BAR_DONE : tm?.critical ? BAR_CRIT : BAR_NONCRIT, a.type === 'milestone')
@@ -340,7 +347,8 @@ export async function exportP6LayoutXlsx(s: GeneratedSchedule, projectName: stri
   }
   rows.forEach(put)
 
-  ws.getColumn(1).width = 14
+  // Wide enough for the longest WBS code of the bands.
+  ws.getColumn(1).width = Math.min(44, Math.max(14, ...rows.map(x => x.code.length + 4)))
   ws.getColumn(2).width = 58
   ws.getColumn(3).width = 10
   ws.getColumn(4).width = 12

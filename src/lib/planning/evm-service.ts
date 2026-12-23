@@ -98,7 +98,7 @@ export async function baselineBudgetFor(
 }
 
 /** The EVM input of one loaded update, measured against `baseline` (its own, or the series anchor's). */
-export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'baseline'>, cache: CostCache, embeddedOwner?: Pick<Schedule, 'id' | 'baselineMeta'> | null): Promise<EvmInput> {
+export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'baseline'> & Partial<Pick<Loaded, 'wbs'>>, cache: CostCache, embeddedOwner?: Pick<Schedule, 'id' | 'baselineMeta'> | null): Promise<EvmInput> {
   const { cost, stored } = await cache.cost(d.schedule.id)
   const current = cost ? costByCode(cost, d.activities) : null
   let owner: { cost: CostData | null; projectId: string | null } | null = null
@@ -109,7 +109,7 @@ export async function evmInputFor(d: Pick<Loaded, 'schedule' | 'activities' | 'b
   const baselineBudget = await baselineBudgetFor(d.baseline, { cache, current, embeddedOwner: owner })
   return {
     scheduleId: d.schedule.id, version: d.schedule.version, dataDate: d.schedule.dataDate,
-    activities: d.activities, calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId,
+    activities: d.activities, wbs: d.wbs ? { nodes: d.wbs.nodes, fullCodes: d.schedule.sourceType === 'ms_xml' } : null, calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId,
     baseline: { source: d.baseline.source, header: d.baseline.header, starts: d.baseline.starts, finishes: d.baseline.finishes },
     cost: current, costMissing: cost ? null : stored || d.schedule.sourceType === 'generated' ? 'no_cost_data' : 'no_cost_file',
     baselineBudget,

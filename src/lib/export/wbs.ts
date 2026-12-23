@@ -2,10 +2,13 @@
 // Activities keep CPM order (early start) inside each node, like a P6 layout grouped by WBS.
 
 import type { CanonicalCategory, GeneratedSchedule, PlanActivity, CpmTimes, ProjectType } from '@/lib/planning/types'
-import { PHASES, isCivilType } from '@/lib/planning/types'
+import { PHASES, isCivilType, type SourceWbs, type WbsNode as SourceNode } from '@/lib/planning/types'
+import { orderWbs } from '@/lib/planning/wbs-order'
 
 export interface WbsNode {
-  code: string          // e.g. "PLN.03.02"
+  code: string          // e.g. "PLN.03.02", unique in the schedule
+  path: string          // the code without the project ("03.02")
+  short: string         // the node's own part of it ("02")
   name: string
   level: number         // 1 = phase, 2 = work package
   start: string | null
@@ -78,11 +81,20 @@ export function projectCode(name: string): string {
 const minD = (a: string | null, b: string | null) => (!a ? b : !b ? a : a < b ? a : b)
 const maxD = (a: string | null, b: string | null) => (!a ? b : !b ? a : a > b ? a : b)
 
+/** The project's own code above an uploaded file's WBS: at most 40 characters, P6's limit for a project ID. */
+function sourceRoot(code: string): string {
+  const clean = code.replace(/\s+/g, ' ').trim()
+  const cut = clean.slice(0, 41), atWord = cut.lastIndexOf(' ')
+  return clean.length <= 40 ? clean : (atWord >= 20 ? cut.slice(0, atWord) : clean.slice(0, 40)).trim()
+}
+
+/** `nodes` holds every node, also those without activities; `rows` only the ones with work under them. */
 export function buildWbs(s: GeneratedSchedule, projectName: string): { root: string; nodes: WbsNode[]; rows: WbsRow[] } {
   const t = s.cpm?.times || {}
-  const root = projectCode(projectName)
+  const root = (s.sourceWbs && sourceRoot(s.sourceWbs.code)) || projectCode(projectName)
   const order = (a: PlanActivity, b: PlanActivity) => (t[a.id]?.earlyStart || '').localeCompare(t[b.id]?.earlyStart || '') || a.code.localeCompare(b.code)
   const nodes: WbsNode[] = []
+  if (hasSourceNodes(s)) return buildFileWbs(s, root, order, t)
   // Uploaded schedules keep their own WBS (P6 PROJWBS path / MSP outline), not RunF9's phases.
   if (s.activities.some(a => a.wbs)) return buildSourceWbs(s, root, order, t)
   let pi = 0
@@ -93,7 +105,8 @@ export function buildWbs(s: GeneratedSchedule, projectName: string): { root: str
     const acts = s.activities.filter(a => a.phase === phase).sort(order)
     if (!acts.length) continue
     pi++
-    const node: WbsNode = { code: `${root}.${String(pi).padStart(2, '0')}`, name: labels[phase] || phase, level: 1, start: null, finish: null, critical: false, children: [], activities: [] }
+    const no = String(pi).padStart(2, '0')
+    const node: WbsNode = { code: `${root}.${no}`, path: no, short: no, name: labels[phase] || phase, level: 1, start: null, finish: null, critical: false, children: [], activities: [] }
     // Segmented activities ("t-finishes#1..n") become a level-2 work package.
     const packages = new Map<string, PlanActivity[]>()
     for (const a of acts) {
@@ -108,7 +121,8 @@ export function buildWbs(s: GeneratedSchedule, projectName: string): { root: str
         let pn = pkgNode.get(base)
         if (!pn) {
           wi++
-          pn = { code: `${node.code}.${String(wi).padStart(2, '0')}`, name: a.name.replace(/ — (Level|Levels|Area|Sequence) .*$/, ''), level: 2, start: null, finish: null, critical: false, children: [], activities: [] }
+          const sub = String(wi).padStart(2, '0')
+          pn = { code: `${node.code}.${sub}`, path: `${node.path}.${sub}`, short: sub, name: a.name.replace(/ — (Level|Levels|Area|Sequence) .*$/, ''), level: 2, start: null, finish: null, critical: false, children: [], activities: [] }
           pkgNode.set(base, pn)
           node.children.push(pn)
         }
@@ -175,6 +189,107 @@ export function sourceWbsSplitter(paths: Iterable<string | null | undefined>): (
   }
 }
 
+/* ─── the file's own nodes ───────────────────────────── */
+
+const hasSourceNodes = (s: GeneratedSchedule) => {
+  const ids = new Set(s.sourceWbs?.nodes.map(n => n.id))
+  return s.activities.some(a => !!a.wbsId && ids.has(a.wbsId))
+}
+
+export interface PlacedNode { id: string; path: string; short: string; name: string; level: number; parent: PlacedNode | null }
+
+/**
+ * The file's nodes in its own order, parents before children, each with its code path. Nodes are told apart by id: "L1" is a
+ * different node under every tower. Two siblings with the same code (no P6 file has them) get a number, since P6 and MS Project
+ * need every code once.
+ */
+export function placeNodes(nodes: readonly SourceNode[], fullCodes = false): Map<string, PlacedNode> {
+  const out = new Map<string, PlacedNode>(), used = new Set<string>()
+  for (const n of orderWbs([...nodes])) {
+    const parent = (n.parentId && out.get(n.parentId)) || null
+    const code = n.code.trim() || n.id
+    const own = fullCodes && parent && code.startsWith(`${parent.path}.`) && code.length > parent.path.length + 1 ? code.slice(parent.path.length + 1) : code
+    const at = (x: string) => (parent && !(fullCodes && own === code) ? `${parent.path}.${x}` : x)
+    let short = own
+    for (let k = 2; used.has(at(short)); k++) short = `${own}-${k}`
+    used.add(at(short))
+    out.set(n.id, { id: n.id, path: at(short), short, name: n.name.trim() || code, level: parent ? parent.level + 1 : 1, parent })
+  }
+  return out
+}
+
+/** "A.L1 Level 1", as an activity's WBS is written; the code alone when the node has no name of its own. */
+export const nodeLabel = (n: PlacedNode) => (n.name === n.short || n.name === n.path ? n.path : `${n.path} ${n.name}`)
+/** "Tower A > Level 1 > Structure" */
+export const nodeNames = (n: PlacedNode): string => (n.parent ? `${nodeNames(n.parent)} > ${n.name}` : n.name)
+/** The node and everything above it, outermost first. */
+export const lineage = (n: PlacedNode): PlacedNode[] => (n.parent ? [...lineage(n.parent), n] : [n])
+
+/**
+ * The level a by-WBS table starts at: 1, or deeper when everything sits under a single node (many files put the whole project
+ * under one named after it, which would make a table of one row).
+ */
+export function leadLevel(used: Iterable<PlacedNode>): number {
+  const paths = [...new Set(used)].map(lineage)
+  let level = 1
+  while (paths.length && paths.every(p => p.length > level && p[level - 1] === paths[0][level - 1])) level++
+  return level
+}
+
+/** An uploaded activity's WBS in words for lists: "A.L1.STR Tower A > Level 1 > Structure", or the file's own text without nodes. */
+export function wbsText(wbs: SourceWbs | null | undefined, sourceType?: string | null): (a: { wbs?: string | null; wbsId?: string | null }) => string {
+  const placed = placeNodes(wbs?.nodes ?? [], sourceType === 'ms_xml')
+  return a => {
+    const n = a.wbsId ? placed.get(a.wbsId) : undefined
+    return n ? (n.parent ? `${n.path} ${nodeNames(n)}` : nodeLabel(n)) : a.wbs || ''
+  }
+}
+
+/** The WBS code of an uploaded activity without the project, '' when it has none. */
+export function sourcePathOf(s: GeneratedSchedule): (a: PlanActivity) => string {
+  if (hasSourceNodes(s)) {
+    const placed = placeNodes(s.sourceWbs!.nodes, s.sourceWbs!.fullCodes)
+    return a => (a.wbsId && placed.get(a.wbsId)?.path) || ''
+  }
+  const split = sourceWbsSplitter(s.activities.map(a => a.wbs))
+  return a => (a.wbs ? split(a.wbs)?.code ?? '' : '')
+}
+
+/** The tree of the file's nodes in file order. As in P6, a node's own activities come before the nodes below it; those on the project itself lead. */
+function buildFileWbs(s: GeneratedSchedule, root: string, order: (a: PlanActivity, b: PlanActivity) => number, t: Record<string, CpmTimes>) {
+  const top: WbsNode[] = [], byId = new Map<string, WbsNode>(), loose: PlanActivity[] = []
+  for (const p of placeNodes(s.sourceWbs!.nodes, s.sourceWbs!.fullCodes).values()) {
+    const n: WbsNode = { code: `${root}.${p.path}`, path: p.path, short: p.short, name: p.name, level: p.level, start: null, finish: null, critical: false, children: [], activities: [] }
+    byId.set(p.id, n)
+    ;(p.parent ? byId.get(p.parent.id)!.children : top).push(n)
+  }
+  for (const a of [...s.activities].sort(order)) ((a.wbsId && byId.get(a.wbsId)?.activities) || loose).push(a)
+  top.forEach(n => rollUp(n, t))
+  const rows: WbsRow[] = []
+  const act = (a: PlanActivity, level: number, wbsCode: string) => rows.push({ kind: 'activity', level, code: a.code, name: a.name, activity: a, times: t[a.id], wbsCode })
+  const emit = (n: WbsNode): void => {
+    const at = rows.length
+    rows.push({ kind: 'wbs', level: n.level, code: n.code, name: n.name, node: n, wbsCode: n.code })
+    for (const a of n.activities) act(a, n.level + 1, n.code)
+    n.children.forEach(emit)
+    if (rows.length === at + 1) rows.pop()
+  }
+  for (const a of loose) act(a, 1, root)
+  top.forEach(emit)
+  return { root, nodes: top, rows }
+}
+
+function rollUp(n: WbsNode, t: Record<string, CpmTimes>): void {
+  for (const c of n.children) rollUp(c, t)
+  for (const a of n.activities) {
+    const tm = t[a.id]
+    n.start = minD(n.start, tm?.earlyStart ?? null)
+    n.finish = maxD(n.finish, tm?.earlyFinish ?? null)
+    n.critical = n.critical || !!tm?.critical
+  }
+  for (const c of n.children) { n.start = minD(n.start, c.start); n.finish = maxD(n.finish, c.finish); n.critical = n.critical || c.critical }
+}
+
 /** WBS tree from source paths like "1.2.3 Foundations" (P6 short names joined by '.', leaf name after a space). */
 function buildSourceWbs(s: GeneratedSchedule, root: string, order: (a: PlanActivity, b: PlanActivity) => number, t: Record<string, CpmTimes>) {
   const top: WbsNode[] = []
@@ -192,11 +307,11 @@ function buildSourceWbs(s: GeneratedSchedule, root: string, order: (a: PlanActiv
       let n = byKey.get(key)
       if (!n) {
         const name = i === parts.length - 1 && m[2] ? m[2] : part
-        n = { code: `${root}.${key}`, name, level: i + 1, start: null, finish: null, critical: false, children: [], activities: [] }
+        n = { code: `${root}.${key}`, path: key, short: part, name, level: i + 1, start: null, finish: null, critical: false, children: [], activities: [] }
         byKey.set(key, n)
         if (parent) parent.children.push(n)
         else top.push(n)
-      }
+      } else if (i === parts.length - 1 && m[2] && n.name === part) n.name = m[2] // first met as the parent of another path
       parent = n
     })
     return parent
@@ -207,17 +322,7 @@ function buildSourceWbs(s: GeneratedSchedule, root: string, order: (a: PlanActiv
     if (n) n.activities.push(a)
     else loose.push(a)
   }
-  if (loose.length) top.push({ code: `${root}.UNASSIGNED`, name: 'No WBS', level: 1, start: null, finish: null, critical: false, children: [], activities: loose })
-  const roll = (n: WbsNode) => {
-    for (const c of n.children) roll(c)
-    for (const a of n.activities) {
-      const tm = t[a.id]
-      n.start = minD(n.start, tm?.earlyStart ?? null)
-      n.finish = maxD(n.finish, tm?.earlyFinish ?? null)
-      n.critical = n.critical || !!tm?.critical
-    }
-    for (const c of n.children) { n.start = minD(n.start, c.start); n.finish = maxD(n.finish, c.finish); n.critical = n.critical || c.critical }
-  }
-  top.forEach(roll)
+  if (loose.length) top.push({ code: `${root}.UNASSIGNED`, path: 'UNASSIGNED', short: 'UNASSIGNED', name: 'No WBS', level: 1, start: null, finish: null, critical: false, children: [], activities: loose })
+  top.forEach(n => rollUp(n, t))
   return { root, nodes: top, rows: emitRows(top, t) }
 }

@@ -67,6 +67,12 @@ describe.skipIf(!BASE)('schema migrations on a fresh database', () => {
     await db.saveScheduleWbs('s1', u.orgId, nodes)
     expect(await db.getScheduleWbs('s1', u.orgId)).toEqual(nodes)
     expect(await db.getScheduleWbs('s1', 'org_other')).toEqual([])
+    expect(await db.getScheduleWbsTree('s1', u.orgId)).toEqual({ project: null, nodes })
+    // With the project it sits under, which the lists of nodes never show as a node.
+    await db.saveScheduleWbs('s1', u.orgId, nodes, undefined, { code: 'P-U03', name: 'Harbor' })
+    expect(await db.getScheduleWbs('s1', u.orgId)).toEqual(nodes)
+    expect(await db.getScheduleWbsTree('s1', u.orgId)).toEqual({ project: { code: 'P-U03', name: 'Harbor' }, nodes })
+    expect(await db.getScheduleWbsTree('s1', 'org_other')).toEqual({ project: null, nodes: [] })
     await db.closePool()
   }, 60_000)
 })

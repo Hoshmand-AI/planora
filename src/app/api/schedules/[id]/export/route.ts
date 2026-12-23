@@ -9,6 +9,7 @@ import { KeptFileUnavailable } from '@/lib/storage/kept'
 import { streamed } from '@/lib/server/stream-response'
 import { basisFrom, loadScheduleData } from '@/lib/planning/service'
 import { uploadedToGenerated } from '@/lib/planning/uploaded'
+import { wbsText } from '@/lib/export/wbs'
 import { exportXer, exportXerFromOriginal, xerEditsFrom, xerUpdatesFrom } from '@/lib/export/xer'
 import { decodeXer, encodeXer } from '@/lib/parsers/xer-codec'
 import { buildIpmdarSpd, zipIpmdarSpd } from '@/lib/export/ipmdar-spd'
@@ -97,7 +98,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const prov = async (exceptions?: ReturnType<typeof exportExceptions>) => ({ ...await loadProvenance(auth.orgId, [{ schedule, analysis: data.analysis, editsApplied }], auth.settings.quality), exceptions })
   if (format === 'lookahead-xlsx') {
     if (!schedule.dataDate) return NextResponse.json({ error: 'This schedule has no data date, so a look-ahead cannot be built.' }, { status: 400 })
-    const rows = lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options)
+    const rows = lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options, wbsText(data.wbs, schedule.sourceType))
     const file = `${slug}-3-week-look-ahead.xlsx`
     const body = await exportLookaheadXlsx(rows, await prov(), { project: `${schedule.name} (${schedule.version})`, dataDate: schedule.dataDate, days: 21 }, marking)
     await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, editsInRunF9: editsApplied, activities: rows.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
@@ -115,7 +116,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     const wanted = req.nextUrl.searchParams.get('filter') || 'all'
     if (!Object.hasOwn(GANTT_FILTERS, wanted)) return NextResponse.json({ error: 'Unknown filter. Use all, critical or lookahead.' }, { status: 400 })
     // Drawn against the baseline the analysis resolved, the one the variance is measured against.
-    const pg = uploadedToGenerated(schedule, loaded.activities, data.relationships, data.cpm, data.analysis, scenarioEdits)
+    const pg = uploadedToGenerated(schedule, loaded.activities, data.relationships, data.cpm, data.analysis, scenarioEdits, { wbs: data.wbs })
     const file = `${slug}-gantt${wanted === 'all' ? '' : `-${wanted}`}.pdf`
     const { dcma } = await assessScheduleDcma({ schedule, activities: loaded.activities, relationships: loaded.relationships }, auth.orgId, auth.settings.quality)
     const body = Buffer.from(await exportUploadGantt(pg, `${schedule.name} (${schedule.version})`, data.analysis, { filter: wanted as GanttFilter, preparedBy: auth.name, marking, dcma }))
@@ -125,7 +126,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   // Resources and assignments from the stored file travel with the rebuilt XER and the MS Project XML.
   // (CSV and Excel do not write them; their export exception report says so.)
   const resources = await loadScheduleResources(schedule, auth.orgId, data.activities).catch(() => null)
-  const g = uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, data.analysis, scenarioEdits, { resources })
+  const g = uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, data.analysis, scenarioEdits, { resources, wbs: data.wbs })
   // IPMDAR Schedule Performance Dataset (src/lib/export/ipmdar-spd.ts): a ZIP of JSON tables. ?report=1
   // answers what could not be filled or was left out, as JSON, instead of the file.
   if (format === 'ipmdar') {
@@ -146,7 +147,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   // out (WBS summaries; level of effort outside MS Project XML), and the format's own limits.
   const original = format === 'xer' && schedule.sourceType === 'p6_xer' && req.nextUrl.searchParams.get('rebuild') !== '1' ? await getScheduleFile(schedule.id, auth.orgId).catch(e => { if (e instanceof KeptFileUnavailable) return undefined; throw e }) : undefined
   const exKey: ExportExceptionFormat = original ? 'xer-original' : format === 'xlsx-import' || format === 'xlsx-p6' || format === 'xml' || format === 'csv' ? format : format === 'xer' ? 'xer' : 'xlsx-p6'
-  const mspG = format === 'xml' ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, data.analysis, data.edits, { includeLoe: true, resources }) : null
+  const mspG = format === 'xml' ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, data.analysis, data.edits, { includeLoe: true, resources, wbs: data.wbs }) : null
   const exceptions = exportExceptions(mspG ?? g, exKey, {
     importReport: schedule.importExceptions ?? null, progressMode: mode,
     excluded: data.activities.filter(a => a.activityType === 'summary' || a.activityType === 'loe').map(a => ({ code: a.activityId, type: a.activityType === 'loe' ? 'loe' as const : 'summary' as const })),

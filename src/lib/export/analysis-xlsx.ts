@@ -169,7 +169,7 @@ const STATUS = { not_started: 'Not Started', in_progress: 'In Progress', complet
  * Activities in progress, or starting within `days` calendar days of the data date (inclusive), by
  * start date. Predecessors are "CODE TYPE±lag (status)"; a lag in "ed" runs around the clock.
  */
-export function lookaheadRows(activities: Activity[], relationships: Relationship[], dataDate: string, days = 21, options?: ScheduleOptions | null): LookaheadRow[] {
+export function lookaheadRows(activities: Activity[], relationships: Relationship[], dataDate: string, days = 21, options?: ScheduleOptions | null, wbsOf: (a: Activity) => string = a => a.wbs || ''): LookaheadRow[] {
   const end = new Date(Date.parse(dataDate.slice(0, 10)) + days * 86_400_000).toISOString().slice(0, 10)
   const byId = new Map(activities.map(a => [a.id, a]))
   const preds = new Map<string, Relationship[]>()
@@ -179,7 +179,7 @@ export function lookaheadRows(activities: Activity[], relationships: Relationshi
     .filter(a => !!a.actualStart || a.status === 'in_progress' || (!!a.earlyStart && a.earlyStart.slice(0, 10) <= end))
     .sort((x, y) => (x.actualStart || x.earlyStart || '').localeCompare(y.actualStart || y.earlyStart || '') || x.activityId.localeCompare(y.activityId))
     .map(a => ({
-      code: a.activityId, name: a.name, wbs: a.wbs || '', status: a.actualStart ? STATUS.in_progress : STATUS[a.status] ?? STATUS.not_started,
+      code: a.activityId, name: a.name, wbs: wbsOf(a), status: a.actualStart ? STATUS.in_progress : STATUS[a.status] ?? STATUS.not_started,
       start: a.actualStart || a.earlyStart, finish: a.earlyFinish, duration: a.duration,
       remaining: a.actualStart || a.status === 'in_progress' ? a.remainingDuration : a.duration,
       totalFloat: a.totalFloat, critical: isCriticalBy(a, options),
@@ -198,7 +198,7 @@ export async function exportLookaheadXlsx(rows: LookaheadRow[], prov: Provenance
   const days = meta.days ?? 21
   const end = new Date(Date.parse(meta.dataDate) + days * 86_400_000).toISOString().slice(0, 10)
   const ws = addAnalysisSheet(wb, `${days / 7}-Week Look-Ahead`, [
-    { header: 'Activity ID', key: 'code', width: 14 }, { header: 'Activity Name', key: 'name', width: 48 }, { header: 'WBS', key: 'wbs', width: 22 },
+    { header: 'Activity ID', key: 'code', width: 14 }, { header: 'Activity Name', key: 'name', width: 48 }, { header: 'WBS', key: 'wbs', width: 40 },
     { header: 'Status', key: 'status', width: 12 }, { header: 'Start', key: 'start', date: true }, { header: 'Finish', key: 'finish', date: true },
     { header: 'Original Duration (wd)', key: 'duration', width: 11 }, { header: 'Remaining Duration (wd)', key: 'remaining', width: 11 },
     { header: 'Total Float (wd)', key: 'totalFloat', width: 10 }, { header: 'Critical', key: 'critical', width: 8 },

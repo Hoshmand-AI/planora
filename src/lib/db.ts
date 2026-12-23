@@ -1,7 +1,7 @@
 import { Pool } from 'pg'
 import { DC_SAMPLE_KEY, isSampleKey, uploadsUsed } from '@/lib/planning/sample-key'
 import { MIGRATIONS, LATEST_MIGRATION, checksum } from './migrations'
-import type { Answer, GeneratedSchedule, LagCalendar, Question, ScheduleOptions, WbsNode, WorkCalendar } from '@/lib/planning/types'
+import type { Answer, GeneratedSchedule, LagCalendar, Question, ScheduleOptions, WbsNode, SourceWbs, WorkCalendar } from '@/lib/planning/types'
 import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { BaselineMeta } from '@/lib/analysis/baseline'
@@ -718,16 +718,25 @@ export async function createRelationships(rels: Relationship[], q?: Exec): Promi
     rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag, wholeOrNull(r.lagMinutes), r.lagCalendar ?? null]), q)
 }
 
+/** The project itself is kept as one more entry of the stored list, under an id no file uses. */
+const PROJECT_NODE = 'runf9:project'
 /** The file's work breakdown structure, kept beside the schedule (lists do not load it). */
-export async function saveScheduleWbs(scheduleId: string, orgId: string, nodes: WbsNode[], q?: Exec): Promise<void> {
+export async function saveScheduleWbs(scheduleId: string, orgId: string, nodes: WbsNode[], q?: Exec, project?: SourceWbs['project']): Promise<void> {
   if (!q) await initSchema()
   await (q ?? query)(`INSERT INTO schedule_wbs (schedule_id, org_id, nodes) VALUES ($1,$2,$3)
-    ON CONFLICT (schedule_id) DO UPDATE SET nodes=EXCLUDED.nodes WHERE schedule_wbs.org_id=EXCLUDED.org_id`, [scheduleId, orgId, JSON.stringify(nodes)])
+    ON CONFLICT (schedule_id) DO UPDATE SET nodes=EXCLUDED.nodes WHERE schedule_wbs.org_id=EXCLUDED.org_id`, [scheduleId, orgId, JSON.stringify([...(project ? [{ id: PROJECT_NODE, parentId: null, ...project, seq: -1 }] : []), ...nodes])])
 }
 export async function getScheduleWbs(scheduleId: string, orgId: string): Promise<WbsNode[]> {
   await initSchema()
   const res = await query('SELECT nodes FROM schedule_wbs WHERE schedule_id=$1 AND org_id=$2', [scheduleId, orgId])
-  return (res.rows[0]?.nodes as WbsNode[]) ?? []
+  return ((res.rows[0]?.nodes as WbsNode[]) ?? []).filter(n => n.id !== PROJECT_NODE)
+}
+/** The same nodes with the project they sit under (null for files that name none and older uploads). */
+export async function getScheduleWbsTree(scheduleId: string, orgId: string): Promise<SourceWbs> {
+  await initSchema()
+  const res = await query('SELECT nodes FROM schedule_wbs WHERE schedule_id=$1 AND org_id=$2', [scheduleId, orgId])
+  const all = (res.rows[0]?.nodes as WbsNode[]) ?? [], project = all.find(n => n.id === PROJECT_NODE)
+  return { project: project ? { code: project.code, name: project.name } : null, nodes: all.filter(n => n.id !== PROJECT_NODE) }
 }
 
 /* ─── Edits to uploaded schedules (override layer) and risk inputs ── */

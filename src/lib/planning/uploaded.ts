@@ -4,7 +4,7 @@
 
 import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
-import type { CanonicalCategory, CpmResult, GeneratedSchedule, Override, PlanActivity, PlanLink } from './types'
+import type { CanonicalCategory, CpmResult, GeneratedSchedule, Override, PlanActivity, PlanLink, SourceWbs } from './types'
 import type { AppliedEdit } from './uploaded-edits'
 import { phaseOf } from '@/lib/semantic/taxonomy'
 import { defaultCalendar } from './calendar'
@@ -37,11 +37,12 @@ export function editOverrides(edits: AppliedEdit[]): Map<string, Override[]> {
 
 /**
  * @param opts.resources resources and assignments read from the stored file (exports write them out)
+ * @param opts.wbs the file's WBS (getScheduleWbsTree); without it exports read the path text of each activity
  * @param opts.includeLoe keep level-of-effort activities and their relationships (flagged with
  *   `levelOfEffort`, which carries the file's dates). Only for exports that write them out (MS Project
  *   XML); the CPM, risk analysis and the other exports leave LOE out, as P6 does when scheduling.
  */
-export function uploadedToGenerated(s: Schedule, activities: Activity[], relationships: Relationship[], cpm: CpmResult | null, analysis: ScheduleAnalysis | null, edits: AppliedEdit[] = [], opts: { includeLoe?: boolean; resources?: ResourceData | null; assumeFinishOfCompleted?: boolean } = {}): GeneratedSchedule {
+export function uploadedToGenerated(s: Schedule, activities: Activity[], relationships: Relationship[], cpm: CpmResult | null, analysis: ScheduleAnalysis | null, edits: AppliedEdit[] = [], opts: { includeLoe?: boolean; resources?: ResourceData | null; assumeFinishOfCompleted?: boolean; wbs?: SourceWbs | null } = {}): GeneratedSchedule {
   const overrides = editOverrides(edits)
   const minute = isMinutePrecise(s.options)
   const calendars = s.calendars?.length ? s.calendars : [defaultCalendar()]
@@ -57,7 +58,7 @@ export function uploadedToGenerated(s: Schedule, activities: Activity[], relatio
       calendarId: a.calendarId && calendars.some(c => c.id === a.calendarId) ? a.calendarId : defaultCalendarId,
       category, phase: phaseOf(category),
       rationale: { summary: `From the uploaded file ${s.fileName}`, sources: [{ kind: 'file', label: s.fileName }], confidence: 'medium' },
-      wbs: a.wbs || undefined, status: a.status, percentComplete: a.percentComplete,
+      wbs: a.wbs || undefined, ...(a.wbsId ? { wbsId: a.wbsId } : {}), status: a.status, percentComplete: a.percentComplete,
       baselineStart: a.baselineStart, baselineFinish: a.baselineFinish,
       ...(a.suspendDate ? { suspendDate: a.suspendDate } : {}),
       ...(a.activityType === 'loe' ? { levelOfEffort: { start: a.actualStart || a.earlyStart, finish: a.actualFinish || a.earlyFinish } } : {}),
@@ -77,6 +78,8 @@ export function uploadedToGenerated(s: Schedule, activities: Activity[], relatio
     ...(s.options ? { options: s.options } : {}),
     mustFinishBy: analysis?.mustFinishBy || undefined,
     calendars, defaultCalendarId, activities: acts, links, assumptions: [], cpm: cpm || undefined,
+    // A plan published in RunF9 has no WBS of a file: exports number its phases themselves.
+    ...(s.sourceType === 'generated' ? {} : { sourceWbs: { code: opts.wbs?.project?.code || s.name || '', name: opts.wbs?.project?.name || null, nodes: opts.wbs?.nodes ?? [], ...(s.sourceType === 'ms_xml' ? { fullCodes: true } : {}) } }),
     ...(opts.resources ? { resources: bindAssignments(opts.resources, acts) } : {}),
   }
 }

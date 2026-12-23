@@ -153,7 +153,7 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
     }
     if (ev) section('Findings', findingsFor(ev, opts.sra), 14)
     section('Assumptions and open items', s.assumptions.filter(a => a.kind !== 'inferred').map(a => `${a.text}${a.bufferDays ? ` (+${a.bufferDays} work days)` : ''}`), 18)
-    const names = [projectName, ...s.activities.flatMap(a => [a.name, a.wbs ?? ''])].join(' ')
+    const names = [projectName, ...s.activities.flatMap(a => [a.name, a.wbs ?? '']), ...(s.sourceWbs?.nodes ?? []).map(n => n.name)].join(' ')
     section('Notes', [...(leavesOut(names, pdfSafe(names)) ? [LEFT_OUT] : []), ...(s.notes || [])], 10)
     if (opts.facts) shared = { page: p, top: y - 44 }
     else footer(p, pageNo)
@@ -249,7 +249,16 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
       ? [r.code, r.name, '', fmtDate(r.node!.start), fmtDate(r.node!.finish), '']
       : [a!.code, a!.name, a!.type === 'milestone' ? '0' : String(num2(a!.duration)), `${fmtDate(barStart(a!))}${a!.actualStart ? ' A' : ''}`, `${fmtDate(barFinish(a!))}${a!.actualFinish ? ' A' : ''}`, isDone(a!) ? '' : tm ? String(num2(tm.totalFloat)) : '']
     let x = M
+    // A band's code runs on past the ID column, and its name follows it, so neither is cut to the column's width.
+    const nameEnd = M + COLS[0].w + COLS[1].w - 5
+    if (isWbs) {
+      const code = fit(r.code, f, 6.8, (nameEnd - M) * 0.6)
+      pg.drawText(code, { x: M + 3, y, size: 6.8, font: f, color: rgb(0.15, 0.15, 0.15) })
+      const at = Math.max(M + COLS[0].w + 3 + (lvl - 1) * 8, M + 3 + f.widthOfTextAtSize(code, 6.8) + 8)
+      pg.drawText(fit(r.name, f, 6.8, nameEnd - at), { x: at, y, size: 6.8, font: f, color: rgb(0.15, 0.15, 0.15) })
+    }
     COLS.forEach((c, i) => {
+      if (isWbs && i < 2) { x += c.w; return }
       const indent = i === 1 ? (lvl - 1) * 8 : 0
       const color = !isWbs && tm?.critical && i === 5 ? CRIT : rgb(0.15, 0.15, 0.15)
       pg.drawText(fit(vals[i], f, 6.8, c.w - 5 - indent), { x: x + 3 + indent, y, size: 6.8, font: f, color })

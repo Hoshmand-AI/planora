@@ -132,6 +132,8 @@ export function exportXer(s: GeneratedSchedule, projectName: string, opts: { exp
   const today = now.toISOString().slice(0, 10)
   const t = s.cpm?.times || {}
   const { root, nodes, rows } = buildWbs(s, projectName)
+  // P6 names the top WBS node after the project ID. A rebuilt upload keeps the ID and name its file gave the project.
+  const projectId = projShortName(s.sourceWbs?.code || opts.projectShortName || projectName)
   const lines: string[] = []
   const table = (name: string, fields: string[], data: (string | number)[][]) => {
     lines.push(`%T\t${name}`, `%F\t${fields.join('\t')}`)
@@ -160,7 +162,7 @@ export function exportXer(s: GeneratedSchedule, projectName: string, opts: { exp
   const critical = o?.criticalRule
 
   table('PROJECT', ['proj_id', 'fy_start_month_num', 'rsrc_self_add_flag', 'allow_complete_flag', 'rsrc_multi_assign_flag', 'checkout_flag', 'project_flag', 'step_complete_flag', 'cost_qty_recalc_flag', 'batch_sum_flag', 'name_sep_char', 'def_complete_pct_type', 'proj_short_name', 'acct_id', 'orig_proj_id', 'source_proj_id', 'base_type_id', 'clndr_id', 'sum_base_proj_id', 'task_code_base', 'task_code_step', 'priority_num', 'wbs_max_sum_level', 'strgy_priority_num', 'last_checksum', 'critical_drtn_hr_cnt', 'def_cost_per_qty', 'last_recalc_date', 'plan_start_date', 'plan_end_date', 'scd_end_date', 'add_date', 'last_tasksum_date', 'fcst_start_date', 'def_duration_type', 'task_code_prefix', 'guid', 'def_qty_type', 'add_by_name', 'web_local_root_path', 'proj_url', 'def_rate_type', 'add_act_remain_flag', 'act_this_per_link_flag', 'def_task_type', 'act_pct_link_flag', 'critical_path_type', 'task_code_prefix_flag', 'def_rollup_dates_flag', 'use_project_baseline_flag', 'rem_target_link_flag', 'reset_planned_flag', 'allow_neg_act_flag', 'sum_assign_level', 'last_fin_dates_id', 'last_baseline_update_date', 'cr_external_key', 'apply_actuals_date', 'location_id', 'loaded_scope_level', 'export_flag', 'new_fin_dates_id', 'baselines_to_export', 'baseline_names_to_export', 'next_data_date', 'close_period_flag', 'sum_refresh_date', 'trsrcsum_loaded'],
-    [[PROJ, 1, 'Y', 'Y', 'Y', 'N', 'Y', 'N', 'N', 'Y', '.', 'CP_Drtn', projShortName(opts.projectShortName || projectName), '', '', '', '', calId.get(s.defaultCalendarId)!, '', 1000, 10, 10, 2, 500, '', critical?.kind === 'float' ? critical.maxHours : 0, 0,
+    [[PROJ, 1, 'Y', 'Y', 'Y', 'N', 'Y', 'N', 'N', 'Y', '.', 'CP_Drtn', projectId, '', '', '', '', calId.get(s.defaultCalendarId)!, '', 1000, 10, 10, 2, 500, '', critical?.kind === 'float' ? critical.maxHours : 0, 0,
       // last_recalc_date = data date; plan_end_date = P6 "Must Finish By" (the required finish, so float after F9 matches); scd_end_date = forecast
       dataDate, projectStart, mustFinish, lastFinish ? xerDate(lastFinish) : dt(s.cpm?.projectFinish, finishTime(hoursOf())), dt(today, '00:00'), '', '', 'DT_FixedDUR2', 'A', '', 'QT_Hour', xerText(opts.exportedBy || 'RunF9'), '', '', 'COST_PER_QTY', 'Y', 'Y', 'TT_Task', 'N', critical?.kind === 'longest_path' ? 'CT_DrivPath' : 'CT_TotFloat', 'Y', 'Y', 'Y', 'Y', 'N', 'N', 'SL_Taskrsrc', '', '', '', '', '', 7, 'Y', '', '', '', dataDate, 'N', '', 'N']])
 
@@ -175,11 +177,11 @@ export function exportXer(s: GeneratedSchedule, projectName: string, opts: { exp
   const wbsRows: (string | number)[][] = []
   let nextWbs = 1000
   const projNode = nextWbs++
-  wbsRows.push([projNode, PROJ, '', 1, 1, 'Y', 'N', 'WS_Open', root, xerText(projectName), '', ''])
+  wbsRows.push([projNode, PROJ, '', 1, 1, 'Y', 'N', 'WS_Open', s.sourceWbs ? projectId : root, xerText(s.sourceWbs?.name || projectName), '', ''])
   const addNode = (n: (typeof nodes)[number], parent: number, seq: number) => {
     const id = nextWbs++
     wbsId.set(n.code, id)
-    wbsRows.push([id, PROJ, '', seq, 1, 'N', 'N', 'WS_Open', n.code.split('.').pop()!, n.name, '', parent])
+    wbsRows.push([id, PROJ, '', seq, 1, 'N', 'N', 'WS_Open', n.short, n.name, '', parent])
     n.children.forEach((c, i) => addNode(c, id, (i + 1) * 10))
   }
   nodes.forEach((n, i) => addNode(n, projNode, (i + 1) * 10))

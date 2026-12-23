@@ -18,6 +18,7 @@ vi.mock('@/lib/db', async importOriginal => ({
   getActivities: async () => publishedNetwork(db.g, 'pub').activities,
   getRelationships: async () => publishedNetwork(db.g, 'pub').relationships,
   getScheduleSeries: async () => [],
+  getScheduleWbsTree: async () => ({ project: null, nodes: [] }),
   updateScheduleAnalysis: async (_id: string, _org: string, a: { analysis: Schedule['analysis'] }) => { db.schedule = { ...db.schedule, analysis: JSON.parse(JSON.stringify(a.analysis)) } },
 }))
 
