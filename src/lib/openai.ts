@@ -1,3 +1,4 @@
+import { pathSettingFinish } from '@/lib/analysis/daily-brief'
 import { finishFacts, finishPosition, finishRows, measuredName } from '@/lib/analysis/finish-position'
 import { Activity, Relationship, Schedule } from '@/lib/db'
 import { chat, llmStatus, AiRefusalError, AiQuotaError, RestrictedDataError } from '@/lib/llm/provider'
@@ -100,10 +101,8 @@ function askFacts({ schedule, activities, dcma, ...context }: ScheduleContext) {
   const dates = (a: Activity) => held(a) ?? { start: a.actualStart || a.earlyStart, finish: a.actualFinish || a.earlyFinish }
 
   // The path that sets the finish. Work before a constraint that holds it later than its logic has float: it drives nothing.
-  const ids = an?.drivingPath?.ids.length ? an.drivingPath.ids : an?.longestPath ?? []
-  const holds = new Set((an?.drivingPath?.constraints ?? []).filter(c => c.effect === 'later').map(c => c.id))
-  const from = ids.reduce((at, id, i) => (holds.has(id) ? i : at), 0)
-  const driving = ids.slice(from).map(id => byId.get(id)).filter((a): a is Activity => !!a && open(a))
+  const ids = an?.drivingPath?.ids.length ? pathSettingFinish(an.drivingPath) : an?.longestPath ?? []
+  const driving = ids.map(id => byId.get(id)).filter((a): a is Activity => !!a && open(a))
 
   const milestones = activities.filter(a => a.activityType === 'milestone' && a.baselineFinish)
     .map(a => ({ a, finish: dates(a).finish })).filter((m): m is { a: Activity; finish: string } => !!m.finish)
