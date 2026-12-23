@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'crypto'
 import { NextRequest } from 'next/server'
-import { mkdtempSync, readdirSync } from 'fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { dataCenterSeries } from '@/lib/planning/sample-datacenter'
@@ -200,9 +200,10 @@ describe.skipIf(!URL_)('help on Postgres', () => {
     const event = { id: 'e1', action: 'schedule.upload', at: '', targetType: 'schedule', targetId: two, detail: { name: 'Quay' }, actorEmail: null }
     const digestTo = async () => {
       await db.query('UPDATE brief_subscriptions SET last_sent_on=NULL WHERE org_id=$1', [C])
-      const before = readdirSync(OUTBOX).length
+      const before = new Set(readdirSync(OUTBOX))
       await digest.sendDueBriefs(new Date('2026-12-23T23:00:00Z'), 'https://runf9.test')
-      return readdirSync(OUTBOX).length - before
+      // The job covers every firm in the database, and another suite may have left one with a brief due: count this member's.
+      return readdirSync(OUTBOX).filter(f => !before.has(f) && JSON.parse(readFileSync(join(OUTBOX, f), 'utf8')).to === `${C}@firm.test`).length
     }
     await db.query('UPDATE users SET beta_access_at=NOW() WHERE org_id=$1', [C]) // the morning email goes to members with access
     expect(await guard()).toEqual([null, null, null])
