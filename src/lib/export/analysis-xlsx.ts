@@ -205,6 +205,7 @@ export async function exportLookaheadXlsx(rows: LookaheadRow[], prov: Provenance
   ws.getColumn(11).alignment = { wrapText: true, vertical: 'top' }
   ws.getRow(1).alignment = { wrapText: false }
   ws.getRow(2).alignment = { vertical: 'middle', wrapText: true }
+  ws.getRow(2).height = 46
   printSetup(ws, 2)
   // The schedule first: this sheet is printed for the field. Where it came from is on the last one.
   addProvenance(wb, prov, `${days / 7}-week look-ahead — ${meta.project}`)

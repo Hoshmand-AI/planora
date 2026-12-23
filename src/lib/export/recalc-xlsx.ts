@@ -50,13 +50,13 @@ const COLUMNS: AnalysisColumn[] = [
   { header: 'Calendar', key: 'calendar', width: 28 }, { header: 'Constraint', key: 'constraint', width: 18 },
 ]
 
-export async function exportRecalcXlsx(rc: Recalc, activities: Activity[], schedule: Pick<Schedule, 'name' | 'version' | 'calendars' | 'defaultCalendarId'>, prov: Provenance, marking?: ExportMarking | null): Promise<Buffer> {
+export async function exportRecalcXlsx(rc: Recalc | null, activities: Activity[], schedule: Pick<Schedule, 'name' | 'version' | 'calendars' | 'defaultCalendarId'>, prov: Provenance, marking?: ExportMarking | null): Promise<Buffer> {
   const wb: ExcelJSType.Workbook = new ExcelJS.Workbook()
-  const rows = recalcRows(rc, activities, schedule)
+  const rows = rc ? recalcRows(rc, activities, schedule) : []
   addAnalysisSheet(wb, 'File vs RunF9', COLUMNS, rows as unknown as Record<string, unknown>[])
-  const short = rows.length < rc.differing
+  const short = !!rc && rows.length < rc.differing
   addAnalysisSheet(wb, 'Notes', [{ header: 'Note', key: 'n', width: 140 }], [
-    `${rc.differing} of ${rc.compared} open activities differ from the file by more than 1 day in early or late dates or total float${short ? `; this upload kept ${rows.length} of them. Upload the file again to list all` : '; all are listed'}, largest difference first.`,
+    !rc ? 'The file carried no calculated dates of its own, so RunF9 scheduled it from logic and there is nothing to compare.' : `${rc.differing} of ${rc.compared} open activities differ from the file by more than 1 day in early or late dates or total float${short ? `; this upload kept ${rows.length} of them. Upload the file again to list all` : '; all are listed'}, largest difference first.`,
     'Differences are RunF9 minus the file: + means later, or more float. cd = calendar days, wd = work days of the activity\'s calendar.',
     'Usual reasons: the file was not rescheduled (F9) before export, another out-of-sequence progress option, a constraint or calendar that differs, or a required finish the file\'s float is measured against.',
   ].map(n => ({ n })))

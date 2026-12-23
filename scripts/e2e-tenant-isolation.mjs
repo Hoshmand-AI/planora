@@ -362,7 +362,7 @@ async function main() {
   await b('apply recovery to plan', i => ['POST', `/api/plans/${i.PA}/recover`, { optionId: 'workweek' }])
   await b('AI follow-up questions on plan', i => ['POST', `/api/plans/${i.PA}/suggest`, {}])
   await b('plan risk analysis', i => ['GET', `/api/plans/${i.PA}/risk`])
-  for (const f of ['xer', 'xml', 'pdf', 'csv', 'md', 'xlsx-p6']) await b(`plan export ${f}`, i => ['GET', `/api/plans/${i.PA}/export?format=${f}`])
+  for (const f of ['xer', 'xml', 'pdf', 'csv', 'md', 'bos-pdf', 'docx', 'xlsx-p6']) await b(`plan export ${f}`, i => ['GET', `/api/plans/${i.PA}/export?format=${f}`])
   // Schedules (uploaded and published)
   for (const k of ['SA', 'SA2', 'PS']) {
     await b(`read schedule ${k} (?id=)`, i => ['GET', `/api/schedules?id=${i[k]}`])
@@ -428,6 +428,9 @@ async function main() {
   // AI conversations and reports
   await b('Ask AI history (?scheduleId=)', i => ['GET', `/api/ask?scheduleId=${i.SA2}`])
   await b('Ask AI about A schedule', i => ['POST', '/api/ask', { question: 'What is the critical path?', scheduleId: i.SA2 }])
+  for (const f of ['pdf', 'recalc-xlsx']) await b(`export ${f} of A schedule`, i => ['GET', `/api/schedules/${i.SA2}/export?format=${f}`])
+  await b('update package of A schedule', i => ['GET', `/api/schedules/${i.SA2}/package`])
+  await b('report file of A schedule', i => ['POST', `/api/schedules/${i.SA2}/report`, { reportType: 'qa_qc', content: 'x', seal: 'x', format: 'pdf' }])
   for (const t of ['executive_summary', 'critical_path', 'variance', 'qa_qc']) await b(`report ${t} on A schedule`, i => ['POST', '/api/reports', { reportType: t, scheduleId: i.SA2 }])
   await b('report on A published schedule', i => ['POST', '/api/reports', { reportType: 'executive_summary', scheduleId: i.PS, basis: 'scenario' }])
   // B's own objects referencing A's ids (must behave as if the id did not exist)

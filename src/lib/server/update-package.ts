@@ -20,9 +20,8 @@ import { exportUploadGantt } from '@/lib/export/upload-gantt'
 import { exportXer } from '@/lib/export/xer'
 import { zipFiles, type ZipEntry } from '@/lib/export/zip'
 import { encodeXer } from '@/lib/parsers/xer-codec'
-import { mostRestrictive, scheduleClassification } from './classification'
 import { entitlementsFor } from './entitlements'
-import { previousUpdate, ruleBasedReport } from './report-service'
+import { previousUpdate, reportClassification, ruleBasedReport } from './report-service'
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
 const slugOf = (s: string) => s.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 80) || 'schedule'
@@ -33,9 +32,7 @@ export interface UpdatePackage { zip: Buffer; fileName: string; files: PackageFi
 export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgName' | 'name' | 'settings' | 'plan'>, data: LoadedUpdate): Promise<UpdatePackage> {
   const { schedule, analysis } = data
   const prev = await previousUpdate(auth.orgId, schedule, 'submitted')
-  // Most restrictive of the two updates: the comparison and the narrative hold both.
-  const classes = await Promise.all([schedule.id, ...(prev ? [prev.schedule.id] : [])].map(id => scheduleClassification(id, auth.orgId).catch(() => 'classified' as const)))
-  const marking = exportMarking(mostRestrictive(...classes), { controlledBy: auth.orgName, poc: auth.name })
+  const marking = exportMarking(await reportClassification(auth.orgId, schedule), { controlledBy: auth.orgName, poc: auth.name })
   const slug = slugOf(`${schedule.name}-${schedule.version}`)
   const title = `${schedule.name} (${schedule.version})`
   const today = fmtDate(new Date().toISOString())

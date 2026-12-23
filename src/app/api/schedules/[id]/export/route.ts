@@ -101,11 +101,10 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
   }
   if (format === 'recalc-xlsx') {
-    const rc = data.analysis.recalc
-    if (!rc) return NextResponse.json({ error: 'The file carried no calculated dates, so there is nothing to compare with RunF9.' }, { status: 400 })
+    const rc = data.analysis.recalc ?? null
     const file = `${slug}-file-vs-runf9.xlsx`
     const body = await exportRecalcXlsx(rc, data.activities, schedule, await prov(), marking)
-    await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, activities: rc.samples.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
+    await audit({ action: 'schedule.export', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, format, file, basis, activities: rc?.samples.length ?? 0, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex') } })
     return new NextResponse(body as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${file}"` } })
   }
   if (!data.cpm) return NextResponse.json({ error: 'This schedule has no activity relationships to export as a network.' }, { status: 400 })

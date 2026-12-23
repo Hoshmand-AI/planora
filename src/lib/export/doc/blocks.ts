@@ -177,7 +177,7 @@ export function orientedSections(blocks: Block[]): { landscape: boolean; blocks:
 }
 
 /** Cells that are figures (numbers, signed days, percentages, money, a dash) read from the right. */
-const NUMERIC = /^(?:[+\-−]?\$?[\d,]+(?:\.\d+)?\s?%?|—|-|n\/a|)$/
+const NUMERIC = /^(?:[+\-−]?\$?[\d,]+(?:\.\d+)?\s?%?|—|-|n\/a|done|)$/
 export function numericColumns(t: Extract<Block, { kind: 'table' }>): boolean[] {
   return t.head.map((h, c) => {
     if (/^(#|id)$/i.test(plain(h)) && c === 0) return false

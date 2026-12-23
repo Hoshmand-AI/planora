@@ -40,7 +40,7 @@ export function RiskLookup({ curve, required, milestone }: { curve: RiskCurve; r
           <p className="mt-1 text-body text-warm-700" aria-live="polite">{chance == null ? 'Pick a date.' : <><span className="font-semibold text-ink tabular-nums">{chance === 0 ? 'Under 1%' : chance === 100 ? 'All' : `${chance}%`}</span> of runs finish by {fmtDate(date)}.</>}</p>
         </div>
       </div>
-      <p className="text-caption text-warm-600">{active.iterations.toLocaleString('en-US')} runs. With that many, the P80 date is known to within {fmtDate(active.p80Range[0])} to {fmtDate(active.p80Range[1])}.</p>
+      <p className="text-caption text-warm-600">{active.iterations.toLocaleString('en-US')} runs. {active.p80Range[0] === active.p80Range[1] ? 'More runs would not move the P80 date.' : `Another set of runs would put P80 between ${fmtDate(active.p80Range[0])} and ${fmtDate(active.p80Range[1])}, 95 times in 100.`}</p>
     </div>
   )
 }

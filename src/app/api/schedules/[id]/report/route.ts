@@ -5,8 +5,7 @@ import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { getScheduleById } from '@/lib/db'
-import { scheduleClassification } from '@/lib/server/classification'
-import { reportSealValid } from '@/lib/server/report-service'
+import { reportClassification, reportSealValid } from '@/lib/server/report-service'
 import { exportMarking } from '@/lib/export/markings'
 import { REPORT_TITLES } from '@/lib/export/reports'
 import { isDocumentFormat, preparedLine, renderDocument } from '@/lib/export/doc'
@@ -32,7 +31,7 @@ export const POST = api<{ id: string }>({ permission: 'read' }, async (req, { pa
   if (!reportSealValid({ orgId: auth.orgId, scheduleId: schedule.id, reportType, content }, seal)) return NextResponse.json({ error: 'This text is not a report RunF9 wrote for this schedule. Generate the report again.', code: 'report_seal' }, { status: 409 })
   const rl = await hit(`export:user:${auth.userId}`, LIMITS.exportsPerUser.limit, LIMITS.exportsPerUser.windowSec)
   if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
-  const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+  const classification = await reportClassification(auth.orgId, schedule)
   const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
   const doc = await renderDocument(format, content, { title: `${TITLES[reportType]} — ${schedule.name}`, marking, prepared: preparedLine(fmtDate(new Date().toISOString()), auth.name, auth.orgName) })
   const slug = `${schedule.name}-${schedule.version}-${reportType}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 100) || 'report'
