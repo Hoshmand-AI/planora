@@ -21,20 +21,15 @@ import { runSra } from '@/lib/planning/sra'
 import { loadFirmHistory } from '@/lib/planning/service'
 import type { ProjectType } from '@/lib/planning/types'
 import { loadPlanContext, planView } from '../context'
-import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
+import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
+import { markXer } from '@/lib/server/xer-marking'
 import { planClassification } from '@/lib/server/classification'
 import { attachment } from '@/lib/content-disposition'
 
-/** A marked XER that cannot carry its marking is refused with the reason, never sent unmarked. */
-const markXer: typeof markXerRaw = (text, marking) => {
-  try { return markXerRaw(text, marking) } catch (err) {
-    if (err instanceof XerMarkingError) throw new ApiError(409, err.message, 'xer_marking')
-    throw err
-  }
-}
-
-
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+const FORMATS = ['xer', 'xml', 'pdf', 'xlsx-p6', 'xlsx-import', 'csv', 'md', 'docx', 'bos-pdf'] as const
+const isFormat = (v: string): v is typeof FORMATS[number] => (FORMATS as readonly string[]).includes(v)
 
 /**
  * Download the schedule:
@@ -54,7 +49,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const g = plan.generated
   if (!g) return NextResponse.json({ error: 'Generate the schedule first.' }, { status: 400 })
   const format = req.nextUrl.searchParams.get('format') || 'md'
-  if (['xer', 'xml', 'pdf', 'xlsx-p6', 'xlsx-import', 'csv', 'md', 'docx', 'bos-pdf'].includes(format)) {
+  if (isFormat(format)) {
     requireFeature(ctx.plan, entitlementsFor(ctx.plan).exports.includes(format), `${format.toUpperCase()} export`)
   }
   const slug = plan.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'schedule'
@@ -76,6 +71,10 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     release: runf9Release(), generatedAt: new Date().toISOString(),
     settings: calculationSettings({ calendars: g.calendars, defaultCalendarId: g.defaultCalendarId }, { progressMode: g.cpm?.progressMode ?? 'retained', mustFinishBy: g.mustFinishBy ?? null, finishMilestone: null }, ctx.settings?.quality),
   })
+  if (!isFormat(format)) return NextResponse.json({ error: 'Unknown format. Use xer, xml, pdf, xlsx-p6, xlsx-import, csv, bos-pdf, docx or md.' }, { status: 400 })
+  // Counted before the file is built: a refused request does not cost the rendering.
+  const rl = await hit(`export:user:${ctx.userId}`, LIMITS.exportsPerUser.limit, LIMITS.exportsPerUser.windowSec)
+  if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   let body: string | Buffer | Uint8Array, type: string, file: string
   switch (format) {
     case 'xer':
@@ -99,11 +98,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
       const doc = await renderDocument(format === 'bos-pdf' ? 'pdf' : format, text, { title: `Basis of Schedule — ${plan.name}`, marking })
       body = doc.body; type = doc.type; file = `${slug}-basis-of-schedule.${doc.ext}`; break
     }
-    default:
-      return NextResponse.json({ error: 'Unknown format. Use xer, xml, pdf, xlsx-p6, xlsx-import, csv, bos-pdf, docx or md.' }, { status: 400 })
   }
-  const rl = await hit(`export:user:${ctx.userId}`, LIMITS.exportsPerUser.limit, LIMITS.exportsPerUser.windowSec)
-  if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   const exSummary = exceptions ? summarizeExceptions(exceptions) : null
   await audit({ action: 'plan.export', targetType: 'plan', targetId: plan.id, detail: { plan: plan.name, format, file, version: plan.version, activities: g.activities.length, marking: marking?.banner ?? null, sha256: createHash('sha256').update(body).digest('hex'), ...(exSummary ? { exportExceptions: { records: exceptions!.records.length, total: exSummary.total, losses: exSummary.losses } } : {}) } })
   return new NextResponse(body as BodyInit, { headers: { 'Content-Type': type, 'Content-Disposition': attachment(file), ...(exceptions ? { 'X-RunF9-Export-Exceptions': exceptionHeader(exceptions), 'X-Planora-Export-Exceptions': exceptionHeader(exceptions) } : {}) } })

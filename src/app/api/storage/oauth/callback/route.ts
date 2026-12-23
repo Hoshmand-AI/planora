@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import { api, ApiError } from '@/lib/server/api'
+import { appOrigin } from '@/lib/server/email'
 import { audit, auditQuietly } from '@/lib/server/audit'
 import { decrypt } from '@/lib/server/crypto'
 import { log } from '@/lib/server/log'
@@ -17,7 +18,7 @@ import { createMailbox, describeMailbox, MAIL_OAUTH_COOKIE, MAIL_SCOPE, MailboxE
 export const GET = api({ permission: 'org.manage' }, async (req, { auth }) => {
   const url = new URL(req.url)
   const back = (q: string) => {
-    const res = NextResponse.redirect(new URL(`/dashboard/org?${q}#cloud-storage`, url.origin), 303)
+    const res = NextResponse.redirect(new URL(`/dashboard/org?${q}#cloud-storage`, appOrigin(req)), 303)
     res.cookies.set(STORAGE_OAUTH_COOKIE, '', { path: '/api/storage/oauth', maxAge: 0 })
     return res
   }
@@ -25,7 +26,7 @@ export const GET = api({ permission: 'org.manage' }, async (req, { auth }) => {
   const mailCookie = req.cookies.get(MAIL_OAUTH_COOKIE)?.value
   if (mailCookie) {
     const done = (q: string) => {
-      const res = NextResponse.redirect(new URL(`/dashboard/documents?${q}`, url.origin), 303)
+      const res = NextResponse.redirect(new URL(`/dashboard/documents?${q}`, appOrigin(req)), 303)
       res.cookies.set(MAIL_OAUTH_COOKIE, '', { path: '/api/storage/oauth', maxAge: 0 })
       return res
     }

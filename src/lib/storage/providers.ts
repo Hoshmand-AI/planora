@@ -37,7 +37,8 @@ export interface ObjectEntry { key: string; size: number; modified: string | nul
 export interface Listing { folders: string[]; files: ObjectEntry[] }
 
 export class StorageError extends Error {
-  constructor(message: string, readonly status = 400) { super(message) }
+  /** `code` tells apart sign-in failures another feature words for itself (a project mailbox). */
+  constructor(message: string, readonly status = 400, readonly code?: 'signin_expired' | 'signin_off') { super(message) }
 }
 
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/
@@ -175,7 +176,8 @@ async function readLimited(res: Response, maxBytes: number): Promise<Buffer> {
   const parts: Buffer[] = []
   let total = 0
   for (;;) {
-    const { done, value } = await reader.read()
+    // The time limit also covers the body: a slow or dropped transfer is the storage's answer, not a fault here.
+    const { done, value } = await reader.read().catch(() => { throw new StorageError('Could not read the file from the storage service (timed out or connection lost).', 502) })
     if (done) break
     total += value.byteLength
     if (total > maxBytes) { await reader.cancel().catch(() => {}); throw new StorageError('The file is larger than the upload limit.', 413) }

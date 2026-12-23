@@ -21,8 +21,6 @@ export function parseRegisterKey(key: string): { workspaceId: string | null; pro
   if (m) return { workspaceId: m[1], projectKey: m[2] }
   return { workspaceId: null, projectKey: key.startsWith('schedule:') ? null : key }
 }
-/** The update series a subscription follows (the raw series key, used to find the latest upload). */
-export const seriesKey = (s: { id: string; projectKey?: string | null }) => s.projectKey || `schedule:${s.id}`
 
 const iso = (v: unknown) => (v ? new Date(String(v)).toISOString() : '')
 function rowToItem(r: Record<string, unknown>): RegisterItem & { closedAt: string | null; updatedAt: string } {

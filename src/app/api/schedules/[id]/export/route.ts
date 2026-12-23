@@ -16,7 +16,8 @@ import { buildIpmdarSpd, zipIpmdarSpd } from '@/lib/export/ipmdar-spd'
 import { exportMspXml } from '@/lib/export/msp-xml'
 import { exportScheduleCsv } from '@/lib/export/csv'
 import { exportImportXlsx, exportP6LayoutXlsx } from '@/lib/export/xlsx'
-import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
+import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
+import { markXer } from '@/lib/server/xer-marking'
 import { projectClassification, scheduleClassification } from '@/lib/server/classification'
 import { exportLookaheadXlsx, lookaheadRows } from '@/lib/export/analysis-xlsx'
 import { exportRecalcXlsx } from '@/lib/export/recalc-xlsx'
@@ -29,15 +30,6 @@ import { exportExceptions, type ExportExceptionFormat } from '@/lib/export/excep
 import { exceptionHeader, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { attachment } from '@/lib/content-disposition'
 import { projectIdOf } from '@/lib/project-id'
-
-/** A marked XER that cannot carry its marking is refused with the reason, never sent unmarked. */
-const markXer: typeof markXerRaw = (text, marking) => {
-  try { return markXerRaw(text, marking) } catch (err) {
-    if (err instanceof XerMarkingError) throw new ApiError(409, err.message, 'xer_marking')
-    throw err
-  }
-}
-
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -153,7 +145,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   // out (WBS summaries; level of effort outside MS Project XML), and the format's own limits.
   const original = format === 'xer' && schedule.sourceType === 'p6_xer' && req.nextUrl.searchParams.get('rebuild') !== '1' ? await getScheduleFile(schedule.id, auth.orgId).catch(e => { if (e instanceof KeptFileUnavailable) return undefined; throw e }) : undefined
   const exKey: ExportExceptionFormat = original ? 'xer-original' : format === 'xlsx-import' || format === 'xlsx-p6' || format === 'xml' || format === 'csv' ? format : format === 'xer' ? 'xer' : 'xlsx-p6'
-  const mspG = format === 'xml' ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, data.analysis, data.edits, { includeLoe: true, resources, wbs: data.wbs }) : null
+  const mspG = format === 'xml' ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, data.analysis, scenarioEdits, { includeLoe: true, resources, wbs: data.wbs }) : null
   const exceptions = exportExceptions(mspG ?? g, exKey, {
     importReport: schedule.importExceptions ?? null, progressMode: mode,
     excluded: data.activities.filter(a => a.activityType === 'summary' || a.activityType === 'loe').map(a => ({ code: a.activityId, type: a.activityType === 'loe' ? 'loe' as const : 'summary' as const })),

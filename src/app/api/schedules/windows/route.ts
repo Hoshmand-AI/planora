@@ -52,14 +52,14 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   const w = analyzeWindows(updates.map((d): WindowUpdate => ({ schedule: d.schedule, activities: d.activities, relationships: d.relationships, analysis: d.analysis })), { includeReissues })
   if (truncated) w.notes.unshift(`The series has ${total} uploads; the latest ${MAX_WINDOW_UPDATES} are analyzed.`)
   w.notes.unshift(...updates.map(d => basisWarning(basis, d.editsApplied, d.schedule.version)).filter((x): x is string => !!x))
+  // CUI markings apply when any upload of the project is CUI or classified (most restrictive wins).
+  const classification = format === 'json' ? null : await projectClassification(schedule.id, auth.orgId)
+  // A CSV cannot carry CUI markings: refused before the audit entry, which records what was sent.
+  if (format === 'csv' && isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
   await audit({ action: 'schedule.windows', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, updates: updates.length, format, basis } })
 
   const slug = `${projectIdOf(schedule)}-windows`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'windows'
-  // CUI markings apply when any upload of the project is CUI or classified (most restrictive wins).
-  const classification = format === 'json' ? null : await projectClassification(schedule.id, auth.orgId)
   if (format === 'csv') {
-    // A CSV cannot carry CUI markings.
-    if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
     const rows = windowsTableRows(w).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, WINDOWS_COLUMNS.find(c => c.key === k)?.date && typeof v === 'string' ? fmtDate(v) : v])))
     return streamed(exportCsv(rows, WINDOWS_COLUMNS), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}.csv`) } })
   }

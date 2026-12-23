@@ -108,4 +108,9 @@ describe('what a published schedule is measured against', () => {
     expect(carried[0][1]).toMatchObject({ id: 'v1', requiredFinish: '2029-06-01', finishMilestoneId: 'A900' })
     expect(r.data.schedule).toMatchObject({ version: 'Plan v3', requiredFinish: '2029-06-01' })
   })
+  it('a label still in use is not given again after an earlier version was deleted', async () => {
+    plan = stub(answers())
+    existing = [{ id: 'v2', planId: 'p1', version: 'Plan v2' }, { id: 'x', planId: 'p2', version: 'Plan v9' }]
+    expect((await publish()).data.schedule).toMatchObject({ version: 'Plan v3' })
+  })
 })

@@ -70,7 +70,7 @@ async function post(url: string, form: Record<string, string>, env: Env): Promis
   const data = await res.json().catch(() => ({})) as Record<string, unknown>
   if (!res.ok) {
     const code = String(data.error ?? res.status)
-    throw new StorageError(code === 'invalid_grant' ? 'The sign-in has expired or was revoked. Sign in again from Organization > Cloud storage.' : `The sign-in service refused the request (${code.slice(0, 60)}).`, code === 'invalid_grant' ? 403 : 502)
+    throw new StorageError(code === 'invalid_grant' ? 'The sign-in has expired or was revoked. Sign in again from Organization > Cloud storage.' : `The sign-in service refused the request (${code.slice(0, 60)}).`, code === 'invalid_grant' ? 403 : 502, code === 'invalid_grant' ? 'signin_expired' : undefined)
   }
   return data
 }
@@ -104,7 +104,7 @@ export async function finishOAuth(provider: 'azure' | 'gcp', code: string, verif
 
 async function refreshOAuth(provider: 'azure' | 'gcp', refreshToken: string, env: Env, scope?: string): Promise<{ accessToken: string; expiresIn: number; refreshToken?: string }> {
   const app = provider === 'azure' ? azureApp(env) : googleApp(env)
-  if (!app) throw new StorageError('Sign-in is no longer set up on this RunF9; reconnect this storage with a key.', 400)
+  if (!app) throw new StorageError('Sign-in is no longer set up on this RunF9; reconnect this storage with a key.', 400, 'signin_off')
   const d = await post(app.token, { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: app.clientId, client_secret: app.clientSecret, ...(provider === 'azure' ? { scope: scope || app.scope } : {}) }, env)
   if (typeof d.access_token !== 'string') throw new StorageError('The sign-in service did not return an access token.', 502)
   return { accessToken: d.access_token, expiresIn: Number(d.expires_in) || 3600, refreshToken: typeof d.refresh_token === 'string' ? d.refresh_token : undefined }

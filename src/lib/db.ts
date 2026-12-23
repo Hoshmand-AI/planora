@@ -235,7 +235,8 @@ export async function getUserById(id: string): Promise<User | undefined> {
 }
 
 /**
- * Creates an account (and, without orgId, a new organization it owns). `betaAccess` records how the
+ * Creates the user and, unless joining an existing organization (orgId, from an invitation), a new private
+ * organization for their firm, which they own. `betaAccess` records how the
  * account got private-beta access (see signup-policy.ts); without it the account can't sign in
  * while the instance is invite-only.
  */
@@ -828,13 +829,6 @@ export interface HistoryRow {
   actualFinish: string | null
 }
 
-/**
- * Activities from the firm's OWN past schedules, used to ground durations.
- * The org_id filter is the privacy boundary: competitors' data is never read.
- * Only uploads selectHistorySchedules accepts count (as-built, one per project, no RunF9 re-imports,
- * no third-party schedules), and none when the organization turned firm history off for its uploads.
- * Workspace walls apply too: a member never gets durations from a matter they are walled off from.
- */
 /** The uploads firm history may learn from (see getOrgHistory), for the org and the caller's workspace walls. */
 async function orgHistorySelection(orgId: string, excludeScheduleId?: string): Promise<HistorySelection> {
   await initSchema()
@@ -858,6 +852,13 @@ async function orgHistorySelection(orgId: string, excludeScheduleId?: string): P
   return selection
 }
 
+/**
+ * Activities from the firm's OWN past schedules, used to ground durations.
+ * The org_id filter is the privacy boundary: competitors' data is never read.
+ * Only uploads selectHistorySchedules accepts count (as-built, one per project, no RunF9 re-imports,
+ * no third-party schedules), and none when the organization turned firm history off for its uploads.
+ * Workspace walls apply too: a member never gets durations from a matter they are walled off from.
+ */
 export async function getOrgHistory(orgId: string, excludeScheduleId?: string): Promise<{ rows: HistoryRow[]; calendars: Record<string, WorkCalendar[]>; selection: HistorySelection }> {
   const selection = await orgHistorySelection(orgId, excludeScheduleId)
   if (!selection.included.length) return { rows: [], calendars: {}, selection }

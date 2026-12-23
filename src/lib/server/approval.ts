@@ -35,12 +35,6 @@ export interface ApprovalState {
 }
 
 /**
- * Whether the plan's current generated schedule carries an approving review by someone who did not
- * create, generate or edit it, and the latest review of that exact content is not a rejection. Reviews recorded
- * before fingerprints existed (no scheduleFingerprint) never count: they cannot prove which content
- * was reviewed.
- */
-/**
  * Everyone who shaped the plan's schedule: its creator, and whoever generated it, edited it, undid an
  * edit or applied a recovery option. None of them is an independent reviewer of it.
  */
@@ -50,6 +44,12 @@ export function scheduleAuthors(plan: Pick<Plan, 'userId'> & { audit?: Plan['aud
   return out
 }
 
+/**
+ * Whether the plan's current generated schedule carries an approving review by someone who did not
+ * create, generate or edit it, and the latest review of that exact content is not a rejection. Reviews recorded
+ * before fingerprints existed (no scheduleFingerprint) never count: they cannot prove which content
+ * was reviewed.
+ */
 export function approvalOfCurrentVersion(plan: Pick<Plan, 'generated' | 'reviews' | 'userId'> & { audit?: Plan['audit'] }): ApprovalState {
   const fp = scheduleFingerprint(plan.generated)
   const reviews = plan.reviews as FingerprintedReview[]

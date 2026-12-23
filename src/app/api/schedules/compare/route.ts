@@ -98,10 +98,12 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   // Say which network each side is: as submitted, or the scenario with its RunF9 edits.
   const basisNotes = [basisWarning(basis, b.editsApplied, b.schedule.version), basisWarning(basis, a.editsApplied, a.schedule.version)].filter((x): x is string => !!x)
   if (basisNotes.length) { comparison.warnings.unshift(...basisNotes); comparison.summary.unshift(...basisNotes) }
-  await audit({ action: 'schedule.compare', targetType: 'schedule', targetId: after.id, detail: { name: after.name, after: after.version, before: before.version, baseId: before.id, format, basis } })
-  const slug = `${projectIdOf(after)}-${before.version}-vs-${after.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'comparison'
   // CUI markings apply when either side's project is CUI or classified (most restrictive wins).
   const classification = mostRestrictive(...await Promise.all([after.id, before.id].map(id => projectClassification(id, auth.orgId))))
+  // A CSV cannot carry CUI markings: refused before the audit entry, which records what was sent.
+  if (format === 'csv' && isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
+  await audit({ action: 'schedule.compare', targetType: 'schedule', targetId: after.id, detail: { name: after.name, after: after.version, before: before.version, baseId: before.id, format, basis } })
+  const slug = `${projectIdOf(after)}-${before.version}-vs-${after.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'comparison'
   if (format === 'xlsx') {
     const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
     const prov = await loadProvenance(auth.orgId, [{ role: 'Earlier update', schedule: b.schedule, analysis: b.analysis, editsApplied: basis === 'scenario' ? b.editsApplied : 0 }, { role: 'Later update', schedule: a.schedule, analysis: a.analysis, editsApplied: basis === 'scenario' ? a.editsApplied : 0 }], auth.settings.quality)
@@ -109,8 +111,6 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': attachment(`${slug}.xlsx`) } })
   }
   if (format === 'csv') {
-    // A CSV cannot carry CUI markings: refused when the project is CUI or classified.
-    if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
     return streamed(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': attachment(`${slug}.csv`) } })
   }
   return streamedJson({ series: seriesOut, comparison, basis, kept, csv: !isRestrictedClassification(classification) })
