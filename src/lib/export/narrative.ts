@@ -118,7 +118,7 @@ export function basisOfSchedule(opts: {
   L.push(`## ${placeholders.length ? 7 : 6}. Critical (longest) path`, '')
   L.push('The chain of activities that drives the finish, from the first to the last. An activity on it can show a few days of float where it passes to work on another calendar (for example a calendar-day permit review ending on a weekend).', '')
   L.push('| ID | Activity | Duration | Start | Finish | Total float | Why this duration |', '|---|---|---|---|---|---|---|')
-  for (const a of critical) if (a) L.push(`| ${a.code} | ${esc(a.name)} | ${a.duration} | ${t[a.id]?.earlyStart ?? ''} | ${t[a.id]?.earlyFinish ?? ''} | ${t[a.id]?.totalFloat ?? ''} | ${esc(a.rationale.summary).slice(0, 220)} |`)
+  for (const a of critical) if (a) L.push(`| ${a.code} | ${esc(a.name)} | ${a.duration} | ${t[a.id]?.earlyStart ?? ''} | ${t[a.id]?.earlyFinish ?? ''} | ${t[a.id]?.totalFloat ?? ''} | ${esc(a.rationale.summary)} |`)
   L.push('')
 
   let n = placeholders.length ? 8 : 7

@@ -11,6 +11,7 @@ import {
 import { Robot, type RobotMood } from '@/components/Robot'
 import { MoreNumbers, type NumberRow } from '@/components/plan/MoreNumbers'
 import { FinishDistribution } from '@/components/FinishDistribution'
+import type { RiskCurve } from '@/lib/planning/risk-curve'
 import { RecoveryPanel } from '@/components/plan/RecoveryPanel'
 import { MoreMenu } from '@/components/MoreMenu'
 import { phaseLabelsFor } from '@/lib/export/wbs'
@@ -452,7 +453,9 @@ function ExportMenu({ id, primary = false }: { id: string; primary?: boolean }) 
           {item('csv', 'CSV activity table', 'Flat table with rationale and sources')}
           {group('Documents')}
           {item('pdf', 'PDF schedule report', 'Summary page + P6-style Gantt, 11×17')}
-          {item('md', 'Basis of Schedule narrative (.md)', 'Assumptions, sources, overrides, review')}
+          {item('bos-pdf', 'Basis of Schedule (PDF)', 'Assumptions, sources, critical path, review')}
+          {item('docx', 'Basis of Schedule (Word)', 'The same narrative, for editing')}
+          {item('md', 'Basis of Schedule (Markdown)', 'Plain text')}
         </div>
       )}
     </div>
@@ -970,6 +973,7 @@ interface Sra {
   percentiles: { p10: string; p50: string; p80: string; p90: string; mean: string }
   required?: { date: string; probability: number }
   histogram: { from: string; to: string; count: number }[]
+  curve?: RiskCurve
   criticality: { id: string; code: string; name: string; index: number }[]
   sensitivity: { id: string; code: string; name: string; correlation: number; criticality: number; basis: string }[]
   assumptions: string[]
@@ -1005,7 +1009,7 @@ function RiskPanel({ r, state, onRun: run }: { r: Sra | null; state: SraState; o
             ))}
           </dl>
           {r.warnings?.map((w, i) => <p key={i} role="note" className="text-caption text-status-attention border-l-2 border-status-attention pl-2">{w}</p>)}
-          <FinishDistribution histogram={r.histogram} iterations={r.iterations} required={r.required?.date} median={r.percentiles.p50} />
+          <FinishDistribution histogram={r.histogram} iterations={r.iterations} required={r.required?.date} median={r.percentiles.p50} curve={r.curve} />
           <div>
           {r.sensitivity.length > 0 && (
             <Disclosure title="What drives the risk" meta={`${r.sensitivity.length} activities`}>

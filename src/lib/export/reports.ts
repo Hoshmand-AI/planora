@@ -328,8 +328,10 @@ function variance(r: ReportInput): string[] {
     '', '_Days late vs contract: forecast (or actual) minus the milestone\'s constraint date, or the required finish for the finish milestone; + = late._', '',
     '## 3. Finish variance by top-level WBS', table(['WBS', 'Activities', 'Complete', 'Latest baseline finish', 'Latest forecast finish', 'Finish variance (cd)', 'Activities late', 'Worst activity'],
       wbsRollup(r).map(g => [g.wbs, g.n, g.done, d(g.bl), d(g.forecast), signed(g.v), g.late, g.worst && g.worst.v! > 0 ? `${g.worst.a.activityId} (${signed(g.worst.v)})` : '—'])), '',
-    `## 4. Activities finishing latest against baseline (all ${all.length} activities, by finish variance)`, table(['ID', 'Activity', 'WBS', 'BL start', 'Start', 'Start var (cd)', 'BL finish', 'Finish', 'Finish var (cd)', 'Float (wd)'],
-      all.map(x => [x.a.activityId, x.a.name, topWbs(x.a), d(x.a.baselineStart), d(x.s), signed(x.startVar), d(x.a.baselineFinish), d(x.f), signed(x.finishVar), open(x.a) ? x.a.totalFloat : 'done'])), '',
+    ...(withBl.length ? [`## 4. Activities finishing latest against baseline (all ${all.length} activities, by finish variance)`, table(['ID', 'Activity', 'WBS', 'BL start', 'Start', 'Start var (cd)', 'BL finish', 'Finish', 'Finish var (cd)', 'Float (wd)'],
+      all.map(x => [x.a.activityId, x.a.name, topWbs(x.a), d(x.a.baselineStart), d(x.s), signed(x.startVar), d(x.a.baselineFinish), d(x.f), signed(x.finishVar), open(x.a) ? x.a.totalFloat : 'done']))]
+      // Without a baseline every variance would be a dash: say so instead of listing every activity.
+      : ['## 4. Activities finishing latest against baseline', '_No activity has a baseline date, so there is no variance to list._']), '',
     '## 5. Change since the previous update',
     ...(c ? [
       `Compared with ${c.before.version} (data date ${d(c.before.dataDate)}).`, '',

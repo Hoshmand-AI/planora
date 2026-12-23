@@ -42,6 +42,7 @@
 // Finish On / Mandatory Finish / Finish On or After constraint is lifted in the simulation so the
 // date it would really be reached shows, not the constraint date).
 
+import { riskCurve, type RiskCurve } from './risk-curve'
 import type { GeneratedSchedule, PlanActivity, Answer } from './types'
 import { historyForPlan, type FirmHistory } from './history'
 import { runCpm } from './cpm'
@@ -57,6 +58,8 @@ export interface SraResult {
   seed: number
   deterministic: string
   percentiles: { p10: string; p50: string; p80: string; p90: string; mean: string }
+  /** The cumulative finish distribution (src/lib/planning/risk-curve.ts); absent on results stored before it */
+  curve?: RiskCurve
   required?: { date: string; probability: number }
   histogram: { from: string; to: string; count: number }[]
   criticality: { id: string; code: string; name: string; index: number }[]
@@ -92,6 +95,7 @@ export interface SraMilestoneResult {
   p80: string
   /** Share of iterations finishing on or before `required`; null without a date */
   probability: number | null
+  curve?: RiskCurve
 }
 export interface SraInputs {
   ranges?: SraRange[]
@@ -371,6 +375,7 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
       return {
         id: a.id, code: a.code, name: a.name, contract: !!m.contract, required: m.required, requiredSource: m.requiredSource ?? null,
         deterministic: det.times[a.id]?.earlyFinish ?? det.projectFinish, p50: qq(0.5), p80: qq(0.8),
+        curve: riskCurve(xs),
         probability: m.required ? xs.filter(f => f <= toDayNumber(m.required!)).length / xs.length : null,
       }
     }).sort((x, y) => Number(y.contract) - Number(x.contract))
@@ -387,6 +392,7 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
     seed,
     deterministic: s.cpm?.projectFinish || s.projectStart,
     percentiles: { p10: q(0.1), p50: q(0.5), p80: q(0.8), p90: q(0.9), mean },
+    curve: riskCurve(sorted),
     required: requiredDate ? { date: requiredDate, probability: finishes.filter(f => f <= toDayNumber(requiredDate)).length / budget } : undefined,
     histogram,
     criticality,
