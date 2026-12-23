@@ -45,6 +45,11 @@ describe('normal construction sequence', () => {
       ['Above-ceiling Rough-in', 'Metal stud framing'],
     ])).toEqual([])
   })
+  it('lets backfill follow the work it covers, and still flags digging after it', () => {
+    expect(net([['Foundation walls', 'Backfill'], ['Waterproof foundation walls', 'Backfill and compact'], ['Underslab plumbing', 'Backfill']])).toEqual([])
+    expect(net([['Foundation walls', 'Mass excavation']])).toHaveLength(1)
+    expect(net([['Foundation walls', 'Excavate and backfill']])).toHaveLength(1)
+  })
   it('still flags in-wall rough-in before the framing it goes into', () => {
     expect(net([['In-wall MEP Rough-in', 'Wall Framing']])).toHaveLength(1)
     expect(net([['Overhead and in-wall MEP Rough-in', 'Wall Framing']])).toHaveLength(1)

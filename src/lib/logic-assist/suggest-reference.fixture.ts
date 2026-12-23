@@ -273,6 +273,8 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       if (firm.has(`${P.cls.stage}>${S.cls.stage}`)) continue
       // Excavation shoring comes out before the backfill and slab shores after the cure; the name seldom says which it is.
       if (P.cls.shoringRemoval || S.cls.shoringRemoval) continue
+      // Backfill follows the foundations, walls and underslab work it covers, though it is earthwork; digging does not.
+      if (S.cls.stage === 'earthwork' && S.cls.terms.includes('backfill') && !S.cls.terms.some(t => /excavat/.test(t))) continue
       // Punch list work is listed before substantial completion and finished after it.
       if ((P.cls.stage === 'completion' && S.cls.stage === 'punch') || (P.cls.stage === 'punch' && S.cls.stage === 'completion')) continue
       // Overhead rough-in runs above the walls and usually goes in before they are framed; in-wall rough-in cannot.
