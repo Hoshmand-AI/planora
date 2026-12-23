@@ -404,11 +404,11 @@ export async function getScheduleById(id: string, orgId: string): Promise<Schedu
 /** The helpers that take `q` run inside the caller's transaction when given one (its schema is ready by then). */
 export async function createSchedule(s: Schedule, q?: Exec): Promise<Schedule> {
   if (!q) await initSchema()
-  await (q ?? query)(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id,version_typed,data_date_entered,schedule_options)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+  await (q ?? query)(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id,version_typed,data_date_entered,schedule_options,classification)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
     [s.id, s.userId, s.orgId, s.name, s.version, s.sourceType, s.fileName, s.uploadedAt, s.activityCount, s.relationshipCount, s.projectStart, s.projectFinish, s.dataDate, s.varianceDays, s.criticalCount, s.percentComplete,
       JSON.stringify(s.calendars), s.defaultCalendarId, JSON.stringify(s.warnings), s.planId, s.projectType, s.region, s.grossSqft,
-      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null, s.versionTyped ?? null, s.dataDateEntered ?? false, s.options ? JSON.stringify(s.options) : null])
+      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null, s.versionTyped ?? null, s.dataDateEntered ?? false, s.options ? JSON.stringify(s.options) : null, s.classification ?? null])
   return s
 }
 
@@ -575,15 +575,15 @@ export async function updateScheduleProfile(id: string, orgId: string, p: { proj
     [id, orgId, p.projectType ?? null, p.region ?? null, p.grossSqft ?? null, p.projectType !== undefined, p.region !== undefined, p.grossSqft !== undefined])
 }
 
-export async function deleteSchedule(id: string, orgId: string): Promise<boolean> {
+export async function deleteSchedule(id: string, orgId: string, q: Exec = query): Promise<boolean> {
   await initSchema()
   const ws = await workspaceScope('workspace_id', 3)
-  const res = await query(`DELETE FROM schedules WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
+  const res = await q(`DELETE FROM schedules WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
   if (!(res.rowCount ?? 0)) return false
-  await purgeOrphanSiteData(orgId)
+  await purgeOrphanSiteData(orgId, q)
   // A deleted upload is no longer the project's baseline or comparison schedule.
-  await query('UPDATE project_schedule_roles SET baseline_schedule_id=NULL WHERE org_id=$1 AND baseline_schedule_id=$2', [orgId, id])
-  await query('UPDATE project_schedule_roles SET comparison_schedule_id=NULL WHERE org_id=$1 AND comparison_schedule_id=$2', [orgId, id])
+  await q('UPDATE project_schedule_roles SET baseline_schedule_id=NULL WHERE org_id=$1 AND baseline_schedule_id=$2', [orgId, id])
+  await q('UPDATE project_schedule_roles SET comparison_schedule_id=NULL WHERE org_id=$1 AND comparison_schedule_id=$2', [orgId, id])
   return true
 }
 
@@ -591,15 +591,15 @@ export async function deleteSchedule(id: string, orgId: string): Promise<boolean
  * Site captures are filed under the project (see registerKey), not under one upload. When the project's last
  * upload is gone nothing could list or delete them any more, so they go with it: their photos and voice notes too.
  */
-export async function purgeOrphanSiteData(orgId: string): Promise<number> {
+export async function purgeOrphanSiteData(orgId: string, q: Exec = query): Promise<number> {
   const gone = `NOT EXISTS (
     SELECT 1 FROM schedules s WHERE s.org_id=$1 AND c.project_key =
       CASE WHEN s.project_key IS NULL OR s.project_key = '' THEN 'schedule:' || s.id
            WHEN s.workspace_id IS NOT NULL THEN 'ws:' || s.workspace_id || '|' || s.project_key
            ELSE s.project_key END)`
-  const res = await query(`DELETE FROM site_captures c WHERE c.org_id=$1 AND ${gone}`, [orgId])
+  const res = await q(`DELETE FROM site_captures c WHERE c.org_id=$1 AND ${gone}`, [orgId])
   // The drawings of the project's levels are filed the same way and go the same way.
-  await query(`DELETE FROM site_plans c WHERE c.org_id=$1 AND ${gone}`, [orgId])
+  await q(`DELETE FROM site_plans c WHERE c.org_id=$1 AND ${gone}`, [orgId])
   return res.rowCount ?? 0
 }
 
@@ -1008,10 +1008,10 @@ export async function savePlan(p: Plan): Promise<Plan> {
   return trackPlan(rowToPlan(res.rows[0]))
 }
 
-export async function deletePlan(id: string, orgId: string): Promise<boolean> {
+export async function deletePlan(id: string, orgId: string, q: Exec = query): Promise<boolean> {
   await initSchema()
   const ws = await workspaceScope('workspace_id', 3)
-  const res = await query(`DELETE FROM plans WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
+  const res = await q(`DELETE FROM plans WHERE id=$1 AND org_id=$2${ws.and}`, [id, orgId, ...ws.params])
   return (res.rowCount ?? 0) > 0
 }
 

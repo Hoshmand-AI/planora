@@ -107,7 +107,7 @@ export function HelpPanel({ data, page, pageName, onReadUpdates, onClose }: { da
     <div className="space-y-5">
       {sent ? (
         <div className="space-y-3">
-          <Alert tone="success">{sent.emailed ? 'Sent. Thank you.' : sent.restricted ? 'Saved in RunF9, thank you. The text was not emailed because it is controlled or was left on a controlled project.' : 'Saved, thank you.'}</Alert>
+          <Alert tone="success">{sent.emailed ? 'Sent. Thank you.' : sent.restricted ? 'Saved in RunF9, thank you. The text was not emailed because it is controlled or was left on a page that counts as controlled.' : 'Saved, thank you.'}</Alert>
           <Button variant="secondary" onClick={() => setSent(null)}>Write another</Button>
         </div>
       ) : (

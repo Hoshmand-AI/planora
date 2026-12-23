@@ -22,7 +22,7 @@ import { loadFirmHistory } from '@/lib/planning/service'
 import type { ProjectType } from '@/lib/planning/types'
 import { loadPlanContext, planView } from '../context'
 import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
-import { classificationFromAnswer } from '@/lib/server/classification'
+import { planClassification } from '@/lib/server/classification'
 
 /** A marked XER that cannot carry its marking is refused with the reason, never sent unmarked. */
 const markXer: typeof markXerRaw = (text, marking) => {
@@ -58,7 +58,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   }
   const slug = plan.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'schedule'
   // CUI / classified plans carry markings on every export; CSV cannot carry them and is refused.
-  const marking = exportMarking(classificationFromAnswer(plan.answers['security.classification']), { controlledBy: ctx.orgName, poc: ctx.name })
+  const marking = exportMarking(await planClassification(plan.id, ctx.orgId).catch(() => 'classified' as const), { controlledBy: ctx.orgName, poc: ctx.name })
   if (marking && format === 'csv') return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
   const teamNotes = Object.entries(plan.answers).filter(([id, a]) => id.startsWith('note.') && a.status === 'known').map(([, a]) => String(a.value))
 

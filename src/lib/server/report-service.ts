@@ -7,7 +7,6 @@
 import { createHmac } from 'crypto'
 import type { AuthContext } from '@/lib/auth'
 import { safeEqual } from './crypto'
-import { mostRestrictive, scheduleClassification } from './classification'
 import { getReviewState, getScheduleSeries } from '@/lib/db'
 import { basisLabel, loadScheduleData, loadSeriesUpdates, type ScheduleBasis } from '@/lib/planning/service'
 import { comparePair, type LoadedUpdate } from '@/lib/planning/compare-service'
@@ -32,18 +31,6 @@ export async function previousUpdate(orgId: string, schedule: LoadedUpdate['sche
   const idx = series.indexOf(self)
   const prev = pickDefaultBase(series, self) ?? (idx > 0 ? series[idx - 1] : undefined)
   return prev ? (await loadScheduleData(prev.id, orgId, { basis })) ?? null : null
-}
-
-/**
- * The classification a written report is marked with: the most restrictive of the project's uploads,
- * since the comparison and the windows analysis print activities of earlier updates. A failed look-up
- * counts as classified.
- */
-export async function reportClassification(orgId: string, schedule: Pick<LoadedUpdate['schedule'], 'id' | 'projectKey' | 'workspaceId'>) {
-  try {
-    const series = schedule.projectKey ? await getScheduleSeries(orgId, schedule.projectKey, schedule.workspaceId ?? null) : []
-    return mostRestrictive(...await Promise.all([...new Set([schedule.id, ...series.map(s => s.id)])].map(id => scheduleClassification(id, orgId))))
-  } catch { return 'classified' as const }
 }
 
 /** What several reports of one schedule have in common, worked out once (the monthly package writes three). */

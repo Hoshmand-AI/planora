@@ -149,6 +149,7 @@ return a `documents` object: `mode` (`model`, `passages_only`, `withheld_restric
 - RunF9 `POST`s JSON within seconds of the event and does not follow redirects.
 - After 20 consecutive failed deliveries the endpoint is disabled; re-enable it from the same screen.
 - "Send test" sends a `webhook.test` event.
+- For a project or plan marked CUI or classified, the event carries only the id: `detail` is `{ "withheld": "…" }`, without names or file names.
 
 | Event | When |
 |---|---|

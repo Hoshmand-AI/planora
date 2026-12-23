@@ -206,6 +206,7 @@ function Plan() {
     if (errs && Object.keys(errs).length) setError(Object.values(errs)[0])
     const issues = (data?.newDateIssues as { text: string }[] | undefined) || []
     if (issues.length) setDateAlerts(issues.map(i => i.text))
+    if (typeof data?.markingNote === 'string') setNotice(data.markingNote)
   }
   const saveAnswer = (qid: string, a: Partial<Answer> | null) => saveAnswers({ [qid]: a }, `answer:${qid}`)
   const generate = async (fresh = false) => {
@@ -224,7 +225,7 @@ function Plan() {
       // Make the published schedule the open project, so Overview and the other tabs work at once.
       await refreshSchedules().catch(() => {})
       if (data.schedule) { setSelectedSchedule(data.schedule as never); setPublishedId(String((data.schedule as { id: string }).id)) }
-      setNotice('Published. Overview, Quality, Schedule and Ask AI now work on this schedule; it is also the baseline for progress updates.')
+      setNotice(`Published. Overview, Quality, Schedule and Ask AI now work on this schedule; it is also the baseline for progress updates.${data.marking ? ` ${(data.marking as { note: string }).note}` : ''}`)
     }
   }
   const suggest = async () => {
@@ -234,8 +235,8 @@ function Plan() {
   const remove = async () => {
     if (!confirm('Delete this plan? This cannot be undone.')) return
     const res = await fetch(`/api/plans/${id}`, { method: 'DELETE' }).catch(() => null)
-    if (res?.ok) { router.push('/dashboard/plan'); return }
     const d = res ? await res.json().catch(() => ({})) : {}
+    if (res?.ok) { if (d.warning) alert(`Deleted. ${d.warning}`); router.push('/dashboard/plan'); return }
     setError(d.error || 'The plan was not deleted. Try again.')
   }
 

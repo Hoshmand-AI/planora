@@ -96,9 +96,10 @@ if (OUTBOX) {
   const sent = mails(since), all = JSON.stringify(sent)
   ok(sent.some(m => m.text.includes(`second float path. ${stamp}`) && m.text.includes(latest.name)), 'Ordinary feedback is emailed with its page and schedule')
   ok(!/bunker/i.test(all) && !all.includes(real.name), 'No email carries a CUI project\'s text or name')
+  // A schedule id that member cannot see reads like a deleted project: controlled, so the words stay in RunF9 too.
   const mine = sent.find(m => m.text.includes(`Whose schedule is this? ${stamp}`))
   ok(sent.find(m => m.text.includes(`second float path. ${stamp}`))?.replyTo === `help${stamp}@example.com`, 'Reply on a feedback email answers the member')
-  ok(mine && !mine.text.includes(latest.name) && !mine.text.includes('evil'), 'Another firm\'s schedule id names nothing')
+  ok(!mine && !all.includes('evil'), 'Another firm\'s schedule id names nothing and is not emailed')
 }
 r = await call('GET', '/api/platform/feedback')
 ok(r.status === 404, 'Members cannot read the operators\' list')

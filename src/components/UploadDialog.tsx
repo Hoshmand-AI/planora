@@ -22,6 +22,8 @@ import type { SeriesQuestion } from '@/lib/server/upload-series'
 interface Summary {
   activitiesImported: number; relationshipsImported: number; calendarsImported: number; classifiedPct: number; dataQuestions: number
   warnings: string[]; importExceptions?: ExceptionReport | null; updateOf?: { name: string } | null
+  /** Said when the upload took its project's security marking, or was given one the project does not have */
+  marking?: { note: string } | null
 }
 interface Questions {
   projects?: { id: string; name: string; activities: number | null; dataDate: string | null }[]
@@ -144,6 +146,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
               {s.updateOf && <div>Added to <span className="font-semibold text-ink">{s.updateOf.name}</span> as {done.version}.</div>}
               <div><span className="font-semibold text-ink">{s.activitiesImported.toLocaleString()}</span> activities, <span className="font-semibold text-ink">{s.relationshipsImported.toLocaleString()}</span> relationships, {s.calendarsImported} calendars imported.</div>
               <div>{s.classifiedPct}% of activities mapped to standard work categories.</div>
+              {s.marking && <div className="font-medium text-ink">{s.marking.note}</div>}
               {s.warnings.slice(0, 4).map((w, i) => <div key={i} className="text-warm-500">· {w}</div>)}
             </div>
           ) : <p role="status" className="text-body text-warm-700">The connection dropped, but the upload finished. It is open behind this window.</p>}
@@ -226,7 +229,8 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
           {!target && <div className="mb-4 empty:hidden"><WorkspaceSelect /></div>}
           <div className="mb-4">
             <label className="block text-caption font-semibold text-warm-600">Classification
-              <select name="classification" defaultValue="unclassified" className="mt-1.5 w-full bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700 font-normal">
+              <select name="classification" defaultValue="" className="mt-1.5 w-full bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700 font-normal">
+                <option value="">Not set: an update is marked like its project</option>
                 <option value="unclassified">Unclassified</option>
                 <option value="cui">CUI</option>
                 <option value="classified">Classified</option>

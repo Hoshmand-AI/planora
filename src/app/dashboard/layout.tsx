@@ -434,6 +434,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     if (!s || !confirm(`Delete "${s.name} (${s.version})"?\n\nThis removes the upload, its activities, the edits made in RunF9 and its analysis for everyone in your organization. It cannot be undone.`)) return
     const res = await fetch(`/api/schedules?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' }).catch(() => null)
     if (!res?.ok) { const d = res ? await res.json().catch(() => ({})) : {}; alert(d.error || 'The upload was not deleted. Try again.'); return }
+    const { warning } = await res.json().catch(() => ({}))
+    if (warning) alert(`Deleted. ${warning}`)
     setSelectedSchedule(null); setMetrics(null)
     await loadSchedules(false) // the address still names the upload that was just deleted
     router.push('/dashboard')
@@ -709,7 +711,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                               { label: 'Add a project record', onSelect: addRecord, icon: <FileText size={15} aria-hidden="true" />, className: 'md:hidden' },
                             ] : []),
                             ...(captureOn ? [{ label: 'New site capture', onSelect: addCapture, icon: <Camera size={15} aria-hidden="true" />, className: owns ? 'md:hidden' : '' }] : []),
-                            ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Analysis tools', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Wrench size={15} aria-hidden="true" /> }] : []),
+                            ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Analysis tools', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Wrench size={15} aria-hidden="true" /> }]
+                              : can('schedule.write') ? [{ label: 'Security marking', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Lock size={15} aria-hidden="true" /> }] : []),
                             ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Export', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}#export`), icon: <Download size={15} aria-hidden="true" />, className: 'md:hidden' }] : []),
                             { label: 'Account and settings', onSelect: () => setShowSettings(true), className: 'md:hidden' },
                             ...(owns ? [{ label: 'Delete this upload', onSelect: deleteUpload, icon: <Trash2 size={15} aria-hidden="true" />, danger: true }] : []),

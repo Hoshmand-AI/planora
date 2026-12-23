@@ -9,7 +9,7 @@ import { loadEvmSeries, loadScheduleEvm } from '@/lib/planning/evm-service'
 import { exportEvmXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
 import { exportMarking } from '@/lib/export/markings'
-import { scheduleClassification } from '@/lib/server/classification'
+import { projectClassification } from '@/lib/server/classification'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -39,7 +39,8 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     if (evm.status === 'not_available') return NextResponse.json({ error: `Earned value is not available: ${evm.missing.map(m => m.message).join(' ')}`, code: 'evm_not_available', missing: evm.missing }, { status: 409 })
     const trend = schedule.projectKey ? (await loadEvmSeries(auth.orgId, schedule, { basis })).series.points : null
     const prov = await loadProvenance(auth.orgId, [{ schedule, analysis: data.analysis, editsApplied: basis === 'scenario' ? data.editsApplied : 0 }], auth.settings.quality)
-    const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+    // The baseline measured against and the trend come from other uploads of the project.
+    const classification = await projectClassification(schedule.id, auth.orgId)
     const buf = await exportEvmXlsx(evm, prov, `${schedule.name} (${schedule.version})`, trend && trend.length > 1 ? trend : null, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
     const slug = `${schedule.name}-${schedule.version}-earned-value`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'earned-value'
     return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })

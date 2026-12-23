@@ -6,6 +6,10 @@ import { profileFrom } from '@/lib/planning/elicitation'
 import { publishBlockers } from '@/lib/planning/evaluation'
 import { publishedAnalysis, publishedNetwork, publishedTarget } from '@/lib/planning/published'
 import { approvalOfCurrentVersion } from '@/lib/server/approval'
+import { audit } from '@/lib/server/audit'
+import { classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, MARK_NAME, publishedMarking } from '@/lib/server/classification'
+import { WHERE_TO_MARK } from '@/lib/server/marking-carry'
+import { deploymentKind } from '@/lib/llm/provider'
 import { carryContractTarget } from '@/lib/server/contract-carry'
 import { loadPlanContext, planView } from '../context'
 
@@ -48,6 +52,13 @@ export const POST = api<{ id: string }>({ permission: 'plan.publish' }, async (r
       warnings: blockers,
     }, { status: 409 })
   }
+  // The new version is as controlled as the plan and the versions before it. A failed lookup stops the publish, as it does an upload.
+  const classification = await publishedMarking(plan.id, ctx.orgId, plan.answers['security.classification'])
+  const refusal = classifiedCloudRefusal(classification, deploymentKind())
+  if (refusal) {
+    await audit({ action: 'plan.classification_refused', targetType: 'plan', targetId: plan.id, detail: { plan: plan.name, requested: 'publish', reason: CLASSIFIED_CLOUD_CODE, deployment: deploymentKind() } })
+    return NextResponse.json({ error: `A schedule published from this plan is marked classified. ${refusal}`, code: CLASSIFIED_CLOUD_CODE }, { status: 409 })
+  }
   const existing = (await getSchedules(ctx.orgId)).filter(s => s.planId === plan.id)
   const scheduleId = uuid()
   const profile = profileFrom(plan.answers)
@@ -64,7 +75,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.publish' }, async (r
     calendars: g.calendars, defaultCalendarId: g.defaultCalendarId, warnings: [],
     planId: plan.id, projectType: profile.projectType ?? null, region: profile.state ?? null, grossSqft: profile.grossSqft ?? null,
     // The published schedule stays inside the plan's workspace (ethical wall).
-    workspaceId: plan.workspaceId ?? null,
+    workspaceId: plan.workspaceId ?? null, classification,
   })
   await createActivities(activities)
   await createRelationships(net.relationships)
@@ -72,7 +83,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.publish' }, async (r
   const before = existing.find(x => x.id === plan.scheduleId)
   if (before) Object.assign(schedule, await carryContractTarget(ctx.orgId, { ...before, ...publishedTarget(g, before) }, schedule))
   plan.scheduleId = scheduleId
-  plan.audit.push({ at: new Date().toISOString(), by: ctx.name, action: 'publish', detail: `${schedule.version} (${activities.length} activities)${blockers.length ? `. Published with confirmation despite: ${blockers.map(b => b.code === 'late' ? `forecast ${b.days} days late` : 'no matching template').join('; ')}` : ''}` })
+  plan.audit.push({ at: new Date().toISOString(), by: ctx.name, action: 'publish', detail: `${schedule.version} (${activities.length} activities)${classification ? `. Marked ${MARK_NAME[classification]}` : ''}${blockers.length ? `. Published with confirmation despite: ${blockers.map(b => b.code === 'late' ? `forecast ${b.days} days late` : 'no matching template').join('; ')}` : ''}` })
   const saved = await savePlan(plan)
-  return NextResponse.json({ ...(await planView(saved, ctx.orgId)), schedule })
+  return NextResponse.json({ ...(await planView(saved, ctx.orgId)), schedule, marking: classification ? { classification, note: `Marked ${MARK_NAME[classification]}, like ${classification === plan.answers['security.classification']?.value ? 'this plan' : 'the version published before it'}. An organization admin can lower it ${WHERE_TO_MARK.published}.` } : null })
 })

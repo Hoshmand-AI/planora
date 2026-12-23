@@ -5,6 +5,7 @@
 
 import { useApp } from '../layout'
 import { ScheduleTools } from '@/components/ScheduleTools'
+import { PublishedMarking } from '@/components/MarkingSelect'
 import { isSampleKey } from '@/lib/planning/sample-key'
 import { postJson } from '@/components/ui'
 import { EmptyState } from '@/components/EmptyState'
@@ -12,12 +13,13 @@ import { EmptyState } from '@/components/EmptyState'
 export default function ToolsPage() {
   const { selectedSchedule, metrics, can, openUpload, refreshSchedules, refreshMetrics } = useApp()
   if (!selectedSchedule || selectedSchedule.sourceType === 'generated') {
-    return (
+    return (<>
+      {selectedSchedule && can('schedule.write') && <div className="max-w-6xl mx-auto px-5 md:px-8 pt-6"><PublishedMarking key={selectedSchedule.id} scheduleId={selectedSchedule.id} classification={selectedSchedule.classification ?? null} onChanged={() => { refreshSchedules(); refreshMetrics() }} /></div>}
       <EmptyState title={selectedSchedule ? 'Analysis tools need an uploaded schedule' : 'Select a project to use the analysis tools'}
         action={can('schedule.write') ? { label: 'Upload a schedule', onClick: openUpload } : { label: 'Go to your projects', href: '/dashboard' }}>
         Compare updates, review edits made in RunF9, run what-if and recovery options and a schedule risk analysis.
       </EmptyState>
-    )
+    </>)
   }
   return (
     <div className="max-w-6xl mx-auto px-5 md:px-8 py-6">

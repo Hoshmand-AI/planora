@@ -29,6 +29,8 @@ function fakeQuery(sql: string, params: unknown[] = []) {
   const ok = (rows: Row[]) => Promise.resolve({ rows, rowCount: rows.length })
   if (!/^\s*SELECT/.test(sql) || /schedule_edits|schedule_files|COUNT\(/.test(sql)) return ok([])
   if (/AS member_of/.test(sql)) return ok([{ restricted: false, member_of: [], walled: [] }])
+  // The project's marking reads every upload filed under the schedule's project, itself included.
+  if (/security\.classification/.test(sql) && /JOIN schedules u/.test(sql)) { const s = schedules.find(x => x.id === params[0]); return ok(schedules.filter(u => s && params[1] === ORG && u.project_key === s.project_key).map(u => ({ own: u.classification, c: null }))) }
   if (/security\.classification/.test(sql) && /FROM schedules/.test(sql)) return ok(schedules.filter(s => s.id === params[0] && params[1] === ORG).map(s => ({ own: s.classification, c: null })))
   if (/FROM activities/.test(sql)) return ok(activities.filter(a => a.schedule_id === params[0]))
   if (/FROM relationships/.test(sql)) return ok(relationships.filter(r => r.schedule_id === params[0]))

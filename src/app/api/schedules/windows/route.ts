@@ -11,7 +11,7 @@ import { exportCsv } from '@/lib/export/csv'
 import { exportWindowsXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
 import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
-import { isRestrictedClassification, mostRestrictive, scheduleClassification } from '@/lib/server/classification'
+import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { fmtDate } from '@/lib/format'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -53,9 +53,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   await audit({ action: 'schedule.windows', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, updates: updates.length, format, basis } })
 
   const slug = `${schedule.name}-windows`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'windows'
-  // CUI markings apply when any update in the series is CUI or classified (most restrictive wins).
-  const classification = format === 'json' ? null
-    : mostRestrictive(...await Promise.all(updates.map(d => scheduleClassification(d.schedule.id, auth.orgId).catch(() => 'classified' as const))))
+  // CUI markings apply when any upload of the project is CUI or classified (most restrictive wins).
+  const classification = format === 'json' ? null : await projectClassification(schedule.id, auth.orgId)
   if (format === 'csv') {
     // A CSV cannot carry CUI markings.
     if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })

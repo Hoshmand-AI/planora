@@ -14,7 +14,6 @@ import { compileMinuteCalendar, MINUTES_PER_DAY } from '@/lib/planning/minute-ca
 import { criticalText, lagIsElapsed, num2 } from '@/lib/figures'
 import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
 import { EXACT_COLUMNS, EXACT_SHEET, exactSheetRows } from '@/lib/parsers/exact-sheet'
-import { isMinutePrecise } from '@/lib/planning/cpm-input'
 import { markFilledSheet, markingRows, type ExportMarking } from './markings'
 
 /**

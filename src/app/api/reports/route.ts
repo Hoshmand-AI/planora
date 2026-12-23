@@ -6,7 +6,7 @@ import { basisFrom, loadScheduleData } from '@/lib/planning/service'
 import { generateReport } from '@/lib/openai'
 import { REPORT_TITLES, type ReportType } from '@/lib/export/reports'
 import { exportMarking, markText } from '@/lib/export/markings'
-import { finishReport, loadReportData, reportClassification, sealReport } from '@/lib/server/report-service'
+import { finishReport, loadReportData, sealReport } from '@/lib/server/report-service'
 import { reportGrounding } from '@/lib/rag/answer'
 import { projectClassification, projectScope } from '@/lib/rag/scope'
 import { jsonObject } from '../json-body'
@@ -41,7 +41,7 @@ export const POST = api({ permission: 'ai.use' }, async (req, { auth }) => {
   const report = finishReport(grounded ? grounded.report : raw, data, basis)
 
   // CUI / classified schedules: banner and designation on the report itself.
-  const classification = await reportClassification(auth.orgId, schedule)
+  const classification = await projectClassification(schedule.id, auth.orgId)
   const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
 
   await audit({ action: 'schedule.report', targetType: 'schedule', targetId: schedule.id, detail: { schedule: schedule.name, reportType, basis, ...(grounded ? { projectDocuments: { mode: grounded.documents.mode, passages: grounded.documents.sources.length, flaggedExcluded: grounded.documents.flagged.length, citationsRemoved: grounded.documents.removedCitations } } : {}), editsApplied: basis === 'scenario' ? data.editsApplied : 0, sha256: evidence.provenance.sources[0]?.sha256 ?? null, release: evidence.provenance.release, marking: marking?.banner ?? null } })

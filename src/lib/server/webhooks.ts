@@ -21,6 +21,7 @@ import { isIP } from 'net'
 import { after } from 'next/server'
 import { initSchema, query } from '@/lib/db'
 import { decrypt, encrypt, randomToken } from './crypto'
+import { isRestrictedClassification, planClassification, projectClassification } from './classification'
 import { log, errorFields } from './log'
 import { airgapped, allowedHosts, egressProblem } from './egress'
 
@@ -199,13 +200,25 @@ export async function deliverToWebhook(h: Webhook & { secret: string }, orgId: s
   return r
 }
 
+/**
+ * What a customer's endpoint is told about a project marked CUI or classified: that it happened, to which id, and
+ * nothing that names the project or its file (as with email). A deleted item says how it was marked in its detail;
+ * a failed lookup counts as marked.
+ */
+export async function eventForWebhook(orgId: string, e: OutboundEvent): Promise<OutboundEvent> {
+  if (e.targetType !== 'schedule' && e.targetType !== 'plan') return e
+  const c = isRestrictedClassification(e.detail.marking as string | null) || !e.targetId ? e.detail.marking as string | null
+    : e.targetType === 'plan' ? await planClassification(e.targetId, orgId).catch(() => 'classified' as const) : await projectClassification(e.targetId, orgId)
+  return isRestrictedClassification(c) ? { ...e, detail: { withheld: 'This project is marked CUI or classified, so its details are only in RunF9.' } } : e
+}
+
 async function dispatchNow(orgId: string, events: OutboundEvent[]) {
   const wanted = events.filter(e => isWebhookEvent(e.action))
   if (wanted.length) {
     const hooks = (await query('SELECT * FROM webhooks WHERE org_id=$1 AND disabled_at IS NULL', [orgId])).rows
     for (const row of hooks) {
       const h = { ...rowToHook(row), secret: decrypt(String(row.secret_enc)) }
-      for (const e of wanted) if (h.events.includes(e.action as WebhookEvent)) await deliverToWebhook(h, orgId, e)
+      for (const e of wanted) if (h.events.includes(e.action as WebhookEvent)) await deliverToWebhook(h, orgId, await eventForWebhook(orgId, e))
     }
   }
   const alertUrl = process.env.RUNF9_ALERT_WEBHOOK_URL

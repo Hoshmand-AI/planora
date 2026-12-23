@@ -10,7 +10,7 @@ import { exportMarking, markText } from '@/lib/export/markings'
 import { sealReport } from '@/lib/server/report-service'
 import { isDocumentFormat, preparedLine, renderDocument } from '@/lib/export/doc'
 import { fmtDate } from '@/lib/format'
-import { scheduleClassification } from '@/lib/server/classification'
+import { projectClassification } from '@/lib/server/classification'
 import { exportTiaXlsx, tiaMarkdown, type TiaReportInput } from '@/lib/export/tia-report'
 import { tiaNarrativeWithAi } from '@/lib/export/tia-ai'
 
@@ -40,7 +40,7 @@ export const GET = api<{ id: string; eventId: string; runId: string }>({ permiss
   const rl = await hit(`export:user:${auth.userId}`, LIMITS.exportsPerUser.limit, LIMITS.exportsPerUser.windowSec)
   if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   const { schedule, event, run } = x
-  const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+  const classification = await projectClassification(schedule.id, auth.orgId)
   const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
   const prov = await loadProvenance(auth.orgId, [{ schedule, analysis: schedule.analysis ?? null, editsApplied: run.result.update.editsApplied }], auth.settings.quality)
   const input: TiaReportInput = { event, run, provenance: prov, notes: typeof run.inputs.acceptanceNote === 'string' ? [run.inputs.acceptanceNote] : [] }
@@ -60,7 +60,7 @@ export const POST = api<{ id: string; eventId: string; runId: string }>({ permis
   if (!x) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const { schedule, event, run } = x
   const narrative = await tiaNarrativeWithAi(run.result, event)
-  const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+  const classification = await projectClassification(schedule.id, auth.orgId)
   const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
   const prov = await loadProvenance(auth.orgId, [{ schedule, analysis: schedule.analysis ?? null, editsApplied: run.result.update.editsApplied }], auth.settings.quality)
   const content = markText(tiaMarkdown({ event, run, provenance: prov, narrative, notes: typeof run.inputs.acceptanceNote === 'string' ? [run.inputs.acceptanceNote] : [] }), marking)

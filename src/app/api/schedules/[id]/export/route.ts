@@ -16,8 +16,7 @@ import { exportMspXml } from '@/lib/export/msp-xml'
 import { exportScheduleCsv } from '@/lib/export/csv'
 import { exportImportXlsx, exportP6LayoutXlsx } from '@/lib/export/xlsx'
 import { CSV_CUI_REFUSAL, exportMarking, markXer as markXerRaw, XerMarkingError } from '@/lib/export/markings'
-import { scheduleClassification } from '@/lib/server/classification'
-import { reportClassification } from '@/lib/server/report-service'
+import { projectClassification, scheduleClassification } from '@/lib/server/classification'
 import { exportLookaheadXlsx, lookaheadRows } from '@/lib/export/analysis-xlsx'
 import { exportRecalcXlsx } from '@/lib/export/recalc-xlsx'
 import { exportUploadGantt } from '@/lib/export/upload-gantt'
@@ -92,7 +91,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   // CUI / classified uploads (or schedules built from such a plan) carry markings on every export.
   // The PDF Gantt draws the baseline of another upload, so it is marked like the project's reports: by the
   // most restrictive upload. The other formats carry this file's own dates only.
-  const classification = format === 'pdf' ? await reportClassification(auth.orgId, schedule) : await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
+  const classification = format === 'pdf' ? await projectClassification(schedule.id, auth.orgId) : await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
   const marking = exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name })
   if (marking && format === 'csv') return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
   const prov = async (exceptions?: ReturnType<typeof exportExceptions>) => ({ ...await loadProvenance(auth.orgId, [{ schedule, analysis: data.analysis, editsApplied }], auth.settings.quality), exceptions })

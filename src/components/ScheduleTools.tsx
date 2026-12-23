@@ -7,6 +7,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { Disclosure } from './Disclosure'
 import { ExportFormats } from './ExportMenu'
+import { MarkingSelect } from './MarkingSelect'
 import { FloatPaths } from './FloatPaths'
 import { FinishDistribution } from './FinishDistribution'
 import type { RiskCurve } from '@/lib/planning/risk-curve'
@@ -52,6 +53,8 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
   useEffect(() => { setLabel(version) }, [version])
   const [series, setSeries] = useState<SeriesRow[]>([])
   const [cmp, setCmp] = useState<Comparison | null>(null)
+  /** Not offered for a project marked CUI or classified (the server refuses it) */
+  const [csv, setCsv] = useState(true)
   const [cmpMsg, setCmpMsg] = useState<string>('')
   const [base, setBase] = useState<string>('')
   // The uploads the project keeps to compare against (its baseline, and one more such as last month's update).
@@ -101,6 +104,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
       if (!live) return
       setSeries(d.series || [])
       setCmp(d.comparison || null)
+      setCsv(d.csv !== false)
       setCmpMsg(d.message || d.error || '')
       if (d.kept) setKept(d.kept)
     }).catch(() => { if (live) setCmpMsg('Could not load the comparison. Check your connection and reload.') })
@@ -179,7 +183,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
         {!cmp ? <p className="text-body text-warm-600">{cmpMsg || 'Loading…'}</p> : (
           <div className="space-y-4 text-body text-warm-700">
             <p className="text-warm-600">Against {cmp.before.version}{cmp.before.dataDate ? ` (data date ${fmtDate(cmp.before.dataDate)})` : ''}:{' '}
-              <a className="underline text-ink" href={`/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'csv' }).toString()}`}>Download differences (CSV)</a>{' · '}
+              {csv && <><a className="underline text-ink" href={`/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'csv' }).toString()}`}>Download differences (CSV)</a>{' · '}</>}
               <a className="underline text-ink" href={`/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'xlsx' }).toString()}`}>Excel, sheet per change type</a>{' · '}
               <a className="underline text-ink" href={`/api/schedules/windows?${new URLSearchParams({ id: scheduleId, ...bq, format: 'xlsx' }).toString()}`}>Windows analysis (Excel)</a></p>
             <ul className="list-disc pl-5 space-y-1">{cmp.summary.map((s, i) => <li key={i}>{s}</li>)}</ul>
@@ -330,20 +334,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
               <option value="third_party">Third-party (we review it)</option>
             </select>
           </label>
-          <label className="block">Security classification{' '}
-            <select className="ml-1 border border-warm-300 rounded-lg px-2 h-9 bg-white" value={classification ?? 'unclassified'} onChange={e => {
-              const next = e.target.value
-              const was = classification ?? 'unclassified'
-              const msg = next === 'unclassified'
-                ? `Remove the ${was === 'cui' ? 'CUI' : 'classified'} marking from this schedule? Exports will no longer carry the markings, and AI features and CSV export become available for it again.`
-                : `Mark this schedule ${next === 'cui' ? 'CUI' : 'classified'}? Every export will carry the markings, and CSV export and cloud AI are turned off for it. Only keep ${next === 'cui' ? 'CUI' : 'classified material'} on a deployment your organization has approved for it.`
-              if (window.confirm(msg)) patch({ classification: next })
-            }}>
-              <option value="unclassified">Unclassified</option>
-              <option value="cui">CUI</option>
-              <option value="classified">Classified</option>
-            </select>
-          </label>
+          <MarkingSelect classification={classification} onChange={next => patch({ classification: next })} />
           <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); const next = label.trim(); if (next && (next !== version || /^baseline$/i.test(next))) patch({ version: next }) }}>
             <label htmlFor="ver-label">Version label</label>
             <input id="ver-label" className="border border-warm-300 rounded px-2 py-1 bg-white" maxLength={40} value={label} onChange={e => setLabel(e.target.value)} />
