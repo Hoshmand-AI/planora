@@ -243,7 +243,33 @@ export function distributionFor(a: PlanActivity, ctx: DistributionContext): Tria
   return d
 }
 
-export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, firmHistory: FirmHistory | null, opts: { iterations?: number; seed?: number; inputs?: SraInputs } = {}): SraResult {
+interface SraOptions { iterations?: number; seed?: number; inputs?: SraInputs }
+
+/** The simulation in one go (tests, exports). In a request that others wait behind, use runSraAsync. */
+export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, firmHistory: FirmHistory | null, opts: SraOptions = {}): SraResult {
+  const run = simulate(s, answers, firmHistory, opts)
+  for (;;) { const step = run.next(); if (step.done) return step.value }
+}
+
+/** Longest stretch the simulation runs before it lets the server answer other requests */
+export const SRA_SLICE_MS = 50
+
+/**
+ * The same simulation, letting the server answer other requests about every 50 ms. The iterations run in the same
+ * order on the same seeded random stream, so the result is the same; it does not finish sooner.
+ */
+export async function runSraAsync(s: GeneratedSchedule, answers: Record<string, Answer>, firmHistory: FirmHistory | null, opts: SraOptions = {}): Promise<SraResult> {
+  const run = simulate(s, answers, firmHistory, opts)
+  let since = Date.now()
+  for (;;) {
+    const step = run.next()
+    if (step.done) return step.value
+    if (Date.now() - since >= SRA_SLICE_MS) { await new Promise<void>(resolve => setImmediate(resolve)); since = Date.now() }
+  }
+}
+
+/** Pauses after every iteration; the caller decides whether to carry on at once or let other work in. */
+function* simulate(s: GeneratedSchedule, answers: Record<string, Answer>, firmHistory: FirmHistory | null, opts: SraOptions): Generator<void, SraResult, void> {
   const started = Date.now()
   // Opting out of firm history in the interview (history.use = No) means it shapes no distribution.
   const history = historyForPlan(firmHistory, answers)
@@ -325,6 +351,7 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
     // Critical in this iteration = on its driving path to the project finish.
     const onPath = new Set(r.longestPath)
     acts.forEach((a, i) => { if (onPath.has(a.id)) critical[i]++ })
+    yield
   }
 
   const sorted = [...finishes].sort((a, b) => a - b)

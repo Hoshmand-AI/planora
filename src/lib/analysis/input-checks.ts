@@ -50,18 +50,22 @@ const FIELD_VERB: Record<DateField, string> = {
   earlyFinish: 'scheduled to finish on',
 }
 
+/** Words the question for what is past the limit: how many activity codes, and how many questions, it stands for */
+type Summary = (codes: number, questions: number) => string
+
 export function checkInputs(s: AnalyzableSchedule): DataQuestion[] {
   const out: DataQuestion[] = []
   const perRule = new Map<string, DataQuestion[]>()
-  const overflow = new Map<string, { severity: Severity; codes: string[]; summary: (n: number) => string }>()
+  const overflow = new Map<string, { severity: Severity; codes: string[]; count: number; summary: Summary }>()
   const usedIds = new Set<string>()
 
-  const push = (q: DataQuestion, summary?: (n: number) => string) => {
+  const push = (q: DataQuestion, summary?: Summary) => {
     const list = perRule.get(q.rule) ?? []
     perRule.set(q.rule, list)
     if (list.length >= MAX_PER_RULE && summary) {
-      const o = overflow.get(q.rule) ?? { severity: q.severity, codes: [], summary }
+      const o = overflow.get(q.rule) ?? { severity: q.severity, codes: [], count: 0, summary }
       o.codes.push(...q.activityCodes)
+      o.count++
       overflow.set(q.rule, o)
       return
     }
@@ -280,21 +284,21 @@ export function checkInputs(s: AnalyzableSchedule): DataQuestion[] {
       g.push(a)
       groups.set(key, g)
     }
-    groups.forEach((g) => {
-      if (g.length < 3) return
+    // The names used most come first; past the limit the rest are one question.
+    for (const g of [...groups.values()].filter((x) => x.length >= 3).sort((x, y) => y.length - x.length)) {
       push({
         id: `duplicate_names:${g[0].name.trim()}`, severity: 'info', rule: 'duplicate_names', activityCodes: g.map((a) => a.code).slice(0, 25),
         question: `${g.length} activities are all named '${g[0].name.trim()}' — can the names say where or what (area, level, trade) so they can be told apart?`,
         detail: `Codes: ${g.map((a) => a.code).slice(0, 10).join(', ')}${g.length > 10 ? ', …' : ''}.`,
-      })
-    })
+      }, (_codes, n) => `${n} more ${n === 1 ? 'name is' : 'names are each'} used by 3 or more activities — can the names say where or what (area, level, trade)?`)
+    }
   }
 
   /* overflow summaries */
   overflow.forEach((o, rule) => {
     const q: DataQuestion = {
       id: `${rule}:_more`, severity: o.severity, rule, activityCodes: o.codes.slice(0, 100),
-      question: o.summary(o.codes.length),
+      question: o.summary(o.codes.length, o.count),
       detail: `Codes: ${o.codes.slice(0, 15).join(', ')}${o.codes.length > 15 ? ', …' : ''}.`,
     }
     const list = perRule.get(rule)!
