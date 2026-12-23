@@ -39,7 +39,9 @@ const ADD_WAYS = [{ id: 'file', label: 'Upload a file' }, { id: 'paste', label: 
 function takeFromAddress(...names: string[]): URLSearchParams {
   const q = new URLSearchParams(window.location.search), rest = new URLSearchParams(q)
   for (const n of names) rest.delete(n)
-  if (rest.size !== q.size) window.history.replaceState(window.history.state, '', `${window.location.pathname}${rest.size ? `?${rest}` : ''}`)
+  // Compared as text: URLSearchParams has no `size` before Safari 17.
+  const left = rest.toString()
+  if (left !== q.toString()) window.history.replaceState(window.history.state, '', `${window.location.pathname}${left ? `?${left}` : ''}`)
   return q
 }
 

@@ -222,6 +222,8 @@ for (const name of DEVICES) {
   console.log('\nActions (desktop)')
   const D = 'Actions', { defaultBrowserType, ...desc } = devices['Desktop Chrome']
   const ctx = await browser.newContext({ ...desc, storageState }), page = await ctx.newPage()
+  // An iPad on Safari 16 has no URLSearchParams.size: the address must be cleaned there too.
+  await ctx.addInitScript(() => { delete URLSearchParams.prototype.size })
   const check = (ok, m, why = '') => (ok ? console.log(`   ✓ ${m}`) : fail(D, `${m}${why ? ` (${why})` : ''}`))
   const shown = loc => loc.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false)
   const at = () => { const u = new URL(page.url()); return u.pathname + u.search }

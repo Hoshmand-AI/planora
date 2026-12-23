@@ -14,7 +14,7 @@ import { rememberPlace } from '@/lib/last-place'
 import { ArrowDown, ArrowUp, Download, Loader2, Plus, Printer, Trash2, X } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
 import { useDownload } from '@/components/ExportMenu'
-import { Alert, Button, Field, Hint, Section, buttonClass, inputClass, postJson } from '@/components/ui'
+import { Alert, Button, Field, Hint, Section, inputClass, postJson } from '@/components/ui'
 import { fmtDate } from '@/lib/format'
 import { nameWithId } from '@/lib/project-id'
 import {
