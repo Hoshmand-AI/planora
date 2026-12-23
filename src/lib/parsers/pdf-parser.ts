@@ -7,7 +7,8 @@ import type { Activity } from '@/lib/db'
 import { makeActivity, round2, type ParsedSchedule } from './types'
 import { ExceptionCollector } from './exceptions'
 import { lacksDataDate, noteMissingDataDate, MAX_SHEET_ROWS } from './excel-parser'
-import { agreedDataDate, findDataDates, parseDateCell, parseNumber, readDateStyle, readDuration, weekdaysInclusive, US_DATES, type DateStyle } from './field-values'
+import { agreedDataDate, findDataDates, parseDateCell, parseNumber, readDateStyle, readDuration, weekdaysInclusive, farFromSpan, US_DATES, type DateStyle } from './field-values'
+import { spanCheck, type Span } from './span-check'
 import { matchHeader, type Field } from './sheet-header'
 import { storableText } from './text-decode'
 import { fmtDate } from '@/lib/format'
@@ -71,19 +72,29 @@ const DATED = new RegExp(`(?<![\\w/.-])(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\
 /** The same without the `g` flag: a shared global pattern remembers where the last test stopped. */
 const HAS_DATE = new RegExp(DATED.source)
 
-/** Column titles as printed, longest first, with the field each stands for (null = a column that is not read). */
-const TITLES: [string, Field | null][] = [
-  ['original duration', 'duration'], ['orig(?:inal)? dur', 'duration'], ['planned duration', 'duration'], ['remaining duration', 'remaining'], ['rem(?:aining)? dur', 'remaining'],
-  ['at completion duration', null], ['actual duration', null], ['baseline duration', null], ['duration', 'duration'], ['dur', 'duration'], ['od', 'duration'], ['rd', 'remaining'],
-  ['(?:activity |physical |duration )?% complete', 'pct'], ['% comp', 'pct'], ['percent complete', 'pct'], ['total float', 'totalFloat'], ['total slack', 'totalFloat'], ['tf', 'totalFloat'], ['free float', 'freeFloat'], ['free slack', 'freeFloat'], ['ff', 'freeFloat'],
-  ['(?:bl|baseline|target)(?: project)?\\d? start', 'baselineStart'], ['(?:bl|baseline|target)(?: project)?\\d? finish', 'baselineFinish'], ['actual start', 'actualStart'], ['actual finish', 'actualFinish'],
-  ['late start', 'lateStart'], ['late finish', 'lateFinish'], ['(?:early |planned |scheduled )?start(?: date)?', 'start'], ['(?:early |planned |scheduled )?finish(?: date)?', 'finish'], ['end(?: date)?', 'finish'],
-  ['(?:activity|task) id', 'code'], ['id', 'code'], ['(?:activity|task) name', 'name'], ['(?:activity |task )?description', 'name'], ['activity', 'name'], ['task', 'name'], ['name', 'name'],
-  ['predecessors?(?: details)?', 'preds'], ['successors?(?: details)?', 'succs'], ['calendar', 'calendar'], ['resource names?', 'resource'], ['wbs', 'wbs'],
+/** What a printed column holds: a field, a number that is not read, or a text that is not read. */
+type Column = Field | 'otherNumber' | 'otherText'
+/** Days are what a printed number is read as, so only a title in days is recognised: "Dur (d)", "Duration Days". */
+const IN_DAYS = '(?: ?\\(?(?:work(?:ing)? ?)?(?:days?|wd|d)\\)?)?'
+/**
+ * Column titles as printed, longest first. They cover the spreadsheet titles in sheet-header.ts, except the
+ * abbreviations that are also words (AS, ES): a title that is missed here moves numbers into the wrong field.
+ */
+const TITLES: [string, Column][] = [
+  ['(?:activity |physical |duration )?(?:%|pct|percent) comp(?:lete)?', 'pct'], ['progress', 'pct'],
+  ['(?:at completion|actual|act|baseline|bl\\d?|bl project) dur(?:ation)?' + IN_DAYS, 'otherNumber'], ['free (?:float|slack)' + IN_DAYS, 'freeFloat'], ['(?:total )?(?:float|slack)' + IN_DAYS, 'totalFloat'],
+  ['rem(?:aining)?\\.? dur(?:ation)?' + IN_DAYS, 'remaining'], ['(?:orig(?:inal)?\\.? |planned |target )?dur(?:ation)?\\.?' + IN_DAYS, 'duration'], ['od', 'duration'], ['rd', 'remaining'], ['tf', 'totalFloat'], ['ff', 'freeFloat'],
+  ['calendar days', 'otherNumber'], ['(?:work(?:ing)? )?days', 'duration'],
+  ['(?:bl|baseline|target)(?: project)?\\d? start', 'baselineStart'], ['(?:bl|baseline|target)(?: project)?\\d? finish', 'baselineFinish'], ['act(?:ual)? start', 'actualStart'], ['act(?:ual)? finish', 'actualFinish'],
+  ['late start', 'lateStart'], ['late finish', 'lateFinish'], ['(?:early |planned |scheduled )?start(?: date)?', 'start'], ['(?:early |planned |scheduled )?finish(?: date)?', 'finish'], ['begin', 'start'], ['end(?: date)?', 'finish'],
+  ['(?:activity|task|act) type', 'otherText'], ['(?:activity|task) status', 'otherText'], ['(?:activity|task|act)\\.? (?:id|code|number|no)\\.?', 'code'], ['id', 'code'],
+  ['(?:activity|task|act) name', 'name'], ['(?:activity |task )?description', 'name'], ['activity', 'name'], ['task', 'name'], ['name', 'name'],
+  ['pred(?:ecessor)?s?(?: details)?', 'preds'], ['succ(?:essor)?s?(?: details)?', 'succs'], ['calendar(?: name)?', 'calendar'], ['resource(?: name| id)?s?', 'resource'], ['wbs(?: code| name)?', 'wbs'],
+  ['(?:primary )?constraint(?: type)?', 'otherText'], ['critical', 'otherText'], ['type', 'otherText'], ['status', 'otherText'], ['budgeted (?:labor )?units', 'otherNumber'],
 ]
 const TITLE = new RegExp(`(?<![\\w%])(?:${TITLES.map(([p]) => `(${p})`).join('|')})(?![\\w])`, 'gi')
-const NUMBER_FIELDS: Field[] = ['duration', 'remaining', 'pct', 'totalFloat', 'freeFloat']
-const DATE_COLUMNS: Field[] = ['start', 'finish', 'baselineStart', 'baselineFinish', 'actualStart', 'actualFinish', 'lateStart', 'lateFinish']
+const NUMBER_FIELDS: Column[] = ['duration', 'remaining', 'pct', 'totalFloat', 'freeFloat', 'otherNumber']
+const DATE_COLUMNS: Column[] = ['start', 'finish', 'baselineStart', 'baselineFinish', 'actualStart', 'actualFinish', 'lateStart', 'lateFinish']
 
 const UNIT = '(?:days?|dys?|d|hours?|hrs?|h|weeks?|wks?|w|months?|mons?|mo|e(?:days?|d|weeks?|wks?|w|hrs?|h))'
 /** One number with nothing but its unit or percent sign around it, at the end (or the start) of the text. */
@@ -105,10 +116,12 @@ function mendBreaks(text: string): string {
     .replace(/(^|\n)([A-Z][A-Z0-9]{0,11}-)[ \t]{0,8}\n[ \t]{0,8}(\d+)(?=\s)/g, '$1$2$3')
 }
 
+const isField = (c: Column): c is Field => c !== 'otherNumber' && c !== 'otherText'
+
 /** The printed column order, from the longest run of column titles in the text. */
-function printedColumns(text: string): Field[] {
+function printedColumns(text: string): Column[] {
   const flat = text.replace(/\s+/g, ' ').slice(0, 200_000)
-  let best: (Field | null)[] = [], run: (Field | null)[] = [], end = -1
+  let best: Column[] = [], run: Column[] = [], end = -1
   for (const m of flat.matchAll(TITLE)) {
     const field = TITLES[m.slice(1).findIndex(g => g !== undefined)][1]
     if (m.index > end + 3) run = []
@@ -116,7 +129,7 @@ function printedColumns(text: string): Field[] {
     end = m.index + m[0].length
     if (run.length > best.length) best = [...run]
   }
-  return best.includes('start') && best.includes('finish') && best.length >= 4 ? best.filter((f): f is Field => !!f) : []
+  return best.includes('start') && best.includes('finish') && best.length >= (best.includes('name') ? 3 : 4) ? best : []
 }
 
 /** `band`: the ID is a WBS code, not an activity's. `minor`: the ID looks like few others, so the row is checked further. */
@@ -268,6 +281,37 @@ function readRow(row: TextRow): PrintedRow | null {
   return { id: row.id, band: row.band, minor: row.minor, name, numbers, dates: found.map(d => ({ text: d[1], actual: /A$/.test(d[2] ?? '') })), after: leadingNumbers(right) }
 }
 
+const DAY_FIRST: DateStyle = { order: 'dmy', dots: 'dmy' }
+/** Work days (Monday to Friday) and calendar days between a row's first two dates. */
+function spanOf(r: PrintedRow, style: DateStyle): { work: number; all: number } | null {
+  const [a, b] = [r.dates[0], r.dates[1]].map(d => (d ? parseFlexDate(d.text, style) : null))
+  return a && b && b >= a ? { work: weekdaysInclusive(a, b), all: Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000) + 1 } : null
+}
+/** The first of the last `cells` numbers before the dates that is not a percentage: the duration, when a row has that many cells. */
+const durationAt = (r: PrintedRow, cells: number) => (cells && r.numbers.length >= cells ? r.numbers.slice(-cells).find(n => !n.includes('%')) : undefined)
+
+/**
+ * How many numbers stand between the name and the dates when no titles say so. A name can end in a number
+ * ("Pour Level 2"), so the count of numbers alone misleads: the right count is the one whose durations fit the rows'
+ * own dates. `usual` is what most rows have; it stays unless another count fits clearly better.
+ */
+function cellsBeforeDates(all: PrintedRow[], usual: number, style: DateStyle): { cells: number; score: number } {
+  const rows = all.slice(0, 2000) // plenty to tell
+  const most = Math.max(0, ...rows.map(r => r.numbers.length))
+  const spans = rows.map(r => (r.numbers.length ? spanOf(r, style) : null))
+  const scores = Array.from({ length: most + 1 }, (_, cells) => rows.reduce((n, r, i) => {
+    const span = spans[i], days = readDuration(durationAt(r, cells) ?? null)?.days
+    if (!span || days === undefined) return n
+    const off = Math.min(Math.abs(span.work - days), Math.abs(span.all - days))
+    return n + (off < 1 ? 4 : off <= Math.max(1, days * 0.1) ? 2 : farFromSpan(days, span.work, span.all) ? 0 : 1)
+  }, 0))
+  const score = Math.max(...scores)
+  // Nothing fits, and other rows have no number at all: the numbers are the ends of names.
+  const compared = spans.filter(Boolean).length
+  if (compared && score < compared && rows.filter(r => !r.numbers.length && r.dates.length > 1).length >= rows.length / 3) return { cells: 0, score }
+  return { cells: score > scores[usual] * 1.1 ? scores.lastIndexOf(score) : usual, score }
+}
+
 /** The heuristic reader behind parsePDF, on the PDF's text layer. No activities when the text holds no schedule rows. */
 export function parsePdfText(input: string, scheduleId: string): ParsedSchedule {
   const text = storableText(input).replace(/\r\n?/g, '\n')
@@ -297,17 +341,29 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
   const rightCols = firstText < 0 ? rightAll : rightAll.slice(0, firstText)
   // How many numbers most rows have before their dates: a name that ends in a number ("Dig level 2") has one more.
   const counts = new Map<number, number>()
-  for (const r of kept) if (!r.band && (r.id || !withIds)) counts.set(r.numbers.length, (counts.get(r.numbers.length) ?? 0) + 1)
+  const work = kept.filter(r => !r.band && (r.id || !withIds))
+  for (const r of work) counts.set(r.numbers.length, (counts.get(r.numbers.length) ?? 0) + 1)
   const usual = [...counts].filter(([n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0
+  // Titles that run from the name straight to the dates say that there is no number between them.
+  const titled = leftCols.length > 0 || columns.includes('name')
+  const cellsFor = (s: DateStyle) => (titled ? { cells: leftCols.length, score: 0 } : cellsBeforeDates(work, usual, s))
+  const [us, dayFirst] = [cellsFor(US_DATES), cellsFor(DAY_FIRST)]
+  const guess = (dayFirst.score > us.score ? dayFirst : us).cells
+  const durationText = (r: PrintedRow) => {
+    const at = leftCols.indexOf('duration')
+    return (titled ? (at >= 0 && r.numbers.length >= leftCols.length ? r.numbers[r.numbers.length - leftCols.length + at] : r.numbers[0]) : durationAt(r, guess) ?? r.numbers[0]) ?? null
+  }
 
   const dataDateTexts = findDataDates(lines.map(l => [l]))
   const { style, note: dateNote } = readDateStyle([
-    ...kept.filter(r => !r.band).map(r => ({ texts: r.dates.map(d => slashed(d.text)), start: slashed(r.dates[0]?.text), finish: slashed(r.dates[1]?.text), days: readDuration(r.numbers[r.numbers.length > 1 && !leftCols.length ? r.numbers.length - Math.min(usual, r.numbers.length) : 0] ?? null)?.days ?? null })),
+    ...kept.filter(r => !r.band).map(r => ({ texts: r.dates.map(d => slashed(d.text)), start: slashed(r.dates[0]?.text), finish: slashed(r.dates[1]?.text), days: readDuration(durationText(r))?.days ?? null })),
     { texts: dataDateTexts.map(d => (typeof d.value === 'string' ? slashed(d.value) : null)), title: true },
   ])
   if (dateNote) { alerts.push(dateNote); ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Date order', disposition: 'converted', count: kept.length, message: dateNote }) }
 
+  const want = cellsFor(style).cells
   const activities: Activity[] = []
+  const spans: Span[] = [], dropped: string[] = []
   let band = '', bands = 0
   const bandNames: string[] = [], unnumbered: string[] = [], spanned: string[] = [], unread: string[] = [], unnamed: string[] = []
   let floats = 0
@@ -336,7 +392,6 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
       bandNames.push(band)
       continue
     }
-    const want = leftCols.length || (columns.length ? 0 : usual)
     // A full cell touches the next one: "Completion0" is the end of the name and the first number.
     const glued = r.numbers.length === want - 1 ? /^(.*[a-z]{3,})(\d{1,4})$/.exec(r.name) : null
     if (glued) { r.name = glued[1]; r.numbers.unshift(glued[2]) }
@@ -350,7 +405,7 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
       continue
     }
     const value = new Map<Field, string>()
-    if (leftCols.length && numbers.length === leftCols.length) leftCols.forEach((c, i) => value.set(c, numbers[i]))
+    if (leftCols.length && numbers.length === leftCols.length) leftCols.forEach((c, i) => { if (isField(c)) value.set(c, numbers[i]) })
     else {
       const plain = numbers.filter(n => !n.includes('%'))
       if (plain[0]) value.set('duration', plain[0])
@@ -360,14 +415,21 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
     if (pctText && !value.has('pct')) value.set('pct', pctText)
     const after = r.after.filter(n => !n.includes('%'))
     const rightNumbers = rightCols.filter(c => c !== 'pct' || !pctText)
-    if (columns.length) rightNumbers.forEach((c, i) => { if (after[i] !== undefined && after.length >= rightNumbers.length) value.set(c, after[i]) })
-    else if (after.length) value.set('totalFloat', after[after.length - 1])
+    if (columns.length) {
+      const placed = after.length >= rightNumbers.length ? rightNumbers.length : 0
+      rightNumbers.forEach((c, i) => { if (placed && isField(c)) value.set(c, after[i]) })
+      // Beyond a text column the numbers are that column's ("Predecessors: 4"); otherwise nothing says what they are.
+      if (after.length > placed && (firstText < 0 || (rightNumbers.length && !placed))) dropped.push(`${r.id || name} (${after.slice(placed).join(' ')})`)
+    } else if (after.length) {
+      value.set('totalFloat', after[after.length - 1])
+      if (after.length > 1) dropped.push(`${r.id || name} (${after.slice(0, -1).join(' ')})`)
+    }
 
     const on = new Map<Field, { iso: string; actual: boolean }>()
-    const cols: Field[] = dateCols.length && r.dates.length === dateCols.length ? dateCols : ['start', 'finish']
+    const cols: Column[] = dateCols.length && r.dates.length === dateCols.length ? dateCols : ['start', 'finish']
     r.dates.slice(0, cols.length).forEach((d, i) => {
       const iso = parseFlexDate(d.text, style)
-      if (iso) on.set(cols[i], { iso, actual: d.actual })
+      if (iso) on.set(cols[i] as Field, { iso, actual: d.actual })
       else unread.push(`${r.id || name} (${d.text})`)
     })
     const days = (f: Field) => { const t = value.get(f); return t === undefined ? null : readDuration(t)?.days ?? null }
@@ -382,6 +444,9 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
     const pctRaw = value.get('pct')
     const pct = Math.max(0, Math.min(100, (pctRaw ? parseNumber(pctRaw.replace('%', '')) : null) ?? (actualFinish ? 100 : 0)))
     const status: Activity['status'] = actualFinish || pct >= 100 ? 'complete' : actualStart || pct > 0 ? 'in_progress' : 'not_started'
+    if (value.has('duration') && duration && start && finish && finish.iso >= start.iso && status !== 'in_progress') {
+      spans.push({ id: r.id || name, days: duration, work: weekdaysInclusive(start.iso, finish.iso), all: Math.round((Date.parse(finish.iso) - Date.parse(start.iso)) / 86_400_000) + 1 })
+    }
     const totalFloat = days('totalFloat')
     if (totalFloat !== null) floats++
     if (!r.id) unnumbered.push(name)
@@ -422,6 +487,13 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
   if (dataDate) ex.add({ severity: 'info', entity: 'project', lead: true, field: 'Data date', disposition: 'converted', example: dataDate, message: 'The data date was read from the printed text' })
   const needsDataDate = !dataDate && lacksDataDate(activities)
   if (needsDataDate) noteMissingDataDate(ex, activities, t => alerts.push(t))
+
+  const off = spanCheck(spans, 'print')
+  if (off) { alerts.unshift(off.text); ex.add(off.record) }
+  if (dropped.length) {
+    alerts.push(`Numbers printed after the dates of ${dropped.length.toLocaleString('en-US')} row${dropped.length === 1 ? '' : 's'} were not imported, because no column title says what they are: ${dropped.slice(0, 3).join(', ')}${dropped.length > 3 ? ', …' : ''}`)
+    ex.add({ severity: 'loss', entity: 'activity', field: 'Numbers after the dates', disposition: 'dropped', count: dropped.length, examples: dropped, message: 'Numbers printed after the dates without a column title RunF9 knows were not imported' })
+  }
 
   const count = Math.max(1, activities.length)
   ex.add({ severity: 'loss', entity: 'relationship', field: 'Logic', disposition: 'dropped', count, message: 'A PDF carries no machine-readable logic; no relationships were imported' })
