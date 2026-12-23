@@ -9,7 +9,7 @@ import { flushSync } from 'react-dom'
 import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
 import { axisTicks } from '@/lib/timeline-axis'
-import { COLUMN, ID_WIDTH, layoutColumns, pctOf, type ColumnId, type Sort, type SortKey } from '@/lib/gantt/columns'
+import { COLUMN, days2, ID_WIDTH, layoutColumns, pctOf, type ColumnId, type Sort, type SortKey } from '@/lib/gantt/columns'
 import { at, DAY, finishOf, isMilestone, offsets, progressOf, startOf, type GanttActivity, type GanttLink, type Row } from '@/lib/gantt/model'
 import { useVirtualRows } from './useVirtualRows'
 
@@ -91,7 +91,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
     const ticks = axis.ticks.filter(x => px(x.t) < chart - 24)
     const next = ticks.find(x => !x.lead)
     // The partial first period keeps its label only when there is room for it before the next one.
-    return ticks[0]?.lead && next && px(next.t) < LABEL ? ticks.slice(1) : ticks
+    return ticks[0]?.lead && next && px(next.t) < LABEL + 8 ? ticks.slice(1) : ticks
   }, [span, chart, zoom, cols.chart, px])
   const dd = p.dataDate && span && at(p.dataDate) >= span.lo && at(p.dataDate) <= span.hi ? px(at(p.dataDate)) : null
   const perDay = span ? chart / ((span.hi - span.lo) / DAY) : 0
@@ -169,6 +169,8 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
   // The row with the keyboard on it stays in the page while it is scrolled away, or the focus would be lost.
   if (cursor != null && index.has(cursor)) { const i = index.get(cursor)!; if (i < first || i >= last) shown.push({ r: rows[i], i }) }
   const total = tops[rows.length]
+  // The ID column already sets activities apart from their group, and a narrow table needs the width for the dates and float: little indent.
+  const step = phone ? 8 : cols.id ? 14 : 10, indent = cols.id && !phone ? 6 : 4
   const table = phone ? size?.width ?? 360 : cols.table
 
   const bar = (a: GanttActivity) => {
@@ -235,7 +237,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                   <button key={r.key} type="button" data-compact data-row={r.key} tabIndex={tab} aria-expanded={r.open} onFocus={focus} onClick={() => p.onToggle(r.key)} style={style}
                     className="group absolute inset-x-0 flex items-center border-b border-warm-200 text-left focus-visible:outline-offset-[-2px]">
                     <span className="sticky left-0 z-10 flex min-w-0 flex-shrink-0 items-center gap-1 self-stretch border-warm-200 bg-warm-50 px-3 group-hover:bg-warm-100 md:border-r" style={{ width: table }}>
-                      <span className="flex min-w-0 flex-1 items-center gap-1.5" style={{ paddingLeft: Math.min(g.depth, 6) * 14 }}>
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5" style={{ paddingLeft: Math.min(g.depth, 6) * step }}>
                         <ChevronRight size={14} aria-hidden="true" className={`flex-shrink-0 text-warm-600 transition-transform ${r.open ? 'rotate-90' : ''}`} />
                         <span className="min-w-0">
                           <span className="block truncate text-body font-semibold text-ink" title={g.code && g.code !== g.name ? `${g.code} ${g.name}` : g.name}>{g.name}{cols.id && !phone && <span className="font-normal text-warm-600"> {g.shown !== g.total ? `${g.shown} of ${g.total}` : g.total}</span>}</span>
@@ -262,9 +264,9 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                   className={`group absolute inset-x-0 flex items-center border-b border-warm-100 text-left focus-visible:outline-offset-[-2px] ${on ? 'bg-accent-100' : 'hover:bg-warm-50'}`}>
                   <span className={`sticky left-0 z-10 flex min-w-0 flex-shrink-0 items-center gap-1 self-stretch border-warm-200 px-3 md:border-r ${on ? 'bg-accent-100' : 'bg-white group-hover:bg-warm-50'}`} style={{ width: table }}>
                     {cols.id && !phone && <span className="flex-shrink-0 truncate text-caption tabular-nums text-warm-600" title={a.activityId} style={{ width: ID_WIDTH - 4 }}>{a.activityId}</span>}
-                    <span className="min-w-0 flex-1" style={{ paddingLeft: Math.min(r.depth, 6) * (phone ? 10 : 14) }}>
-                      <span className="block truncate text-body text-ink" title={a.name}>{mark && <span className="mr-1.5 inline-block rounded bg-accent-600 px-1 align-[1px] text-caption font-semibold text-white">{mark.changed ? 'Changed' : `${mark.days! > 0 ? '+' : ''}${mark.days}d`}</span>}{a.name}</span>
-                      {(phone || !cols.id) && <span className="block truncate text-caption tabular-nums text-warm-600"><span aria-hidden="true" className={`mr-1.5 inline-block h-2 w-2 rounded-full md:hidden ${color}`} />{a.activityId}{s ? ` · ${fmtDate(s)}${f && !ms ? ` to ${fmtDate(f)}` : ''}` : ''}{a.totalFloat != null && prog !== 'complete' ? <span className={a.totalFloat < 0 ? 'font-semibold text-status-at-risk' : ''}>{` · float ${a.totalFloat}d`}</span> : null}</span>}
+                    <span className={`min-w-0 flex-1 ${cols.id && !phone ? 'pr-1.5' : ''}`} style={{ paddingLeft: Math.min(r.depth, 6) * indent }}>
+                      <span className="block truncate text-body text-ink" title={a.name}>{mark && <span className="mr-1.5 inline-block rounded bg-accent-600 px-1 align-[1px] text-caption font-semibold text-white">{mark.changed ? 'Changed' : `${mark.days! > 0 ? '+' : ''}${mark.days}d`}</span>}{!phone && !cols.id && <span className="text-caption tabular-nums text-warm-600">{a.activityId} </span>}{a.name}</span>
+                      {(phone || !cols.id) && <span className="block truncate text-caption tabular-nums text-warm-600"><span aria-hidden="true" className={`mr-1.5 inline-block h-2 w-2 rounded-full md:hidden ${color}`} />{phone ? a.activityId : ''}{s ? `${phone ? ' · ' : ''}${fmtDate(s)}${f && !ms ? ` to ${fmtDate(f)}` : ''}` : ''}{a.totalFloat != null && prog !== 'complete' ? <span className={a.totalFloat < 0 ? 'font-semibold text-status-at-risk' : ''}>{` · float ${days2(a.totalFloat)}d`}</span> : null}</span>}
                       {/* The bar's meaning in words, so its length and color are not the only signal */}
                       <span className="sr-only">{`, ${s ? `${ms ? 'on' : 'from'} ${fmtDate(s)}` : 'no dates'}${s && f && !ms ? ` to ${fmtDate(f)}` : ''}${prog === 'complete' ? ', complete' : a.isCritical ? ', critical' : ''}`}</span>
                     </span>

@@ -8,6 +8,7 @@ import { Disclosure } from '@/components/Disclosure'
 import { ContractTargetForm } from '@/components/ContractTargetForm'
 import { headerFinishNote, type FinishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
+import { criticalRuleText } from '@/lib/planning/cpm-input'
 import type { CriticalPathStatus } from '@/lib/analysis/critical-status'
 import Link from 'next/link'
 import { EmptyState } from '@/components/EmptyState'
@@ -134,13 +135,14 @@ export default function ProjectPage() {
             value={!m ? '—' : varianceDays == null ? <span className="text-warm-600">{isBaselineUpload ? 'This is the baseline' : 'No baseline'}</span> : varianceDays !== 0 ? `${varianceDays > 0 ? '+' : ''}${varianceDays}d` : '0d'}
             label="Variance vs baseline"
             sub={!m ? (metricsError ? 'not available' : 'loading…') : varianceDays == null ? (isBaselineUpload ? 'measured from the next update' : 'mark an upload as Baseline to measure it') : position?.separate && position.measured && position.baseline ? `${position.measured.name}, calendar days` : 'calendar days'} />
-          <CounterTile mood={criticalPath && !criticalPath.determined ? 'waiting' : 'idle'}
-            value={!m || (criticalPath && !criticalPath.determined) ? '—' : String(criticalCount)} label="Critical activities"
-            sub={!m ? (metricsError ? 'not available' : 'loading…') : criticalPath && (!criticalPath.determined || criticalCount === 0) ? criticalPath.label : totalActivities > 0 ? `of ${totalActivities} total` : 'total activities'} />
+          {(tile => (selectedSchedule.sourceType === 'generated' ? tile : <Link href={`/dashboard/tools?schedule=${selectedSchedule.id}#calculation`} className="block rounded-2xl card-lift h-full">{tile}</Link>))(
+            <CounterTile mood={criticalPath && !criticalPath.determined ? 'waiting' : 'idle'}
+              value={!m || (criticalPath && !criticalPath.determined) ? '—' : criticalCount.toLocaleString()} label="Critical activities"
+              sub={!m ? (metricsError ? 'not available' : 'loading…') : criticalPath && (!criticalPath.determined || criticalCount === 0) ? criticalPath.label : totalActivities > 0 ? `of ${totalActivities.toLocaleString()}: ${criticalRuleText(selectedSchedule.options?.criticalRule)}` : 'total activities'} />)}
           <Link href={`/dashboard/quality?schedule=${selectedSchedule.id}`} className="block rounded-2xl card-lift h-full">
             <CounterTile mood={!quality || empty ? 'idle' : quality.failing ? 'worried' : 'done'}
               value={quality && !empty ? `${quality.passed}/${quality.applicable}` : '—'} label="Quality checks pass"
-              sub={!quality || empty ? 'DCMA 14-point' : quality.failing ? `${quality.failing} to fix · open Quality` : 'all applicable checks pass'} />
+              sub={!quality || empty ? 'DCMA 14-point' : quality.failing ? `${quality.failing} to fix · open Health` : 'all applicable checks pass'} />
           </Link>
         </div>
         {criticalPath?.detail && (

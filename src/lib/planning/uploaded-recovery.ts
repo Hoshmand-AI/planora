@@ -268,7 +268,7 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
     after,
     base.minFloat != null ? `The lowest total float on open work is ${base.minFloat} work days${base.minFloat < 0 ? ' (negative: the network cannot meet a date it has been given)' : ''}.` : '',
     drivers.length ? `The longest remaining driving activities are ${drivers.slice(0, 3).map(x => `${x.code} ${x.name} (${x.remaining}d, ${x.kind.replace('_', ' ')})`).join('; ')}. Time is recovered only by shortening or re-sequencing the driving path.` : '',
-    excluded.length ? `Never crashed or overlapped: ${excluded.slice(0, 4).map(x => `${x.code} ${x.name} (${x.why})`).join('; ')}${excluded.length > 4 ? '; …' : ''}.` : '',
+    excluded.length ? `Never crashed or overlapped: ${excluded.slice(0, 4).map(x => `${x.code} ${x.name} (${x.why})`).join('; ')}${excluded.length > 4 ? `; and ${excluded.length - 4} more` : ''}.` : '',
     useful.length ? 'Each option below was recalculated on this network; applying one records it as edits with your reason (the uploaded file is not changed).' : 'None of the modeled levers moves the milestone; the driving path is mostly fixed-duration work, work by others, procurement or constraints. Negotiate the date or re-plan the logic in P6.',
   ].filter(Boolean)
   return {

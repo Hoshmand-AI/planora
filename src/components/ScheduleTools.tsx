@@ -12,6 +12,9 @@ import { FinishDistribution } from './FinishDistribution'
 import type { RiskCurve } from '@/lib/planning/risk-curve'
 import { buttonClass } from './ui'
 import { fmtDate, fmtDates } from '@/lib/format'
+import { criticalRuleText, isMinutePrecise, lagCalendarText } from '@/lib/planning/cpm-input'
+import type { ScheduleOptions } from '@/lib/planning/types'
+import Link from 'next/link'
 import { EditsPanel, RecoveryPanel, RiskInputsPanel, type RiskInputsView } from './UploadedScheduleEdits'
 
 interface SeriesRow { id: string; version: string; dataDate: string | null; forecastFinish: string | null; varianceDays: number | null; status: string | null }
@@ -37,13 +40,17 @@ interface Sra {
   inputs?: RiskInputsView
 }
 
+/** Files that carry working hours, so they are calculated to the minute */
+const FROM_PLANNER = new Set(['p6_xer', 'p6_xml', 'ms_xml'])
 const td = 'px-2 py-1.5 border-b border-warm-200 align-top'
 const th = 'px-2 py-1.5 border-b border-warm-300 text-left font-semibold text-warm-600'
 
-export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false, onCompared }: {
+export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false, options = null, sourceType = '', onCompared }: {
   scheduleId: string; progressMode: 'retained' | 'override'; inHistory: boolean; onChanged: () => void
   version?: string; classification?: string | null; origin?: string | null; historyOverride?: boolean; canEdit?: boolean; editsCount?: number
   dataDate?: string | null; /** The file has no data date of its own, so it is entered here */ dataDateOpen?: boolean
+  /** How the stored schedule is calculated (schedules.schedule_options); null = whole days */
+  options?: ScheduleOptions | null; sourceType?: string
   /** The comparison of two updates is on screen */
   onCompared?: () => void
 }) {
@@ -79,13 +86,13 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
   const bq: Record<string, string> = basis === 'scenario' ? { basis: 'scenario' } : {}
   // Bumped after an edit so the edits list, the options and the risk analysis reload.
   const [rev, setRev] = useState(0)
-  // Deep links: …#compare (the first-steps card) opens the comparison, …#recovery (Health) the what-if and recovery
-  // options. Read after the page is shown: when a link is followed inside the app, the address changes only then.
+  // Deep links: …#compare and …#export (the first-steps card) open those cards, …#recovery (Health) the what-if and
+  // recovery options, …#calculation (the Overview's critical count) how the file is scheduled. Read after the page is shown: when a link is followed inside the app, the address changes only then.
   const [linked, setLinked] = useState('')
   const [compareShown, setCompareShown] = useState(false)
   useEffect(() => {
     const id = window.location.hash.slice(1)
-    if (id !== 'compare' && id !== 'recovery') return
+    if (!['compare', 'recovery', 'export', 'calculation'].includes(id)) return
     setLinked(id)
     if (id === 'compare') setCompareShown(true)
     const t = setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
@@ -129,8 +136,6 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
     } catch { setNotes(['The change was not saved: could not reach RunF9.']) }
     onChanged()
   }
-  const [openExport] = useState(() => typeof window !== 'undefined' && window.location.hash === '#export')
-  useEffect(() => { if (openExport) setTimeout(() => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100) }, [openExport])
   const others = series.filter(s => s.id !== scheduleId)
 
   return (
@@ -152,7 +157,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">Baseline
                 <select aria-describedby="kept-note" disabled={!canEdit} className="mt-1 block w-full rounded-lg border border-warm-300 bg-white px-2 h-9 text-body text-ink" value={kept.baselineId ?? ''} onChange={e => keep({ baselineScheduleId: e.target.value || null })}>
-                  <option value="">none stored (the upload labelled Baseline, if any)</option>
+                  <option value="">chosen by RunF9 (named under Why this status)</option>
                   {series.map(s => <option key={s.id} value={s.id}>{s.version}{s.dataDate ? ` (data date ${fmtDate(s.dataDate)})` : ''}</option>)}
                 </select>
               </label>
@@ -296,12 +301,21 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
         <FloatPaths scheduleId={scheduleId} basis={basis} rev={rev} />
       </Disclosure>
 
-      <Disclosure tone="card" title="Export and original file" id="export" defaultOpen={openExport}>
+      <Disclosure key={`e${linked}`} tone="card" title="Export and original file" id="export" defaultOpen={linked === 'export'}>
         <ExportFormats scheduleId={scheduleId} classification={classification} basis={basis} editsCount={editsCount} />
       </Disclosure>
 
-      <Disclosure tone="card" title="How RunF9 schedules this file">
+      <Disclosure key={`s${linked}`} tone="card" title="How RunF9 schedules this file" id="calculation" defaultOpen={linked === 'calculation'}>
         <div className="text-body text-warm-700 space-y-3">
+          <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[7rem_minmax(0,1fr)]">
+            {([
+              ['Time', isMinutePrecise(options) ? 'To the minute, on the working hours of each calendar. Days of duration and float are shown to two decimals.'
+                : `Whole work days.${FROM_PLANNER.has(sourceType) ? ' This upload is from before RunF9 kept the hours in the file: upload the file again to calculate it to the minute.' : ' Only P6 and MS Project files are calculated to the minute.'}`],
+              ['Lags', `Counted on ${lagCalendarText(options)}${options?.lagCalendar || !isMinutePrecise(options) ? '' : ', the P6 default'}.${sourceType === 'ms_xml' && options?.lagCalendar ? ' Elapsed lags run around the clock.' : ''}`],
+              ['Critical', `Open work ${options?.criticalRule?.kind === 'longest_path' ? '' : 'with '}${criticalRuleText(options?.criticalRule)}${options?.criticalRule ? ', as the file defines it' : ''}.`],
+            ] as const).map(([k, v]) => <div key={k} className="contents"><dt className="font-semibold text-ink">{k}</dt><dd className="max-sm:mb-1.5">{v}</dd></div>)}
+          </dl>
+          <p><Link href="/dashboard/help" className="font-medium text-accent-600 hover:underline">How RunF9 calculates</Link></p>
           {dataDateOpen && canEdit && (
             <form key={dataDate ?? ''} onSubmit={e => { e.preventDefault(); const next = String(new FormData(e.currentTarget).get('dataDate') || '') || null; if (next !== dataDate) patch({ dataDate: next }) }}>
               <label htmlFor="data-date" className="block font-semibold text-ink mb-1">Data date</label>
@@ -346,7 +360,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
           </label>
           <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); if (label.trim() && label.trim() !== version) patch({ version: label.trim() }) }}>
             <label htmlFor="ver-label">Version label</label>
-            <input id="ver-label" className="border border-warm-300 rounded px-2 py-1 bg-white" maxLength={40} value={label} onChange={e => setLabel(e.target.value)} />
+            <input id="ver-label" className="min-w-0 max-w-[260px] flex-1 border border-warm-300 rounded px-2 py-1 bg-white" maxLength={40} value={label} onChange={e => setLabel(e.target.value)} />
             <button type="submit" className="px-3.5 py-1.5 rounded-lg border border-warm-300 text-ink hover:bg-warm-100">Rename</button>
           </form>
           {notes.length > 0 && <ul role="status" className="list-disc pl-5 text-warm-700">{notes.map(n => <li key={n}>{n}</li>)}</ul>}

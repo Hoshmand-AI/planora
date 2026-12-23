@@ -138,6 +138,22 @@ for (const name of DEVICES) {
         await page.keyboard.press('Escape'); await page.waitForTimeout(400)
         if (await panel.isVisible() || !(await focus()).row) fail(name, 'Schedule: closing a level of effort activity does not return to the list')
         await find.fill('')
+        // A link or a reload shows what was on screen: the search stays although the open activity is outside it.
+        const sid = new URL(page.url()).searchParams.get('schedule')
+        await page.goto(`${BASE}/dashboard/timeline?schedule=${sid}&q=footings&a=${LOE}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(400)
+        const all = await page.locator('button[data-row][aria-pressed]').count()
+        const other = await page.request.get(`${BASE}/api/schedules?id=${sid}`).then(r => r.json()).then(d => d.activities.find(a => /Structural Steel/.test(a.name)).activityId)
+        await page.goto(`${BASE}/dashboard/timeline?schedule=${sid}&q=footings&a=${other}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(500)
+        if (!(await panel.isVisible()) || await find.inputValue() !== 'footings' || new URL(page.url()).searchParams.get('q') !== 'footings' || await page.locator('button[data-row][aria-pressed]').count() !== all) fail(name, `Schedule: a shared address lost its search (${page.url()})`)
+        else console.log('   ✓ a shared address keeps its search with an activity outside it open')
+        // A check on relationships shows both ends of each link it lists.
+        const ends = await page.request.get(`${BASE}/api/schedules/${sid}/quality`).then(r => r.json()).then(d => Object.entries(d.offendingLinks).map(([n, l]) => [n, [...new Set(l.flatMap(x => [x.from, x.to]))]]).filter(([, c]) => c.length))
+        for (const [n, codes] of ends) {
+          await page.goto(`${BASE}/dashboard/timeline?schedule=${sid}&check=${n}&group=none`, { waitUntil: 'networkidle' }); await page.waitForTimeout(400)
+          const rows = await page.locator('button[data-row][aria-pressed]').allTextContents(), lost = codes.filter(c => !rows.some(t => t.includes(c)))
+          if (lost.length) fail(name, `Schedule: check ${n} shows one end of a link only (${lost.join(', ')} missing)`); else console.log(`   ✓ check ${n} shows both ends of its links`)
+        }
+        await page.goto(`${BASE}/dashboard/timeline?schedule=${sid}`, { waitUntil: 'networkidle' })
       } else {
         // Phones get a list in place of the chart: every activity row must show its dates in words, and no zoom control.
         const row = await page.locator('button[aria-pressed]').filter({ hasText: /\d{2}\/\d{2}\/\d{4}/ }).first().textContent().catch(() => null)

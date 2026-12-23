@@ -18,8 +18,10 @@ export interface Column {
   sort: (a: GanttActivity) => string | number | null
 }
 
+/** Days to at most two decimals, as in the details, reports and P6: 1.38, never 1.3800000000000001. */
+export const days2 = (n: number): number => Math.round(n * 100) / 100 || 0
 const open = (a: GanttActivity) => progressOf(a) !== 'complete'
-const days = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '' : `${Math.round(n * 10) / 10}d`)
+const days = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '' : `${days2(n)}d`)
 const date = (d: string | null | undefined) => (d ? fmtDate(d) : '')
 /** Calendar days the finish moved from the baseline (+ = later). */
 export const finishVariance = (a: GanttActivity) => { const f = finishOf(a); return f && a.baselineFinish ? Math.round((Date.parse(f.slice(0, 10)) - Date.parse(a.baselineFinish.slice(0, 10))) / 86_400_000) : null }

@@ -1,31 +1,37 @@
 'use client'
 
 // How RunF9 calculates, written for someone who knows P6. Every statement here describes the code: the CPM engine
-// (src/lib/planning/cpm.ts), the importers (src/lib/parsers), the exporters (src/lib/export) and the AI gateway
+// (src/lib/planning/cpm.ts, options in cpm-input.ts), the baseline (src/lib/analysis/baseline.ts), the contract milestone
+// (src/lib/analysis/finish-milestone.ts, src/lib/planning/contract-target.ts), the importers (src/lib/parsers), the exporters (src/lib/export) and the AI gateway
 // (src/lib/llm/provider.ts). When one of those changes what a scheduler would see, change the line here too.
 
 import { Button, PageHeader } from '@/components/ui'
 import { openHelp } from '@/components/HelpPanel'
 
 const CALC: [string, string][] = [
-  ['Dates', 'RunF9 recalculates every file that has logic and reports its own dates and float. The dates in your file are kept beside them, and an upload says where the two differ. A file without relationships keeps its listed dates, with no float and no critical path.'],
-  ['Data date', 'Remaining work is scheduled from the data date. Nothing not yet done is placed before it.'],
-  ['Progress', 'Retained logic or progress override, taken from the P6 scheduling options in the file. Retained logic is used when the file does not say. You can change it under Analysis tools, How RunF9 schedules this file. The P6 option Actual Dates is not modeled: retained logic is used, and the upload says so.'],
-  ['Calendars', 'Each activity runs on its own calendar, with its work week and holidays. Hours are converted to work days, and dates are whole days.'],
-  ['Lags', 'Counted on the predecessor’s calendar, the P6 default. FS, SS, FF and SF links, with lags and leads.'],
-  ['Constraints', 'Start and Finish On, On or Before, and On or After work as in P6. Mandatory Start and Finish override logic, as in P6; RunF9 then also shows the finish logic alone would give.'],
-  ['Total float', 'The lesser of start float and finish float, in work days on the activity’s calendar (finish float once work has started). It is measured to the project’s Must Finish By date when the file has one, otherwise to the latest early finish. Must Finish By can make it negative.'],
-  ['Critical', 'An open activity with total float of zero or less. Finished work, level of effort and WBS summaries are never critical.'],
+  ['Dates', 'RunF9 recalculates every file that has logic and reports its own dates and float. An upload says where the file’s own dates differ, and Export, Excel, file vs RunF9 dates lists every difference. A file without relationships keeps its listed dates, with no float and no critical path.'],
+  ['Hours', 'P6 and MS Project files are calculated to the minute, on the working hours each calendar gives for each weekday and exception: ten-hour shifts, short Fridays, nights, 24-hour work. Screens show dates without the time, and days of duration and float to two decimals, in the calendar’s hours per day as P6 shows them. Spreadsheets, PDF and Word files are calculated in whole work days.'],
+  ['Data date', 'Remaining work is scheduled from the data date, at the time of day in the file. Nothing not yet done is placed before it. When a spreadsheet, PDF or Word file reports progress and has no data date, RunF9 asks for it.'],
+  ['Progress', 'Retained logic or progress override, taken from the P6 scheduling options in the file. Retained logic is used when the file does not say. You can change it under Analysis tools, How RunF9 schedules this file.'],
+  ['Suspended work', 'The remaining work of a suspended activity starts on its resume date.'],
+  ['Calendars', 'Each activity runs on its own calendar, with its work week, shifts, holidays and exceptions.'],
+  ['Lags', 'Counted on the calendar the P6 file names: predecessor (the P6 default), successor, project default or 24-hour. MS Project lags are counted on the successor’s calendar, and elapsed lags around the clock. FS, SS, FF and SF links, with lags and leads.'],
+  ['Constraints', 'Start and Finish On, On or Before, and On or After work as in P6, for the primary and the secondary constraint. Mandatory Start and Finish override logic, as in P6; RunF9 then also shows the finish logic alone would give. A secondary constraint beside a mandatory one is not used.'],
+  ['Other projects', 'Work tied to another project is held at the external early start and late finish in the file. Without an external date, it is held at the other project’s own dates when that project is in the file, else at the early start P6 gave it. When the file’s options say to ignore other projects, nothing is held.'],
+  ['Total float', 'The lesser of start float and finish float, in work days on the activity’s calendar (finish float once work has started). It is measured to the project’s Must Finish By date when the file has one, otherwise to the latest early finish. Must Finish By, a late constraint or an external late finish can make it negative.'],
+  ['Critical', 'Open work that meets the file’s own definition in P6: total float at or below its limit, or being on the longest path. Without one, total float of zero or less. The Overview says which is used. Finished work, level of effort and WBS summaries are never critical.'],
   ['Longest path', 'Traced back from the latest finish through the links that drive each date, whatever the float. P6’s longest path stops at a mandatory constraint that sets a date. RunF9 flags that constraint and traces the driving path on through it, to the logic behind it.'],
-  ['Baseline', 'One baseline is used for variance, missed tasks and BEI, and it is named on the Overview under Why this status. It can be the one you chose for the project, an earlier upload, the P6 baseline inside the file, or the file’s own target dates.'],
+  ['Float paths', 'Analysis tools lists the five chains closest to moving the contract milestone. Path 1 drives it; each next path shows how many work days it can slip first. On the Gantt chart, Trace what drives this shows the driving chain into any open activity.'],
+  ['Contract milestone', 'The forecast, days late, recovery and risk are measured on one milestone. RunF9 picks a completion milestone by its name, finish constraint and place in the logic, and the Overview names it. The required date is that milestone’s Finish On, Finish On or Before or Mandatory Finish date, else Must Finish By. You can change both on the Overview. A date entered there does not change float.'],
+  ['Baseline', 'One baseline is used for variance, missed tasks and BEI, and the Overview names it under Why this status. In order: the upload you chose or labelled Baseline, the P6 baseline inside the file, the project’s first upload, then the file’s own baseline or target dates.'],
 ]
 
 const FILES: { name: string; reads: string; writes: string }[] = [
-  { name: 'Primavera P6 (.xer)', reads: 'Activities, WBS, logic, calendars, primary constraints, progress, resources, costs and the project baseline when it was exported with the file.', writes: 'Your original file with RunF9’s dates and float written in. Codes, UDFs and notebooks come back as they were.' },
-  { name: 'Primavera P6 (.xml)', reads: 'The same as XER.', writes: 'Exports as XER, built from what RunF9 read.' },
-  { name: 'Microsoft Project (.xml)', reads: 'Tasks, links, calendars, constraints, deadlines, progress, resources and Baseline (0). A .mpp file must be saved as XML first.', writes: 'Project XML. It has no setting for retained logic, so check the calculation options there.' },
-  { name: 'Excel or CSV', reads: 'The columns you have: ID, name, duration, dates and predecessors. Without predecessors there is no float.', writes: 'A P6-style layout, an import workbook, a 3-week look-ahead, or CSV. These leave out calendars; the P6 layout has no logic.' },
-  { name: 'PDF, Word or PowerPoint', reads: 'The activity table, as printed. Check the count: a picture of a schedule carries no logic.', writes: 'Not written back. Reports download separately.' },
+  { name: 'Primavera P6 (.xer)', reads: 'Activities, WBS, logic, calendars, constraints, progress, suspend and resume dates, external dates, scheduling options, resources, costs, and the project baseline when it was exported with the file. An XER that was cut off is refused unless you choose to import what is there.', writes: 'Your original file with RunF9’s dates and float written in. Codes, UDFs and notebooks come back as they were.' },
+  { name: 'Primavera P6 (.xml)', reads: 'The same as XER.', writes: 'Exports as XER, built from what RunF9 read: codes, UDFs and notebooks are left out.' },
+  { name: 'Microsoft Project (.xml)', reads: 'Tasks, links, calendars, constraints, deadlines, progress, resources and Baseline (0). A manually scheduled task gets a Start On or After constraint at its date. A .mpp file must be saved as XML first.', writes: 'Project XML. It has no setting for retained logic, so check the calculation options there.' },
+  { name: 'Excel or CSV', reads: 'The columns you have: ID, name, duration, dates, progress and predecessors. Summary rows become the WBS. The upload says which sheet was read and how dates and durations were understood. Without predecessors there is no float.', writes: 'A P6-style layout (no logic), an import workbook, a 3-week look-ahead, or CSV. P6 and MS Project do not read calendars from the import workbook: set them there.' },
+  { name: 'PDF, Word or PowerPoint', reads: 'The activity table, as printed. Check the count: a picture of a schedule carries no logic.', writes: 'A PDF Gantt of any schedule. Written reports download as PDF or Word.' },
 ]
 
 const NOT_SENT = [
@@ -37,12 +43,15 @@ const NOT_SENT = [
 ]
 
 const LIMITS = [
-  'Dates are whole days. Work shorter than a day, shifts and hours of the day are rounded, so a chain of very short activities can differ from P6.',
-  'Only the primary constraint is used. Secondary constraints and As Late As Possible are reported at import, not applied.',
-  'One project per file. Other projects in an XER are listed but not read, and links to them are skipped.',
-  'Resource dependent activities follow their activity calendar, not the resource’s calendar.',
-  'Activity codes, UDFs and resource curves are kept in your file but not analyzed.',
-  'P6 can define critical by longest path or by a float limit. RunF9 uses total float of zero or less, and shows the longest path separately.',
+  'As Late As Possible is reported at import, not applied: the activity is scheduled as soon as possible.',
+  'Expected finish dates are reported, not applied: the remaining duration is used.',
+  'The P6 progress option Actual Dates is not modeled: retained logic is used, and the upload says so.',
+  'Holidays that a P6 calendar only inherits from its base calendar are not read. The calendar’s own work week and exceptions are used.',
+  'P6 and MS Project files uploaded before RunF9 read working hours are calculated in whole days until the same file is uploaded again. Analysis tools, How RunF9 schedules this file, says which applies.',
+  'Resource dependent activities follow their activity calendar, not the resource’s calendar. RunF9 does not level resources when it recalculates.',
+  'One project per file. When an XER or P6 XML holds several, RunF9 asks which to import; links to the others become external dates.',
+  'MS Project elapsed durations are converted to work days, five for every seven calendar days.',
+  'Activity codes, UDFs and resource curves are kept in your original file but not analyzed.',
   'The delay windows split movement by recalculating each update. They support a forensic opinion; they are not one.',
 ]
 
@@ -93,7 +102,7 @@ export default function HelpPage() {
               </div>
             ))}
           </dl>
-          <p className="mt-3 text-body text-warm-600">Every upload lists what was converted, assumed or left out. Your original file is kept and can be downloaded.</p>
+          <p className="mt-3 max-w-[80ch] text-body text-warm-600">Every upload lists what was converted, assumed or left out. Your original file is kept and can be downloaded. The monthly update package, under Export, puts the narrative, PDF Gantt, comparison with the previous update, look-ahead and schedule file in one ZIP.</p>
         </Card>
         <Card id="ai" title="What is never sent to AI">
           <Bullets items={NOT_SENT} />

@@ -53,6 +53,13 @@ export const FILTERS: { id: Filter; label: string; test: (a: GanttActivity) => b
   { id: 'active', label: 'In progress', test: a => progressOf(a) === 'in_progress' },
 ]
 
+/**
+ * The activities a DCMA check shows: those it names, and for the checks on relationships (leads, lags, types) both ends of
+ * every link found, or the link could not be seen. The list of links is cut in very long schedules; the check's own is not.
+ */
+export const checkCodes = (offenders: readonly string[], links?: readonly { from: string; to: string }[]): string[] =>
+  [...new Set([...offenders, ...(links ?? []).flatMap(l => [l.from, l.to])])]
+
 /* ─── Date window ─────────────────────────────── */
 
 export type WindowId = 'all' | '3w' | '6w' | '3m' | 'custom'

@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Activity } from '@/lib/db'
 import { lookaheadRows } from '@/lib/export/analysis-xlsx'
-import { cleanColumns, comparator, COLUMN, finishVariance, layoutColumns, MIN_CHART } from './columns'
-import { activitiesByCode, buildGroups, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
+import { cleanColumns, comparator, COLUMN, days2, finishVariance, layoutColumns, MIN_CHART } from './columns'
+import { activitiesByCode, buildGroups, checkCodes, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
 import { DEFAULT_VIEW, ganttHref, readView, writeView } from './view'
 
 const act = (id: string, o: Partial<GanttActivity> = {}): GanttActivity => ({
@@ -175,5 +175,23 @@ describe('activities without a row', () => {
     const task = act('LOE1')
     expect(activitiesByCode([task, loe]).get('loe1')).toBe(task)
     expect(activitiesByCode([loe, task]).get('loe1')).toBe(task)
+  })
+})
+
+describe('what a check shows on the chart', () => {
+  // Health lists links; the chart got one activity of each, so the link it was opened for could not be seen.
+  it('has both ends of every link, once each, and what the check names beyond the listed links', () => {
+    expect(checkCodes(['B', 'Z'], [{ from: 'A', to: 'B' }, { from: 'B', to: 'C' }])).toEqual(['B', 'Z', 'A', 'C'])
+    expect(checkCodes(['B', 'B'])).toEqual(['B'])
+  })
+})
+
+describe('part-day values', () => {
+  it('days read to two decimals, as in the details, without noise', () => {
+    const text = (id: 'float' | 'dur', over: Partial<GanttActivity>) => COLUMN.get(id)!.text(act('A', over), () => '')
+    expect(text('float', { totalFloat: 1.38 })).toBe('1.38d')
+    expect(text('float', { totalFloat: 8.91 - 12.79 })).toBe('-3.88d')
+    expect(text('float', { totalFloat: 3 })).toBe('3d')
+    expect(days2(-0.001)).toBe(0)
   })
 })

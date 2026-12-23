@@ -22,6 +22,7 @@ import {
   Layers,
   LifeBuoy,
 } from 'lucide-react'
+import type { ScheduleOptions } from '@/lib/planning/types'
 import { fmtDate } from '@/lib/format'
 import { siteCaptureEnabled } from '@/lib/site/capture'
 import { Logo } from '@/components/Logo'
@@ -48,7 +49,7 @@ interface Schedule {
   inHistory?: boolean
   classification?: string | null
   uploadOrigin?: string | null
-  dataDateEntered?: boolean
+  options?: ScheduleOptions | null; dataDateEntered?: boolean
   historyOverride?: boolean
   /** Update series key (the file's project ID) */
   projectKey?: string | null; workspaceId?: string | null
@@ -119,7 +120,8 @@ const sideItem = (active: boolean, open: boolean) =>
 const pageLabel = (pathname: string) => {
   for (const t of PROJECT_TABS) {
     const v = t.views?.find(x => pathname.startsWith(x.href))
-    if (v) return `${t.label} · ${v.label}`
+    // Its first view is the tab itself: "Gantt chart", not "Gantt chart · Gantt".
+    if (v) return v.href === t.href ? t.label : `${t.label} · ${v.label}`
     if (pathname.startsWith(t.href)) return t.label
   }
   if (pathname.startsWith('/dashboard/ask')) return 'Ask'
@@ -334,7 +336,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     try { localStorage.setItem('runf9.sidebar', next) } catch { /* storage blocked */ }
   }
 
-  useLayoutTitle([pageLabel(pathname).replace('Gantt chart · Gantt', 'Gantt chart'), inProject ? selectedSchedule?.name : null])
+  useLayoutTitle([pageLabel(pathname), inProject ? selectedSchedule?.name : null])
 
   /* ── Auth ── */
   useEffect(() => {
@@ -692,8 +694,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                           {owns && (
                             <div className="hidden md:block">
                               <MoreMenu label="Add to project" trigger={<><Plus size={14} aria-hidden="true" /> Add to project</>} items={[
-                                { label: 'Schedule update (P6 or Microsoft Project file)', onSelect: openUploadHere, icon: <Upload size={15} aria-hidden="true" /> },
-                                { label: 'Project record (email, minutes, daily report, contract)', onSelect: addRecord, icon: <FileText size={15} aria-hidden="true" /> },
+                                { label: 'Schedule update (P6, MS Project, Excel)', onSelect: openUploadHere, icon: <Upload size={15} aria-hidden="true" /> },
+                                { label: 'Project record (email, minutes, contract)', onSelect: addRecord, icon: <FileText size={15} aria-hidden="true" /> },
                                 ...(captureOn ? [{ label: 'Site capture (photo and note)', onSelect: addCapture, icon: <Camera size={15} aria-hidden="true" /> }] : []),
                               ]} />
                             </div>
