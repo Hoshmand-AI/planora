@@ -239,7 +239,7 @@ async function adapterFor(cfg: Route): Promise<LlmAdapter> {
   return adapter
 }
 
-/** Free-text completion. Returns null when no model is available (callers must degrade gracefully). */
+/** A spend cap (the organization's daily or the person's per-minute AI limit) was reached; the message is written for users. */
 export class AiQuotaError extends Error {}
 
 async function enforceQuota() {

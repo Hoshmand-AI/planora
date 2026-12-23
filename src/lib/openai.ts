@@ -10,6 +10,7 @@ import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { ScheduleComparison } from '@/lib/analysis/compare'
 import { buildReport, reportSupplement, type ReportInput } from '@/lib/export/reports'
 import { withProvenance } from '@/lib/export/provenance'
+import { ELAPSED_NOTE, lagIsElapsed, lagText } from '@/lib/figures'
 import { checkInputs } from '@/lib/analysis/input-checks'
 import { detectInjection } from '@/lib/rag/injection'
 
@@ -39,28 +40,53 @@ interface ScheduleContext {
   grounding?: { system: string; data: string }
 }
 
-/** Ask AI: the system prompt (schedule facts) and the offline fallback for a question. */
 export const WITHHELD_NAME = '[name withheld: it reads like an instruction to an AI]'
+const WITHHELD_LINE = '[line withheld: it reads like an instruction to an AI]'
 
 /**
  * Schedule files come from other parties (a contractor's XER reviewed by the owner). Names in them are
  * data: any activity, WBS or project name that reads like an instruction to an AI is withheld before
- * the schedule facts are written into a prompt.
+ * the schedule facts are written into a prompt. So is each sentence written earlier from the names (the
+ * overview, the status reasons, the comparison, the baseline line), which can also name an activity that
+ * only the previous update has.
  */
-export function screenScheduleText<T extends Pick<ScheduleContext, 'schedule' | 'activities'>>(context: T): T {
+export function screenScheduleText<T extends Pick<ScheduleContext, 'schedule' | 'activities' | 'brief' | 'analysis' | 'comparison'>>(context: T): T {
+  const { schedule, activities, brief, analysis, comparison } = context
   const bad = (t: string | null | undefined) => !!t && detectInjection(t).length > 0
-  if (!bad(context.schedule.name) && !context.activities.some(a => bad(a.name) || bad(a.wbs))) return context
-  return {
-    ...context,
-    schedule: bad(context.schedule.name) ? { ...context.schedule, name: WITHHELD_NAME } : context.schedule,
-    activities: context.activities.map(a => (bad(a.name) || bad(a.wbs) ? { ...a, name: bad(a.name) ? WITHHELD_NAME : a.name, wbs: bad(a.wbs) ? '' : a.wbs } : a)),
+  const withheld = new Set<string>()
+  for (const t of [schedule.name, ...activities.flatMap(a => [a.name, a.wbs]), analysis?.finishMilestone?.name, analysis?.lastActivity?.name]) if (t && !withheld.has(t) && bad(t)) withheld.add(t)
+  const longestFirst = [...withheld].sort((x, y) => y.length - x.length)
+  let changed = withheld.size > 0
+  const line = (t: string) => {
+    if (!t) return t
+    const named = longestFirst.reduce((x, n) => x.split(n).join(WITHHELD_NAME), t)
+    const out = bad(named) ? WITHHELD_LINE : named
+    if (out !== t) changed = true
+    return out
   }
+  const lines = (t: string) => t.split('\n').map(line).join('\n')
+  const name = (t: string) => (withheld.has(t) ? WITHHELD_NAME : t)
+  const screened = {
+    ...context,
+    schedule: withheld.has(schedule.name) ? { ...schedule, name: WITHHELD_NAME } : schedule,
+    activities: activities.map(a => (withheld.has(a.name) || withheld.has(a.wbs) ? { ...a, name: name(a.name), wbs: withheld.has(a.wbs) ? '' : a.wbs } : a)),
+    ...(brief ? { brief: { ...brief, text: lines(brief.text), summary: line(brief.summary) } } : {}),
+    ...(analysis ? { analysis: {
+      ...analysis, statusReasons: analysis.statusReasons.map(line), varianceBasis: line(analysis.varianceBasis),
+      finishMilestone: analysis.finishMilestone && { ...analysis.finishMilestone, name: name(analysis.finishMilestone.name) },
+      lastActivity: analysis.lastActivity && { ...analysis.lastActivity, name: name(analysis.lastActivity.name) },
+      baseline: analysis.baseline && { ...analysis.baseline, header: line(analysis.baseline.header) },
+    } } : {}),
+    ...(comparison ? { comparison: { ...comparison, summary: comparison.summary.map(line) } } : {}),
+  }
+  return changed ? screened : context
 }
 
 /**
  * The activity a question names after the word "activity" or "task" ("float of activity A1000"), or
  * undefined. Only a whole activity ID counts (never part of one), and an ordinary word after "activity"
- * ("which activity has...") is not an ID unless it is written exactly as the ID is.
+ * ("which activity has...") is not an ID unless it is written exactly as the ID is. Without that word
+ * ("why is A1010 late?") the ID must hold a letter and a digit: "the next 10 days" names no activity 10.
  */
 export function namedActivity<T extends { activityId: string }>(question: string, activities: readonly T[]): T | undefined {
   for (const m of question.matchAll(/\b(?:task|activity)\s+(?:id\s+)?#?([A-Za-z0-9\-_.]+)/gi)) {
@@ -72,12 +98,18 @@ export function namedActivity<T extends { activityId: string }>(question: string
       if (found) return found
     }
   }
+  for (const [word] of question.matchAll(/[A-Za-z0-9][A-Za-z0-9\-_.]*/g)) {
+    if (!/\d/.test(word) || !/[A-Za-z]/.test(word)) continue
+    const ids = [word, word.replace(/[.\-_]+$/, '')].map(w => w.toLowerCase())
+    const found = activities.find(a => ids.includes(a.activityId.toLowerCase()))
+    if (found) return found
+  }
   return undefined
 }
 
 export function buildAskPrompt(question: string, rawContext: ScheduleContext): { system: string; offline: () => string } {
   const context = screenScheduleText(rawContext)
-  // Build smart context — don't send all activities, just relevant ones
+  // The system prompt (schedule facts) and the offline answer for a question: the relevant activities, not all of them.
   const { schedule, activities, relationships } = context
   
   const criticalActivities = activities.filter(a => a.isCritical).slice(0, 30)
@@ -149,6 +181,11 @@ ${nearTermActivities.map(a => `- ${a.activityId}: ${a.name} | Duration: ${a.dura
       const preds = relationships.filter(r => r.successorId === found.id || r.successorId === found.activityId)
       const succs = relationships.filter(r => r.predecessorId === found.id || r.predecessorId === found.activityId)
       
+      const byId = new Map([...activities.map(a => [a.activityId, a] as const), ...activities.map(a => [a.id, a] as const)])
+      const tied = (title: string, links: Relationship[], other: (r: Relationship) => string) => (links.length ? `${title}:\n${[
+        ...links.slice(0, 25).map(r => { const a = byId.get(other(r)); return `- ${a ? `${a.activityId} ${a.name}` : 'An activity not in this schedule'} (${[r.type, lagText(r.lag, lagIsElapsed(r, schedule.options))].filter(Boolean).join(' ')})` }),
+        ...(links.length > 25 ? [`and ${links.length - 25} more`] : []),
+      ].join('\n')}\n` : '')
       extraContext = `\nSPECIFIC ACTIVITY DETAIL:
 Activity ID: ${found.activityId}
 Name: ${found.name}
@@ -162,7 +199,7 @@ Baseline Start: ${found.baselineStart} | Baseline Finish: ${found.baselineFinish
 Total Float: ${found.totalFloat} days | Free Float: ${found.freeFloat} days
 Critical: ${found.isCritical} | Status: ${found.status}
 Predecessors: ${preds.length} | Successors: ${succs.length}
-`
+${tied('Predecessors', preds, r => r.predecessorId)}${tied('Successors', succs, r => r.successorId)}${[...preds, ...succs].some(r => r.lag && lagIsElapsed(r, schedule.options)) ? `${ELAPSED_NOTE}\n` : ''}`
     }
   }
   
@@ -229,6 +266,7 @@ function findMissingPredecessors(activities: Activity[], relationships: Relation
 function findMissingSuccessors(activities: Activity[], relationships: Relationship[]): Activity[] {
   const predecessorIds = new Set(relationships.map(r => r.predecessorId))
   return activities.filter(a => 
+    a.status !== 'complete' && 
     a.activityType === 'task' && 
     !predecessorIds.has(a.id) && 
     !predecessorIds.has(a.activityId)

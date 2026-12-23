@@ -189,7 +189,7 @@ export function rowToRetrieved(r: Record<string, unknown>): RetrievedChunk {
   return { ...base, citation: citationFor(base) }
 }
 
-/** Postgres full-text retriever. A vector backend would implement Retriever with the same scope rules. */
+/** Postgres full-text retriever; HybridRetriever below adds a vector search with the same scope rules. */
 export class PostgresFtsRetriever implements Retriever {
   readonly backend = 'postgres-fts'
   constructor(private q: Q) {}

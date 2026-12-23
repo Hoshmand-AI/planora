@@ -1,11 +1,16 @@
 // Emails saved from a mail program (.eml) and meeting transcripts exported from Teams, Zoom or Meet
 // (.vtt, .srt), turned into plain text for the same pipeline as every other document. Pure.
 
-const decodeQp = (s: string) => Buffer.from(s.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString('utf8')
-const decodeB64 = (s: string) => Buffer.from(s.replace(/\s+/g, ''), 'base64').toString('utf8')
-const decodeBody = (body: string, encoding: string) => (/quoted-printable/i.test(encoding) ? decodeQp(body) : /base64/i.test(encoding) ? decodeB64(body) : body)
+/** Bytes in the charset the sender states; UTF-8 when none is stated or its name is unknown. */
+function decodeBytes(bytes: Buffer, charset?: string): string {
+  if (charset && !/^(?:us-)?ascii$/i.test(charset)) try { return new TextDecoder(charset).decode(bytes) } catch { /* not a known name */ }
+  return bytes.toString('utf8')
+}
+const decodeQp = (s: string, charset?: string) => decodeBytes(Buffer.from(s.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1'), charset)
+const decodeB64 = (s: string, charset?: string) => decodeBytes(Buffer.from(s.replace(/\s+/g, ''), 'base64'), charset)
+const decodeBody = (body: string, encoding: string, charset?: string) => (/quoted-printable/i.test(encoding) ? decodeQp(body, charset) : /base64/i.test(encoding) ? decodeB64(body, charset) : body)
 /** RFC 2047 encoded words in headers: =?utf-8?B?...?= and =?utf-8?Q?...?= */
-const decodeWords = (s: string) => s.replace(/=\?[^?]+\?([BbQq])\?([^?]*)\?=/g, (_, kind: string, data: string) => (kind.toUpperCase() === 'B' ? decodeB64(data) : decodeQp(data.replace(/_/g, ' '))))
+const decodeWords = (s: string) => s.replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_, name: string, kind: string, data: string) => { const charset = name.split('*')[0]; return kind.toUpperCase() === 'B' ? decodeB64(data, charset) : decodeQp(data.replace(/_/g, ' '), charset) })
 // By position, not by pattern: /<[^>]*>/ searches to the end of the text again from every "<" that is never closed.
 /** Text without anything between a "<" and the next ">"; each is replaced by what `by` makes of it. */
 function withoutTags(s: string, by: (tag: string) => string): string {
@@ -70,7 +75,7 @@ function entityText(headers: Map<string, string>, body: string, depth = 0): stri
     return pick ? entityText(pick.headers, pick.body, depth + 1) : ''
   }
   if (!/^text\//i.test(type)) return ''
-  const text = decodeBody(body, headers.get('content-transfer-encoding') || '')
+  const text = decodeBody(body, headers.get('content-transfer-encoding') || '', /charset="?([^";\s]+)/i.exec(type)?.[1])
   return /^text\/html/i.test(type) ? stripHtml(text) : text
 }
 

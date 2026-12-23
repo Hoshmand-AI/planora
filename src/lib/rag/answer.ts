@@ -2,7 +2,7 @@
 // the passages may go to the model, generate, validate citations, and log the retrieval (ids only).
 
 import { query } from '@/lib/db'
-import { chat, AiQuotaError, RestrictedDataError } from '@/lib/llm/provider'
+import { chat, AiQuotaError, AiRefusalError, RestrictedDataError } from '@/lib/llm/provider'
 import { askMessages, buildAskPrompt, askScheduleQuestion } from '@/lib/openai'
 import { log } from '@/lib/server/log'
 import { finishGroundedAnswer, flaggedNote, groundedPrompt, groundingMode, partition, passagesAnswer, REPORT_QUERIES, type GroundingMode } from './grounding'
@@ -57,7 +57,7 @@ export async function groundedAsk(question: string, ctx: AskContext, a: Args): P
         text = await chat(askMessages(prompt.system, question, groundedPrompt(usable, question)), { temperature: 0.2, maxTokens: 2000, purpose: 'ask_ai.documents' })
       } catch (err) {
         if (err instanceof RestrictedDataError) { mode = 'withheld_restricted'; reason = err.message }
-        else if (err instanceof AiQuotaError) { mode = 'passages_only'; reason = err.message }
+        else if (err instanceof AiQuotaError || err instanceof AiRefusalError) { mode = 'passages_only'; reason = err.message }
         else { log('warn', 'model call failed', { purpose: 'ask_ai.documents', error: (err as Error).message }); mode = 'passages_only'; reason = 'AI analysis is temporarily unavailable.' }
       }
       if (text) {

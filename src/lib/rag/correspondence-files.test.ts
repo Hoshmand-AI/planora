@@ -23,6 +23,22 @@ describe('saved emails and meeting transcripts', () => {
     expect(t).not.toContain('JVBERi0')
   })
 
+  it('decodes the charset the sender states: quoted-printable, base64 and encoded headers', () => {
+    const cp = (body: string, enc: string, charset = 'Windows-1252') => emailToText(`Subject: =?windows-1252?Q?Can=92t_pour?=\r\nContent-Type: text/plain; charset="${charset}"\r\nContent-Transfer-Encoding: ${enc}\r\n\r\n${body}`)
+    expect(cp('We can=92t pour =96 the inspector didn=92t show.', 'quoted-printable')).toBe('Subject: Can’t pour\n\nWe can’t pour – the inspector didn’t show.')
+    expect(cp(Buffer.from([0x43, 0x61, 0x66, 0xe9]).toString('base64'), 'base64')).toContain('Café')
+    // An unknown name, or plain ASCII: UTF-8 as before.
+    for (const name of ['x-nobody-knows', 'us-ascii']) expect(cp('Caf=C3=A9', 'quoted-printable', name)).toContain('Café')
+  })
+
+  it('reads text files that are not UTF-8', async () => {
+    const text = async (b: Buffer) => (await extractDocument(b, 'note.txt')).pages[0].text
+    expect(await text(Buffer.from('We can\x92t pour', 'latin1'))).toBe('We can’t pour')
+    expect(await text(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('We can’t pour today', 'utf16le')]))).toBe('We can’t pour today')
+    expect(await text(Buffer.from('We cannot pour today', 'utf16le'))).toBe('We cannot pour today')
+    await expect(text(Buffer.from(`text${'\0'.repeat(20)}text text text`))).rejects.toMatchObject({ code: 'not_text' })
+  })
+
   it('falls back to the HTML part without its markup', () => {
     const t = emailToText('Subject: Hold\r\nContent-Type: text/html\r\n\r\n<div>Inspection is <b>on hold</b>.</div><script>x()</script>')
     expect(t).toContain('Inspection is  on hold .'.replace(/\s+/g, ' ').slice(0, 10))

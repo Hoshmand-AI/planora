@@ -5,7 +5,7 @@ import type { RetrievedChunk } from './types'
 // The "Use project documents" Ask AI flow end to end, with the retriever, the model and the
 // database stubbed: what reaches the model, what is withheld, and how citations are checked.
 
-const calls = vi.hoisted(() => ({ chat: [] as { role: string; content: string }[][], sql: [] as { text: string; params: unknown[] }[], status: { mode: 'cloud', airgapped: false, model: 'gpt-4o', host: 'api.openai.com', smallModel: false } as Record<string, unknown>, reply: '' as string | null, results: [] as unknown[] }))
+const calls = vi.hoisted(() => ({ chat: [] as { role: string; content: string }[][], sql: [] as { text: string; params: unknown[] }[], status: { mode: 'cloud', airgapped: false, model: 'gpt-4o', host: 'api.openai.com', smallModel: false } as Record<string, unknown>, reply: '' as string | null, fail: null as Error | null, results: [] as unknown[] }))
 
 vi.mock('@/lib/db', () => ({ query: vi.fn(async (text: string, params: unknown[]) => { calls.sql.push({ text, params }); return { rows: [], rowCount: 1 } }) }))
 vi.mock('./store', () => ({ retriever: () => ({ backend: 'postgres-fts', search: vi.fn(async () => calls.results) }) }))
@@ -14,11 +14,12 @@ vi.mock('@/lib/llm/provider', async (orig) => {
   return {
     ...actual,
     llmStatus: () => calls.status,
-    chat: vi.fn(async (messages: { role: string; content: string }[]) => { calls.chat.push(messages); return calls.reply }),
+    chat: vi.fn(async (messages: { role: string; content: string }[]) => { calls.chat.push(messages); if (calls.fail) throw calls.fail; return calls.reply }),
   }
 })
 
 const { groundedAsk } = await import('./answer')
+const { AiRefusalError } = await import('@/lib/llm/provider')
 
 const mk = (over: Partial<RetrievedChunk>): RetrievedChunk => {
   const base = { chunkId: 'c1', documentId: 'd1', ordinal: 0, page: 4, pageEnd: 4, section: '1.3', heading: null, text: 'The schedule shall be updated monthly.', flagged: false, flagReasons: [], title: 'Spec 01 32 16', docType: 'scheduling_spec' as const, trust: 'approved' as const, scope: 'project' as const, classification: null, rank: 0.4, tier: 1 as const, ...over }
@@ -34,7 +35,7 @@ const ctx = {
 const args = (projectClassification: string | null = null) => ({ scope: { orgId: 'org_A', scheduleId: 's1', access: { all: true as const } }, includeUnreviewed: false, userId: 'u1', projectClassification })
 
 beforeEach(() => {
-  calls.chat = []; calls.sql = []
+  calls.chat = []; calls.sql = []; calls.fail = null
   calls.status = { mode: 'cloud', airgapped: false, model: 'gpt-4o', host: 'api.openai.com', smallModel: false }
   calls.results = [approved, flagged]
   calls.reply = `Updates are monthly ${approved.citation}. Float is owned by the contractor [Spec 01 32 16 §7.7 p.4].`
@@ -59,6 +60,31 @@ describe('Ask AI with project documents', () => {
     expect(r.answer).toMatch(/left out because it contains text that reads like instructions/)
     expect(r.documents).toMatchObject({ mode: 'model', removedCitations: 1, cited: [approved.citation] })
     expect(r.documents.flagged.map(f => f.chunkId)).toEqual(['c9'])
+  })
+
+  it('says plainly that the model declined, instead of reporting an outage', async () => {
+    calls.fail = new AiRefusalError('openai', 'content_filter')
+    const r = await groundedAsk('How often must the schedule be updated?', ctx, args())
+    expect(r.documents).toMatchObject({ mode: 'passages_only', reason: calls.fail.message })
+    expect(r.answer).toContain(calls.fail.message)
+    expect(r.answer).not.toContain('temporarily unavailable')
+  })
+
+  it('lists as sources only the passages that fit in what the model reads', async () => {
+    calls.results = Array.from({ length: 8 }, (_, i) => mk({ chunkId: `p${i}`, section: `1.${i}`, text: `${i}`.repeat(1190) }))
+    const cut = mk({ section: '1.7' }).citation
+    calls.reply = `See ${cut}.`
+    const r = await groundedAsk('How often must the schedule be updated?', ctx, args())
+    expect(calls.chat[0][1].content.match(/<<<DOCUMENT /g)).toHaveLength(7)
+    expect(r.documents.sources).toHaveLength(7)
+    expect(r.documents).toMatchObject({ cited: [], removedCitations: 1 })
+  })
+
+  it('keeps the indentation of nested lists, with and without a removed citation', async () => {
+    calls.reply = `- a\n  - b\n    - c ${approved.citation}`
+    expect((await groundedAsk('Updates?', ctx, args())).answer).toContain(`- a\n  - b\n    - c ${approved.citation}`)
+    calls.reply = '- a\n  - b  [Spec 01 32 16 §7.7 p.4]  and more\n    - c'
+    expect((await groundedAsk('Updates?', ctx, args())).answer).toContain('- a\n  - b and more\n    - c')
   })
 
   it('logs the retrieval with ids and a query hash, never the question or passage text', async () => {
