@@ -5,6 +5,8 @@ import { type RobotMood } from '@/components/Robot'
 import { FinishHero } from '@/components/FinishHero'
 import { RingTile, CounterTile } from '@/components/Glance'
 import { Disclosure } from '@/components/Disclosure'
+import { ContractTargetForm } from '@/components/ContractTargetForm'
+import type { FinishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
 import type { CriticalPathStatus } from '@/lib/analysis/critical-status'
 import Link from 'next/link'
@@ -17,7 +19,7 @@ import { useRouter } from 'next/navigation'
 
 /** One project: the selected schedule's overview. Home (/dashboard) lists every project. */
 export default function ProjectPage() {
-  const { selectedSchedule, metrics, metricsError, refreshMetrics, can, openUpload } = useApp()
+  const { selectedSchedule, metrics, metricsError, refreshMetrics, refreshSchedules, can, openUpload } = useApp()
   // Earned value and the analysis tools used to be tabs of this page; links that still point at them move on.
   const router = useRouter()
   useEffect(() => {
@@ -30,10 +32,11 @@ export default function ProjectPage() {
     window.addEventListener('hashchange', go)
     return () => window.removeEventListener('hashchange', go)
   }, [router])
-  // The deadline position from the daily brief (the contract milestone and its required date), so the finish answer
-  // and the attention list below it never disagree. undefined while it loads.
+  // The daily brief's headline: the same milestone's forecast with the edits made in RunF9, when there are any.
   const [headline, setHeadline] = useState<DailyBrief['headline'] | null | undefined>(undefined)
   useEffect(() => { setHeadline(undefined) }, [selectedSchedule?.id])
+  // Bumped when the contract milestone or the required date changes, so the brief below is read again.
+  const [briefRev, setBriefRev] = useState(0)
   // DCMA pass count for the Quality tile (the Quality tab has the detail).
   const [quality, setQuality] = useState<{ passed: number; applicable: number; failing: number } | null>(null)
   useEffect(() => {
@@ -69,6 +72,8 @@ export default function ProjectPage() {
   const statusReasons = (mx.statusReasons as string[]) ?? []
   const forecastFinish = (mx.forecastFinish as string) || null
   const reportedFinish = (mx.reportedFinish as string) || null
+  // The forecast, the required date, the days between them and the baseline, all of the same activity.
+  const position = (mx.finish as FinishPosition | undefined) ?? null
   // Both finish bases, labelled, when an overruled mandatory constraint separates them.
   const scheduledFinish = (mx.scheduledFinish as string) || null
   const logicFinish = (mx.logicFinish as string) || null
@@ -104,16 +109,17 @@ export default function ProjectPage() {
             RunF9 could not load this schedule&apos;s numbers. <button type="button" onClick={() => { refreshMetrics() }} className="underline font-medium">Try again</button>
           </p>
         )}
-        <FinishHero status={status} forecastFinish={forecastFinish}
-          mustFinishBy={(mx.mustFinishBy as string) || null} baselineFinish={(mx.baselineFinish as string) || null}
+        <FinishHero status={status} position={position}
           projectStart={(mx.projectStart as string) || null} dataDate={selectedSchedule.dataDate ?? null}
-          deadline={headline?.required ? { required: headline.required, daysBehind: headline.daysBehind, text: headline.text } : null} pending={headline === undefined}
+          withEdits={Number(mx.editsCount ?? 0) > 0 ? headline?.forecast : null}
           reason={!m ? (metricsError ? 'The numbers for this schedule could not be loaded.' : 'Reading this schedule…') : statusReasons[0] ? null
-            : status === 'no_baseline' && !headline?.required ? (isBaselineUpload
+            : status === 'no_baseline' && !position?.required ? (isBaselineUpload
               ? 'This upload is the baseline. Upload a status update of the same project and RunF9 measures variance against it.'
               : 'There is no baseline or required finish to measure this forecast against. Mark an upload of this project as Baseline to track variance.')
             : null}
-          note={undatedNote} />
+          note={undatedNote}
+          action={position && selectedSchedule.sourceType !== 'generated' ? <ContractTargetForm scheduleId={selectedSchedule.id} position={position} canEdit={can('schedule.write')}
+            onSaved={async () => { setBriefRev(v => v + 1); await Promise.all([refreshMetrics(), refreshSchedules()]) }} /> : null} />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Until the numbers arrive the tiles show a dash, never a made-up 0 */}
           {m ? <RingTile mood={percentComplete >= 100 ? 'done' : 'working'} percent={percentComplete} label="complete" sub="by duration" />
@@ -121,7 +127,7 @@ export default function ProjectPage() {
           <CounterTile mood={varianceTone}
             value={!m ? '—' : varianceDays == null ? <span className="text-warm-600">{isBaselineUpload ? 'This is the baseline' : 'No baseline'}</span> : varianceDays !== 0 ? `${varianceDays > 0 ? '+' : ''}${varianceDays}d` : '0d'}
             label="Variance vs baseline"
-            sub={!m ? (metricsError ? 'not available' : 'loading…') : varianceDays == null ? (isBaselineUpload ? 'measured from the next update' : 'mark an upload as Baseline to measure it') : 'calendar days'} />
+            sub={!m ? (metricsError ? 'not available' : 'loading…') : varianceDays == null ? (isBaselineUpload ? 'measured from the next update' : 'mark an upload as Baseline to measure it') : position?.separate && position.measured && position.baseline ? `${position.measured.name}, calendar days` : 'calendar days'} />
           <CounterTile mood={criticalPath && !criticalPath.determined ? 'waiting' : 'idle'}
             value={!m || (criticalPath && !criticalPath.determined) ? '—' : String(criticalCount)} label="Critical activities"
             sub={!m ? (metricsError ? 'not available' : 'loading…') : criticalPath && (!criticalPath.determined || criticalCount === 0) ? criticalPath.label : totalActivities > 0 ? `of ${totalActivities} total` : 'total activities'} />
@@ -155,7 +161,7 @@ export default function ProjectPage() {
       </section>
 
       {/* What needs attention, then the detail behind it in folded cards (one page, where Today and Overview used to be two). */}
-      <ProjectBrief onHeadline={setHeadline} />
+      <ProjectBrief onHeadline={setHeadline} refresh={briefRev} />
 
       {/* Only what the forecast and the tiles above do not already say: the next milestones, with the project type and length. Folded. */}
       {brief && (brief.nextMilestones.length > 0 || warnings.length > 0) && (

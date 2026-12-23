@@ -53,15 +53,17 @@ const FIELD_VERB: Record<DateField, string> = {
 export function checkInputs(s: AnalyzableSchedule): DataQuestion[] {
   const out: DataQuestion[] = []
   const perRule = new Map<string, DataQuestion[]>()
-  const overflow = new Map<string, { severity: Severity; codes: string[]; summary: (n: number) => string }>()
+  // `count` is what the summary sentence counts: questions rolled up, which for repeated names are names, not activities.
+  const overflow = new Map<string, { severity: Severity; codes: string[]; count: number; summary: (n: number) => string }>()
   const usedIds = new Set<string>()
 
   const push = (q: DataQuestion, summary?: (n: number) => string) => {
     const list = perRule.get(q.rule) ?? []
     perRule.set(q.rule, list)
     if (list.length >= MAX_PER_RULE && summary) {
-      const o = overflow.get(q.rule) ?? { severity: q.severity, codes: [], summary }
+      const o = overflow.get(q.rule) ?? { severity: q.severity, codes: [], count: 0, summary }
       o.codes.push(...q.activityCodes)
+      o.count += q.rule === 'duplicate_names' ? 1 : q.activityCodes.length
       overflow.set(q.rule, o)
       return
     }
@@ -280,13 +282,14 @@ export function checkInputs(s: AnalyzableSchedule): DataQuestion[] {
       g.push(a)
       groups.set(key, g)
     }
-    groups.forEach((g) => {
-      if (g.length < 3) return
+    // The most repeated names first: with a cap on how many are asked about, those are the ones worth a question.
+    const repeated = [...groups.values()].filter((g) => g.length >= 3).sort((x, y) => y.length - x.length)
+    repeated.forEach((g) => {
       push({
         id: `duplicate_names:${g[0].name.trim()}`, severity: 'info', rule: 'duplicate_names', activityCodes: g.map((a) => a.code).slice(0, 25),
         question: `${g.length} activities are all named '${g[0].name.trim()}' — can the names say where or what (area, level, trade) so they can be told apart?`,
         detail: `Codes: ${g.map((a) => a.code).slice(0, 10).join(', ')}${g.length > 10 ? ', …' : ''}.`,
-      })
+      }, (n) => `${n} more names are each used by 3 or more activities — can they say where or what?`)
     })
   }
 
@@ -294,7 +297,7 @@ export function checkInputs(s: AnalyzableSchedule): DataQuestion[] {
   overflow.forEach((o, rule) => {
     const q: DataQuestion = {
       id: `${rule}:_more`, severity: o.severity, rule, activityCodes: o.codes.slice(0, 100),
-      question: o.summary(o.codes.length),
+      question: o.summary(o.count),
       detail: `Codes: ${o.codes.slice(0, 15).join(', ')}${o.codes.length > 15 ? ', …' : ''}.`,
     }
     const list = perRule.get(rule)!

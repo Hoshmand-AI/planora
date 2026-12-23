@@ -161,6 +161,17 @@ describe('checkInputs', () => {
     expect(d[0].activityCodes).toEqual(['N1', 'N2', 'N3'])
   })
 
+  it('asks about the 20 most repeated names and rolls the rest into one question', () => {
+    // 120 names, each used 3 times, and one used 7 times (a generated 15,000-activity file asked 4,200 questions).
+    const acts = Array.from({ length: 120 }, (_, n) => [1, 2, 3].map(k => act(`N${n}-${k}`, { name: `Work ${n}` }))).flat()
+    const many = Array.from({ length: 7 }, (_, k) => act(`Z${k}`, { name: 'Install Drywall' }))
+    const d = checkInputs(sched([...acts, ...many])).filter(q => q.rule === 'duplicate_names')
+    expect(d).toHaveLength(21)
+    expect(d[0].question).toMatch(/^7 activities are all named 'Install Drywall'/)
+    expect(d[20]).toMatchObject({ id: 'duplicate_names:_more' })
+    expect(d[20].question).toMatch(/^101 more names are each used by 3 or more activities/) // names, not their 303 activities
+  })
+
   it('sorts errors first and returns nothing for a clean schedule', () => {
     const qs = checkInputs(
       sched([act('L1', { duration: 60 }), act('W', { earlyStart: '2026-03-07', earlyFinish: '2026-03-13' }), act('F', { earlyStart: '2026-03-10', earlyFinish: '2026-03-05' })]),

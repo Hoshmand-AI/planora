@@ -118,17 +118,21 @@ export interface DailyBriefInput {
   required: { date: string; source: string | null; milestone: { code: string; name: string } | null } | null
   /** Forecast date of that milestone (the project finish when there is none) */
   milestoneForecast: string | null
+  /** The activity that forecast belongs to, named wherever the project's last activity finishes on another day */
+  measured?: { code: string; name: string } | null
+  /** Finish of the last activity, when it is not the milestone's day; `after` = calendar days past the P6 Must Finish By */
+  projectFinish?: { date: string; activity: { code: string; name: string } | null; after: number | null } | null
   drivingPathIds: string[]
   register: RegisterItem[]
   signals: BriefSignal[]
   changes: BriefChange[]
-  /** Forecast finish of the schedule as submitted, when RunF9 edits moved it */
+  /** Forecast of the same milestone in the schedule as submitted, when RunF9 edits were made */
   submittedFinish?: string | null
   whatIfs: BriefWhatIf[]
-  logic: { looseEnds: number; outOfSequence: { text: string; reason: string }[]; proposals: { text: string; reason: string }[] }
+  logic: { looseEnds: number; outOfSequence: { text: string; reason: string; links?: number }[]; proposals: { text: string; reason: string }[] }
   missingScope: string[]
   /** Since the previous update of the same project */
-  sinceLastUpdate?: { version: string; finishMovedDays: number | null; added: number; deleted: number; logicChanges: number; durationChanges: number } | null
+  sinceLastUpdate?: { version: string; finishMovedDays: number | null; /** What the movement is measured on, when it is one activity */ finishOf?: string | null; /** Actual dates changed after they were first reported */ actualsRewritten?: number; added: number; deleted: number; logicChanges: number; durationChanges: number } | null
   /** Site captures of the project, any order (the brief keeps those since the previous working day) */
   observations?: SiteObservation[]
   /** Minutes the reader's clock is behind UTC (as JavaScript's getTimezoneOffset gives it): a capture's day is the reader's day */
@@ -140,7 +144,7 @@ export interface DailyBrief {
   dataDate: string | null
   /** Calendar days between the data date and the brief date; progress after the data date is not in the file */
   staleDays: number | null
-  headline: { status: 'on_track' | 'behind' | 'ahead' | 'unknown'; daysBehind: number | null; forecast: string | null; required: string | null; requiredSource: string | null; milestone: string | null; text: string }
+  headline: { status: 'on_track' | 'behind' | 'ahead' | 'unknown'; daysBehind: number | null; forecast: string | null; required: string | null; requiredSource: string | null; milestone: string | null; text: string; /** What the forecast is measured on, when the last activity finishes on another day; null = the project finish */ measured?: { code: string; name: string } | null; projectFinish?: DailyBriefInput['projectFinish'] }
   /** Percent complete weighted by duration (the Overview tile's measure; null when the schedule has no activities), and the plain count of finished activities beside it */
   progress: { percentComplete: number | null; finished: number; total: number }
   yesterday: { date: string; completed: BriefRow[]; started: BriefRow[] }
@@ -154,7 +158,9 @@ export interface DailyBrief {
   changeImpactDays: number
   changed: { edits: BriefChange[]; finishMovedDays: number | null; sinceLastUpdate: DailyBriefInput['sinceLastUpdate'] }
   missing: { looseEnds: number; scope: string[]; proposals: { text: string; reason: string }[] }
-  logic: { text: string; reason: string }[]
+  logic: { text: string; reason: string; links?: number }[]
+  /** Every link and line behind `logic`, which is cut to the first few */
+  logicTotal?: { links: number; lines: number }
   whatIfs: BriefWhatIf[]
   signals: BriefSignal[]
   /** What was recorded on site since the previous working day, newest first; `problems` counts the captures marked as a problem */
@@ -235,13 +241,16 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const passed = !!req && !!fc && fc < today && !targetDone
   const daysBehind = req && fc ? diff(req.date, passed ? today : fc) : null
   const status: DailyBrief['headline']['status'] = daysBehind == null ? 'unknown' : daysBehind > 0 ? 'behind' : daysBehind < 0 ? 'ahead' : 'on_track'
-  const target = req?.milestone ? `${req.milestone.code} ${req.milestone.name}` : 'the project finish'
+  // The milestone is named whenever its date is not the project's last date, required date or not.
+  const named = i.projectFinish ? i.measured ?? null : null
+  const closeout = i.projectFinish ? ` The last activity${i.projectFinish.activity ? `, ${i.projectFinish.activity.code} ${i.projectFinish.activity.name},` : ''} finishes ${us(i.projectFinish.date)}${i.projectFinish.after ? `, ${plural(i.projectFinish.after, 'calendar day')} after the Must Finish By` : ''}.` : ''
+  const target = req?.milestone ? `${req.milestone.code} ${req.milestone.name}` : named ? `${named.code} ${named.name}` : 'the project finish'
   const headlineText = daysBehind == null
-    ? (fc ? `Forecast finish ${us(fc)}. No required date is set, so RunF9 cannot say whether that is late; set the contract milestone on the Overview.` : 'The schedule has no calculated finish yet.')
+    ? (fc ? `${named ? `${named.code} ${named.name} is forecast ${us(fc)}` : `Forecast finish ${us(fc)}`}. No required date is set, so RunF9 cannot say whether that is late; set the required date on the Overview.${closeout}` : 'The schedule has no calculated finish yet.')
     : passed && daysBehind > 0 ? `Behind: ${target} was required ${us(req!.date)} and is not finished, ${plural(daysBehind, 'calendar day')} ago. The schedule still shows it on ${us(fc)}, a date that has passed: update the schedule to get a real forecast.`
-    : daysBehind > 0 ? `Behind: ${target} is forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} after the required ${us(req!.date)}.`
-      : daysBehind < 0 ? `Ahead: ${target} is forecast ${us(fc)}, ${plural(-daysBehind, 'calendar day')} before the required ${us(req!.date)}.`
-        : `On time: ${target} is forecast ${us(fc)}, the required date.`
+    : daysBehind > 0 ? `Behind: ${target} is forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} after the required ${us(req!.date)}.${closeout}`
+      : daysBehind < 0 ? `Ahead: ${target} is forecast ${us(fc)}, ${plural(-daysBehind, 'calendar day')} before the required ${us(req!.date)}.${closeout}`
+        : `On time: ${target} is forecast ${us(fc)}, the required date.${closeout}`
 
   // Register.
   const openItems = i.register.filter(r => r.status === 'open')
@@ -273,7 +282,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const overdueChanges = changeItems.filter(c => c.overdue)
   if (overdueChanges.length) issues.push({ source: 'register', text: `${plural(overdueChanges.length, 'change item')} past ${overdueChanges.length === 1 ? 'its' : 'their'} due date (${overdueChanges.slice(0, 3).map(c => c.title).join('; ')}).` })
 
-  const finishMovedDays = i.submittedFinish && i.forecastFinish && day(i.submittedFinish) !== day(i.forecastFinish) ? diff(day(i.submittedFinish)!, day(i.forecastFinish)!) : null
+  const finishMovedDays = i.submittedFinish && fc && day(i.submittedFinish) !== fc ? diff(day(i.submittedFinish)!, fc) : null
 
   // What each audience needs, in plain sentences.
   const pm: string[] = [headlineText]
@@ -305,7 +314,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const tomorrow = open.filter(a => !a.actualStart && within(day(a.earlyStart), today, 3)).map(a => row(a, day(a.earlyStart))).sort((x, y) => (x.date ?? '').localeCompare(y.date ?? ''))
   if (tomorrow.length) field.push(`Coming in the next 3 days: ${tomorrow.slice(0, 5).map(r => `${label(r)} (${us(r.date)})`).join('; ')}${tomorrow.length > 5 ? `; and ${tomorrow.length - 5} more` : ''}. Confirm crews, materials and access.`)
 
-  const client: string[] = [daysBehind == null ? (fc ? `The current forecast finish is ${us(fc)}.` : 'The forecast finish is not yet calculated.') : daysBehind > 0 ? `${cap(target)} is currently forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} later than the required ${us(req!.date)}.` : `${cap(target)} is forecast ${us(fc)}, ${daysBehind === 0 ? 'on' : `${plural(-daysBehind, 'calendar day')} ahead of`} the required ${us(req!.date)}.`]
+  const client: string[] = [daysBehind == null ? (fc ? `${named ? `The current forecast for ${named.name} is ${us(fc)}` : `The current forecast finish is ${us(fc)}`}.${named && i.projectFinish ? ` All work, closeout included, finishes ${us(i.projectFinish.date)}.` : ''}` : 'The forecast finish is not yet calculated.') : daysBehind > 0 ? `${cap(target)} is currently forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} later than the required ${us(req!.date)}.` : `${cap(target)} is forecast ${us(fc)}, ${daysBehind === 0 ? 'on' : `${plural(-daysBehind, 'calendar day')} ahead of`} the required ${us(req!.date)}.`]
   // The same measure as the Projects card and the Overview tile (weighted by duration), with the plain count beside it.
   const pct = schedulePercentComplete(i.activities)
   client.push(`The work is ${pct}% complete by duration (${acts.filter(done).length} of ${acts.length} activities finished).`)
@@ -316,7 +325,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
 
   return {
     asOf: today, dataDate: day(i.dataDate), staleDays,
-    headline: { status, daysBehind, forecast: fc, required: req?.date ?? null, requiredSource: req?.source ?? null, milestone: req?.milestone ? target : null, text: headlineText },
+    headline: { status, daysBehind, forecast: fc, required: req?.date ?? null, requiredSource: req?.source ?? null, milestone: req?.milestone ? target : null, text: headlineText, measured: named, projectFinish: i.projectFinish ?? null },
     progress: { percentComplete: acts.length ? pct : null, finished: acts.filter(done).length, total: acts.length },
     yesterday: { date: yesterday, completed: top(completed), started: top(started) },
     today: { finishing: top(finishing), starting: top(starting), inProgress: top(inProgressAll), inProgressCount: inProgressAll.length },
@@ -327,6 +336,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
     changed: { edits: i.changes, finishMovedDays, sinceLastUpdate: i.sinceLastUpdate ?? null },
     missing: { looseEnds: i.logic.looseEnds, scope: i.missingScope, proposals: i.logic.proposals.slice(0, 6) },
     logic: i.logic.outOfSequence.slice(0, 6),
+    logicTotal: { links: i.logic.outOfSequence.reduce((k, x) => k + (x.links ?? 1), 0), lines: i.logic.outOfSequence.length },
     whatIfs: i.whatIfs,
     signals: i.signals,
     site,
@@ -365,12 +375,23 @@ export const DATA_CENTER_SCOPE: ScopeCheck[] = [
   { label: 'Ready for service / customer turnover', words: /ready for service|\bRFS\b|turnover|handover|beneficial occupancy/i },
 ]
 
+/** Words only a data center uses. Generators, chillers, UPS and integrated tests are in every hospital and lab, so they say nothing. */
+const DATA_CENTER_ONLY: RegExp[] = [/\bCRAHs?\b/i, /\bCRACs?\b/i, /\bPDUs?\b/i, /\bRPPs?\b/i, /white space/i, /\bMMR\b|meet[- ]me room/i, /\bEPMS\b/i, /(hot|cold)[- ]aisle|aisle containment/i]
+
+/** An explicit project type decides; the names are read only when none was set. */
+function isDataCenter(texts: string[], projectType: string | null | undefined, scheduleName: string | null | undefined): boolean {
+  if (projectType) return projectType === 'data_center'
+  if ([scheduleName ?? '', ...texts].some(t => /data ?cent(er|re)|data halls?\b/i.test(t))) return true
+  return texts.filter(t => DATA_CENTER_ONLY.some(r => r.test(t))).length >= 3 && DATA_CENTER_ONLY.filter(r => texts.some(t => r.test(t))).length >= 2
+}
+
 /** Kinds of work a project of this type normally has that no activity name or WBS mentions. Only for schedules large enough to expect them. */
-export function missingScope(activities: Pick<Activity, 'name' | 'wbs' | 'activityType'>[], projectType: string | null | undefined): string[] {
+export function missingScope(activities: Pick<Activity, 'name' | 'wbs' | 'activityType'>[], projectType: string | null | undefined, scheduleName?: string | null): string[] {
   const work = activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone')
   if (work.length < 25) return []
-  const dc = projectType === 'data_center' || work.filter(a => /data ?(center|hall)|\bUPS\b|generator|CRAH|chiller|\bIST\b/i.test(`${a.name} ${a.wbs ?? ''}`)).length >= 3
-  const text = work.map(a => `${a.name} ${a.wbs ?? ''}`).join('\n')
+  const texts = work.map(a => `${a.name} ${a.wbs ?? ''}`)
+  const dc = isDataCenter(texts, projectType, scheduleName)
+  const text = texts.join('\n')
   const civil = (CIVIL_PROJECT_TYPES as readonly string[]).includes(projectType ?? '')
   return [...(civil ? [] : BUILDING_SCOPE), ...(dc ? DATA_CENTER_SCOPE : [])].filter(c => !c.words.test(text)).map(c => c.label)
 }

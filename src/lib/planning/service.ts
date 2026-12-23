@@ -59,6 +59,7 @@ export function analyzableFromDb(s: Schedule, activities: Activity[], rels: Rela
     projectFinish: s.projectFinish,
     mustFinishBy: s.analysis?.mustFinishBy ?? null,
     finishMilestoneId: s.finishMilestoneId ?? null,
+    enteredRequired: s.requiredFinish ?? null,
     // DCMA #9: the file's own forecasts before the data date, captured at upload (stored dates are RunF9's).
     fileDates: s.analysis?.recalc?.fileForecastsBeforeDataDate
       ? Object.fromEntries(s.analysis.recalc.fileForecastsBeforeDataDate.map(f => [f.id, { earlyStart: f.earlyStart, earlyFinish: f.earlyFinish }]))
@@ -174,7 +175,7 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   const analysis = analyzeSchedule({
     activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm,
     reportedFinish, mustFinishBy: prior?.mustFinishBy ?? null, fileValues: done.fileValues ?? null, today: new Date().toISOString().slice(0, 10),
-    dataDate: schedule.dataDate, finishMilestoneId: schedule.finishMilestoneId ?? null, baseline,
+    dataDate: schedule.dataDate, finishMilestoneId: schedule.finishMilestoneId ?? null, enteredRequired: schedule.requiredFinish ?? null, baseline,
     calendars: schedule.calendars, defaultCalendarId: schedule.defaultCalendarId, fileProgressMode: prior?.fileProgressMode ?? null,
   })
   // After the first upload the stored dates are RunF9's own recalculation, so a fresh comparison
@@ -184,7 +185,7 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   // Only the as-submitted analysis is the schedule's stored headline (lists, portfolio, dashboard status).
   if (basis === 'submitted' && (!prior || prior.forecastFinish !== analysis.forecastFinish || prior.varianceDays !== analysis.varianceDays || prior.status !== analysis.status
     || prior.finishMilestone?.code !== analysis.finishMilestone?.code || prior.varianceBasis !== analysis.varianceBasis || (prior.statusReasons ?? []).join('\n') !== analysis.statusReasons.join('\n')
-    || prior.baseline?.header !== analysis.baseline?.header)) {
+    || prior.baseline?.header !== analysis.baseline?.header || (prior.enteredRequired ?? null) !== (analysis.enteredRequired ?? null) || prior.lastActivity?.code !== analysis.lastActivity?.code)) {
     const { updateScheduleAnalysis } = await import('@/lib/db')
     await updateScheduleAnalysis(schedule.id, orgId, { analysis, projectFinish: analysis.forecastFinish, varianceDays: analysis.varianceDays, criticalCount }).catch(() => {})
   }
@@ -218,6 +219,8 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
     basis,
     /** Forecast finish of the schedule as submitted (the stored headline when the scenario was loaded) */
     submittedForecastFinish: basis === 'submitted' ? analysis.forecastFinish : prior?.forecastFinish ?? null,
+    /** The as-submitted analysis (the stored one when the scenario was loaded): what the edits are measured against */
+    submittedAnalysis: basis === 'submitted' ? analysis : prior,
     /** Edits that apply to the imported network: the scenario's size, whichever basis was loaded */
     editsApplied,
     /** Active edits made in RunF9, in order, as they apply to the imported network (with before/after) */

@@ -643,6 +643,8 @@ export interface AnalyzableSchedule {
   defaultCalendarId?: string | null
   /** Required finish (P6 Must Finish By); a target for the finish milestone in CPLI */
   mustFinishBy?: string | null
+  /** Required date of the finish milestone entered in RunF9; it wins over every date in the file */
+  enteredRequired?: string | null
   /** Contract/finish milestone the scheduler designated (activity id or code) */
   finishMilestoneId?: string | null
   /**

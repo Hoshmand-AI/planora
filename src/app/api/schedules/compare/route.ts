@@ -1,3 +1,4 @@
+import { finishPosition } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
@@ -70,7 +71,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     }
   }
   if (!before) before = pickDefaultBase(series, after)
-  const seriesOut = series.map(s => ({ id: s.id, name: s.name, version: s.version, dataDate: s.dataDate, uploadedAt: s.uploadedAt, forecastFinish: s.analysis?.forecastFinish ?? s.projectFinish, varianceDays: s.analysis?.varianceDays ?? s.varianceDays, status: s.analysis?.status ?? null }))
+  const seriesOut = series.map(s => ({ id: s.id, name: s.name, version: s.version, dataDate: s.dataDate, uploadedAt: s.uploadedAt, forecastFinish: s.analysis ? finishPosition(s.analysis).forecast : s.projectFinish, varianceDays: s.analysis?.varianceDays ?? s.varianceDays, status: s.analysis?.status ?? null }))
   if (!before) {
     const message = series.length > 1
       ? 'No upload of this project has an earlier data date than this one. Pick an update to compare against.'

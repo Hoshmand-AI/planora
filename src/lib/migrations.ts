@@ -1072,6 +1072,15 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS program_items_program_idx ON program_items(org_id, program_id, created_at);
     `,
   },
+  {
+    id: 33, name: 'schedule_required_finish',
+    sql: `
+    -- The date the contract milestone must meet, entered in RunF9 (YYYY-MM-DD) when the file carries none or the
+    -- wrong one. It wins over the file's own date everywhere and is carried to later updates of the project.
+    -- Additive: older code ignores the column.
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS required_finish TEXT;
+    `,
+  },
 ]
 
 export function checksum(m: Migration): string {

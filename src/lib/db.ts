@@ -297,6 +297,8 @@ export interface Schedule {
   inHistory?: boolean
   /** Contract/finish milestone the scheduler designated (activity id or activity code); null = automatic */
   finishMilestoneId?: string | null
+  /** Required date of the contract milestone entered in RunF9 (YYYY-MM-DD); null = the file's own */
+  requiredFinish?: string | null
   /** Security classification set on this upload (same values as plans); null = not set */
   classification?: 'unclassified' | 'cui' | 'classified' | null
   /** The firm's own project or a third-party schedule it reviews; null = not stated */
@@ -328,6 +330,7 @@ function rowToSchedule(row: Record<string, unknown>): Schedule {
     analysis: upgradeLegacyData((row.analysis as ScheduleAnalysis) ?? null), projectKey: (row.project_key as string) ?? null,
     inHistory: row.in_history == null ? true : Boolean(row.in_history),
     finishMilestoneId: (row.finish_milestone_id as string) ?? null,
+    requiredFinish: (row.required_finish as string) ?? null,
     classification: row.classification === 'cui' || row.classification === 'classified' || row.classification === 'unclassified' ? row.classification : null,
     uploadOrigin: row.upload_origin === 'own' || row.upload_origin === 'third_party' ? row.upload_origin : null,
     historyOverride: row.history_override === true,
@@ -401,6 +404,12 @@ export async function setScheduleImportExceptions(id: string, orgId: string, rep
 export async function setScheduleFinishMilestone(id: string, orgId: string, finishMilestoneId: string | null): Promise<void> {
   await initSchema()
   await query('UPDATE schedules SET finish_milestone_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, finishMilestoneId])
+}
+
+/** Set (or clear, with null) the required date of the contract milestone entered in RunF9. */
+export async function setScheduleRequiredFinish(id: string, orgId: string, requiredFinish: string | null): Promise<void> {
+  await initSchema()
+  await query('UPDATE schedules SET required_finish=$3 WHERE id=$1 AND org_id=$2', [id, orgId, requiredFinish])
 }
 
 export async function setScheduleInHistory(id: string, orgId: string, inHistory: boolean): Promise<void> {

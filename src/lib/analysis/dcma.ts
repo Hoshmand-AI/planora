@@ -617,7 +617,10 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     const fmCal = (fm?.calendarId && calById.get(fm.calendarId)) || defaultCal
     const ct = normalizeConstraintType(fm?.constraint?.type)
     const contract = !!fm && !!ct && (ct === 'MFO' || ct === 'FO' || ct === 'FNLT') && isValidDate(fm.constraint?.date)
-    const target = contract
+    const entered = !!fm && isValidDate(s.enteredRequired)
+    const target = entered
+      ? { date: s.enteredRequired!, basis: `the required finish ${fmtDate(s.enteredRequired)} entered in RunF9` }
+      : contract
       ? { date: fm!.constraint!.date!, basis: `its ${ct} constraint date ${fmtDate(fm!.constraint!.date)}` }
       : isValidDate(s.mustFinishBy)
         ? { date: s.mustFinishBy, basis: `the required finish ${fmtDate(s.mustFinishBy)}` }
@@ -642,14 +645,16 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     else {
       // A baseline is not a float anchor: with only a baseline target the gap to it stands in, unless
       // the milestone's own float is already negative.
-      const baseTf = target.basis.startsWith('its baseline') && (ownTf == null || ownTf >= 0) ? workDaysBetween(scheduled ?? forecast!, target.date, fmCal) : ownTf ?? workDaysBetween(scheduled ?? forecast!, target.date, fmCal)
+      // A date entered in RunF9 is not in the network either, so it is always measured by the gap.
+      const byGap = entered || (target.basis.startsWith('its baseline') && (ownTf == null || ownTf >= 0))
+      const baseTf = byGap ? workDaysBetween(scheduled ?? forecast!, target.date, fmCal) : ownTf ?? workDaysBetween(scheduled ?? forecast!, target.date, fmCal)
       const hidden = forecast && scheduled && forecast > scheduled ? workDaysBetween(scheduled, forecast, fmCal) : 0
       const tf = baseTf - hidden
       const cpli = (cpl + tf) / cpl
       const ok = cpli >= R.indexTarget && tf >= 0
       const shown = indexText(cpli, cpli >= R.indexTarget, R.indexTarget)
       const units = `work days on the ${fmCal.name} calendar`
-      const floatText = target.basis.startsWith('its baseline') && (ownTf == null || ownTf >= 0)
+      const floatText = byGap
         ? `${tf} ${units} of float to ${target.basis}`
         : `total float of ${tf} ${units} (${hidden ? `its own float ${baseTf} less the ${hidden} work days a mandatory constraint hides` : 'its own float, as shown on the activity'}; target ${target.basis})`
       const held = hidden ? ` by logic (${fmtDate(scheduled)} as scheduled, held by a mandatory constraint)` : ''

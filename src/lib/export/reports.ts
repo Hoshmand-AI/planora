@@ -27,6 +27,7 @@ import type { ReviewState } from '@/lib/analysis/review'
 import { reviewMarkdown } from '@/lib/analysis/review'
 import { provenanceMarkdown, type Provenance } from './provenance'
 import { evmMarkdown, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
+import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
 
 export type ReportType = 'executive_summary' | 'critical_path' | 'variance' | 'qa_qc'
@@ -83,13 +84,17 @@ export function baselineLine(r: Pick<ReportInput, 'analysis' | 'activities'>): s
 function statusSection(r: ReportInput): string[] {
   const { analysis: an, schedule: s } = r
   const fm = an.finishMilestone
+  const pos = finishPosition(an)
   return [
     `**Status: ${STATUS[an.status] ?? an.status}.** ${an.statusReasons.join(' ') || (an.status === 'no_baseline' ? 'No negative float and no overruled constraints, but there is no baseline and no required finish to measure the forecast against.' : 'No negative float, no overruled constraints and no slip against the baseline.')}`,
     '',
     table(['Item', 'Value'], [
       ['Baseline', baselineLine(r).replace(/^Baseline:\s*/, '')],
       ['Data date', d(s.dataDate)],
-      ['Forecast finish (RunF9 recalculation)', `${d(an.forecastFinish)}${an.forecastBasis === 'logic' ? ' (logic-driven)' : ''}`],
+      // The milestone's forecast first, with the required date and the days measured on it; the last activity is named apart.
+      [pos.separate ? `Forecast finish: ${measuredName(pos.measured)}` : 'Forecast finish (RunF9 recalculation)', `${d(pos.forecast)}${(pos.separate ? fm?.basis : an.forecastBasis) === 'logic' ? ' (logic-driven)' : ''}`],
+      ...(pos.separate ? [[`Last activity${pos.lastActivity ? `: ${measuredName(pos.lastActivity)}` : ''}`, `${d(pos.projectFinish)}${pos.lastAfterRequired ? `, ${pos.lastAfterRequired} calendar days after the Must Finish By` : ''}`]] : []),
+      ...(pos.required ? [[`Required date (${pos.required.source})`, d(pos.required.date)], ['Forecast against the required date (calendar days, + = late)', signed(pos.daysLate)]] : []),
       ...(an.scheduledFinish && an.logicFinish && an.scheduledFinish !== an.logicFinish
         ? [[FINISH_LABELS.scheduled, d(an.scheduledFinish)], [FINISH_LABELS.logic, d(an.logicFinish)]]
         : []),
@@ -129,6 +134,8 @@ function forecastOf(r: ReportInput, a: Activity): { start: string | null; finish
  * finish milestone) the required finish the file imposes (P6 Must Finish By).
  */
 function contractOf(r: ReportInput, m: Activity): { label: string; date: string } | null {
+  const pos = r.analysis.finishMilestone?.id === m.id ? finishPosition(r.analysis) : null
+  if (pos?.required?.entered) return { label: 'Required date entered in RunF9', date: pos.required.date }
   if (m.constraintType && m.constraintDate) return { label: m.constraintType, date: m.constraintDate }
   if (r.analysis.mustFinishBy && r.analysis.finishMilestone?.id === m.id) return { label: 'Must Finish By', date: r.analysis.mustFinishBy }
   return null

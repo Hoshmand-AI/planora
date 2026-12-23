@@ -87,6 +87,8 @@ export interface TiaNetwork {
   progressMode: ProgressMode
   /** Contract milestone the scheduler designated (id or code); null = picked automatically */
   finishMilestoneId?: string | null
+  /** Required date of the contract milestone entered in RunF9; null = the file's own */
+  enteredRequired?: string | null
   basis?: 'submitted' | 'scenario'
   editsApplied?: number
 }
@@ -393,7 +395,7 @@ function recalc(net: TiaNetwork, activities: Activity[], relationships: Relation
   })
   const analysis = analyzeSchedule({
     activities: done.activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm,
-    reportedFinish: null, mustFinishBy: net.mustFinishBy, dataDate: net.dataDate, finishMilestoneId: finishMilestoneId ?? null,
+    reportedFinish: null, mustFinishBy: net.mustFinishBy, dataDate: net.dataDate, finishMilestoneId: finishMilestoneId ?? null, enteredRequired: net.enteredRequired ?? null,
     calendars: net.calendars, defaultCalendarId: net.defaultCalendarId,
   })
   return { done, analysis, byId: new Map(done.activities.map(a => [a.id, a])) }
@@ -467,7 +469,7 @@ export function tiaInputs(net: TiaNetwork, event: Pick<TiaEventInput, 'eventStar
   } : null
   return {
     engine: TIA_ENGINE,
-    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0 },
+    update: { id: net.scheduleId, dataDate: net.dataDate, projectStart: net.projectStart, mustFinishBy: net.mustFinishBy, progressMode: net.progressMode, finishMilestoneId: net.finishMilestoneId ?? null, enteredRequired: net.enteredRequired ?? undefined, basis: net.basis ?? 'submitted', editsApplied: net.editsApplied ?? 0 },
     calendars: [...net.calendars].sort((a, b) => a.id.localeCompare(b.id)), defaultCalendarId: net.defaultCalendarId,
     network: { activities: sha(canonical(acts)), relationships: sha(canonical(rels)) },
     fragnet: {

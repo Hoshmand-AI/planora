@@ -5,6 +5,7 @@
 import type { Plan, Schedule } from '@/lib/db'
 import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
+import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDates } from '@/lib/format'
 
 export type AlertSeverity = 'error' | 'warning' | 'info'
@@ -16,7 +17,12 @@ export interface PortfolioRow {
   name: string
   /** Where to open it in the app */
   href: string
+  /** Forecast finish of the measured milestone (uploads), else of the project */
   finish: string | null
+  /** The milestone `finish` belongs to, when the last activity finishes on another day; null = the project finish */
+  finishOf?: string | null
+  /** Finish of the last activity, when it is not `finish` */
+  projectFinish?: string | null
   required: string | null
   /** Calendar days after the required date (positive = late) */
   gapDays: number | null
@@ -135,11 +141,14 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     if (age > STALE_DATA_DATE_DAYS && s.percentComplete < 100 && an?.status !== 'complete') alerts.push({ code: 'stale_status', severity: 'warning', text: `Data date ${us(s.dataDate)} is ${age} days old; a status update is overdue.` })
   }
   if (s.warnings.length) alerts.push({ code: 'import_warnings', severity: 'info', text: `${s.warnings.length} import warning${s.warnings.length > 1 ? 's' : ''}.` })
-  const finish = an?.forecastFinish ?? s.projectFinish
+  // The milestone's forecast beside the milestone's required date and variance, never the last activity's (finish-position.ts).
+  const pos = an ? finishPosition(an) : null
+  const finish = pos ? pos.forecast ?? s.projectFinish : s.projectFinish
   // Exactly the analysis status (the overview badge); 'not_started' = not analyzed yet.
   const status: PortfolioRow['status'] = an ? an.status : 'not_started'
   return {
-    kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: an?.mustFinishBy ?? null,
+    kind: 'schedule', id: s.id, name: `${s.name} (${s.version})`, href: `/dashboard/project?schedule=${s.id}`, finish, required: pos?.required?.date ?? null,
+    finishOf: pos?.separate && pos.measured ? measuredName(pos.measured) : null, projectFinish: pos?.separate ? pos.projectFinish : null,
     gapDays: v, readiness: null, updatedAt: isNaN(Date.parse(s.uploadedAt)) ? s.uploadedAt : new Date(s.uploadedAt).toISOString(), status, alerts,
     updates, dataDate: s.dataDate, varianceBasis: an ? fmtDates([an.baseline?.header ? `${an.baseline.header}.` : '', an.varianceBasis].filter(Boolean).join(' ')) || null : null,
     title: s.name, source: 'uploaded', version: s.version || null, start: s.projectStart, percentComplete: Number.isFinite(s.percentComplete) ? s.percentComplete : null,

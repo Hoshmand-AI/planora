@@ -18,6 +18,7 @@ import { fmtDate, fmtDay, fmtDates } from '@/lib/format'
 import type { BriefRow, DailyBrief, RegisterItem, RegisterKind } from '@/lib/analysis/daily-brief'
 import type { BriefAlert, ProjectWatch } from '@/lib/analysis/project-watch'
 import { briefFigures } from '@/lib/analysis/brief-figures'
+import { changedMeta, sinceText } from '@/lib/analysis/brief-changes'
 import { useApp } from '@/app/dashboard/layout'
 
 
@@ -49,7 +50,7 @@ const btn = buttonClass.secondary
 const btnPrimary = buttonClass.primary
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
-export function ProjectBrief({ onHeadline }: { /** The deadline position, for the finish answer above: undefined while loading, null when it could not be loaded */ onHeadline?: (h: DailyBrief['headline'] | null | undefined) => void }) {
+export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the page saved something the brief is calculated from */ refresh?: number; /** The deadline position, for the finish answer above: undefined while loading, null when it could not be loaded */ onHeadline?: (h: DailyBrief['headline'] | null | undefined) => void }) {
   const { selectedSchedule, can, openUpload, refreshMetrics, refreshSchedules } = useApp()
   const sid = selectedSchedule?.id
   const [data, setData] = useState<BriefData | null>(null)
@@ -94,7 +95,8 @@ export function ProjectBrief({ onHeadline }: { /** The deadline position, for th
       // What the recent changes moved (also marked on the Gantt chart).
       fetch(`/api/schedules/${encodeURIComponent(sid)}/changes`).then(x => (x.ok ? x.json() : null)).then(d => { if (mine === seq.current) setImpact(d) }).catch(() => {})
     } catch { if (mine === seq.current) setErr('Network error. Check your connection and try again.') }
-  }, [sid, asOf, ranWhatIf])
+  // `refresh` is not read: a new value means the brief must be read again.
+  }, [sid, asOf, ranWhatIf, refresh])
   // A new project starts clean; a new date or what-if keeps the page on screen while it recalculates.
   useEffect(() => { setData(null); setItems([]); setImpact(null); setRanWhatIf(null); setWhatIf({ activity: '', days: '5' }); setMailed(''); setErr(''); setOpenCards({}); setTab('pm') }, [sid])
   useEffect(() => { load() }, [load])
@@ -222,7 +224,7 @@ export function ProjectBrief({ onHeadline }: { /** The deadline position, for th
           <Card id="driving" open={isOpen('driving')} onToggle={() => toggle('driving')} meta={b.driving.today ? b.driving.today.code : 'No driving path'} icon={<Route size={15} />} title="What is driving the project" sub="The open activities that set the finish date, in order">
           {b.driving.today ? <p className="text-body text-ink"><strong>Driving today:</strong> {b.driving.today.code} {b.driving.today.name}{b.driving.today.date ? `, finish ${fmtDate(b.driving.today.date)}` : ''}</p> : <p className="text-body text-warm-600">No driving path: the schedule has no logic RunF9 can calculate.</p>}
           {b.driving.path.length > 1 && <ol className="list-decimal pl-5 text-body text-warm-700 space-y-0.5">{b.driving.path.map(r => <li key={r.id}>{r.code} {r.name}{r.date ? ` · ${fmtDate(r.date)}` : ''}</li>)}</ol>}
-          <Link href="/dashboard/timeline" className="text-body font-medium text-accent-600 hover:underline">Open the schedule</Link>
+          <Link href={`/dashboard/timeline?schedule=${encodeURIComponent(sid!)}${b.driving.today ? `&a=${encodeURIComponent(b.driving.today.code)}` : ''}`} className="text-body font-medium text-accent-600 hover:underline">Open on the Gantt chart</Link>
         </Card>
           {has.risks && <Card id="risks" open={isOpen('risks')} onToggle={() => toggle('risks')} meta={count(b.risks.length, 'risk')} icon={<ShieldAlert size={15} />} title="Risks the schedule shows" sub="Calculated from the schedule: what could move the finish">
           {b.risks.length === 0 ? <p className="text-body text-warm-600">No schedule risk today.</p> : <ul className="space-y-2">{b.risks.map((r, i) => (
@@ -320,7 +322,7 @@ export function ProjectBrief({ onHeadline }: { /** The deadline position, for th
       ) : (
         <section aria-label="From the project records" className="space-y-3">
           <h3 className="text-subhead font-semibold text-ink pt-1">From the project records</h3>
-          <Link href="/dashboard/documents?add=1" className="flex items-center gap-3 rounded-[14px] border border-warm-200 bg-white px-4 md:px-5 py-2.5 min-h-[48px] hover:bg-warm-50">
+          <Link href={`/dashboard/documents?schedule=${encodeURIComponent(sid!)}&add=1`} className="flex items-center gap-3 rounded-[14px] border border-warm-200 bg-white px-4 md:px-5 py-2.5 min-h-[48px] hover:bg-warm-50">
             <span aria-hidden className="inline-flex flex-shrink-0 items-center justify-center w-5 text-warm-600"><Mail size={15} /></span>
             <span className="flex-1 min-w-0 text-subhead font-medium text-ink">No records yet</span>
             <span className="text-body font-semibold text-accent-600">Add emails, minutes or the contract</span>
@@ -335,8 +337,8 @@ export function ProjectBrief({ onHeadline }: { /** The deadline position, for th
           <Card id="register" open={isOpen('register')} onToggle={() => toggle('register')} meta={`${openItems.length} open`} icon={<Flag size={15} />} title="Register: risks, issues and changes">
             <Register sid={sid!} items={items} canWrite={canWrite} activities={data.activities} onChanged={load} today={b.asOf} />
           </Card>
-          {has.changed && <Card id="changed" open={isOpen('changed')} onToggle={() => toggle('changed')} meta={count(b.changed.edits.length, 'change')} icon={<GitBranch size={15} />} title="What changed" sub="Changes made in RunF9 in the last 7 days, and since the previous update">
-        {b.changed.finishMovedDays != null && <p className="text-body text-ink">With all RunF9 edits, the finish is <strong>{Math.abs(b.changed.finishMovedDays)} day{Math.abs(b.changed.finishMovedDays) === 1 ? '' : 's'} {b.changed.finishMovedDays > 0 ? 'later' : 'earlier'}</strong> than the schedule as submitted.</p>}
+          {has.changed && <Card id="changed" open={isOpen('changed')} onToggle={() => toggle('changed')} meta={changedMeta(b.changed)} icon={<GitBranch size={15} />} title="What changed" sub="Changes made in RunF9 in the last 7 days, and since the previous update">
+        {b.changed.finishMovedDays != null && <p className="text-body text-ink">With all RunF9 edits, the finish is <strong>{Math.abs(b.changed.finishMovedDays)} day{Math.abs(b.changed.finishMovedDays) === 1 ? '' : 's'} {b.changed.finishMovedDays > 0 ? 'later' : 'earlier'}</strong> than the schedule as submitted{b.headline.measured ? ` (measured on ${b.headline.measured.name})` : ''}.</p>}
         {b.changed.edits.length === 0 ? <p className="text-body text-warm-600">No changes were made in RunF9 in the last 7 days.</p> : (
           <ul className="space-y-1.5">{b.changed.edits.map((c, i) => (
             <li key={i} className="rounded-lg border-l-2 border-accent-500 bg-accent-100 px-3 py-2 text-body text-warm-700">
@@ -349,22 +351,23 @@ export function ProjectBrief({ onHeadline }: { /** The deadline position, for th
           <div>
             <p className="text-caption font-semibold text-ink">What these changes move ({impact.movedCount} open {impact.movedCount === 1 ? 'activity' : 'activities'})</p>
             <ul className="text-body text-warm-700">{impact.moved.slice(0, 6).map(m => <li key={m.id}><span className="font-mono text-caption text-warm-600">{m.code}</span> {m.name}: finish {m.finishDays === 0 ? 'unchanged' : `${Math.abs(m.finishDays)} day${Math.abs(m.finishDays) === 1 ? '' : 's'} ${m.finishDays > 0 ? 'later' : 'earlier'}`}</li>)}</ul>
-            <Link href="/dashboard/timeline" className="text-body font-medium text-accent-600 hover:underline">See them marked on the schedule</Link>
+            <Link href={`/dashboard/timeline?schedule=${encodeURIComponent(sid!)}&f=changed`} className="text-body font-medium text-accent-600 hover:underline">See them marked on the schedule</Link>
           </div>
         )}
-        {b.changed.sinceLastUpdate && (
-          <p className="text-body text-warm-700">Since {b.changed.sinceLastUpdate.version}: {b.changed.sinceLastUpdate.finishMovedDays == null ? 'finish not comparable' : b.changed.sinceLastUpdate.finishMovedDays === 0 ? 'finish unchanged' : `finish ${Math.abs(b.changed.sinceLastUpdate.finishMovedDays)} day${Math.abs(b.changed.sinceLastUpdate.finishMovedDays) === 1 ? '' : 's'} ${b.changed.sinceLastUpdate.finishMovedDays > 0 ? 'later' : 'earlier'}`}; {b.changed.sinceLastUpdate.added} activities added, {b.changed.sinceLastUpdate.deleted} deleted, {b.changed.sinceLastUpdate.durationChanges} durations changed, {b.changed.sinceLastUpdate.logicChanges} logic changes. <Link href="/dashboard/tools#compare" className="font-medium text-accent-600 hover:underline">See the full comparison</Link></p>
-        )}
+        {b.changed.sinceLastUpdate
+          ? <p className="text-body text-warm-700">Since {b.changed.sinceLastUpdate.version}: {sinceText(b.changed.sinceLastUpdate)}. <Link href={`/dashboard/tools?schedule=${encodeURIComponent(sid!)}#compare`} className="font-medium text-accent-600 hover:underline">See the full comparison</Link></p>
+          : <p className="text-body text-warm-600">There is no earlier update of this project to compare with.</p>}
       </Card>}
           {has.missing && <Card id="missing" open={isOpen('missing')} onToggle={() => toggle('missing')} meta={count(b.missing.scope.length + b.missing.proposals.length + (b.missing.looseEnds ? 1 : 0), 'item')} icon={<PlayCircle size={15} />} title="What is missing" sub="Scope and logic the schedule should probably have">
           {b.missing.scope.length > 0 && <div><p className="text-caption font-semibold text-ink">Not found in any activity name or WBS (confirm it is covered):</p><ul className="list-disc pl-5 text-body text-warm-700">{b.missing.scope.map(x => <li key={x}>{x}</li>)}</ul></div>}
           {b.missing.looseEnds > 0 && <p className="text-body text-warm-700">{b.missing.looseEnds} open activit{b.missing.looseEnds === 1 ? 'y has' : 'ies have'} no predecessor or no successor, so a delay there cannot reach the finish date.</p>}
           {b.missing.proposals.length > 0 && <ul className="space-y-1.5">{b.missing.proposals.map((p, i) => <li key={i} className="text-body text-warm-700"><span className="font-medium text-ink">{p.text}</span><span className="block text-caption text-warm-600">{p.reason}</span></li>)}</ul>}
           {b.missing.scope.length === 0 && b.missing.looseEnds === 0 && <p className="text-body text-warm-600">Nothing obvious is missing.</p>}
-          <Link href="/dashboard/quality" className="text-body font-medium text-accent-600 hover:underline">Review and add the links in Quality</Link>
+          <Link href={`/dashboard/quality?schedule=${encodeURIComponent(sid!)}&tab=fix`} className="text-body font-medium text-accent-600 hover:underline">Review and add the links in Quality</Link>
         </Card>}
-          {has.logic && <Card id="logic" open={isOpen('logic')} onToggle={() => toggle('logic')} meta={count(b.logic.length, 'link')} icon={<GitBranch size={15} />} title="Logic that does not make sense" sub="Links that run against the usual order of work">
-          {b.logic.length === 0 ? <p className="text-body text-warm-600">No link runs against the usual order of work.</p> : <ul className="space-y-1.5">{b.logic.map((p, i) => <li key={i} className="text-body text-warm-700"><span className="font-medium text-ink">{p.text}</span><span className="block text-caption text-warm-600">{p.reason}</span></li>)}</ul>}
+          {has.logic && <Card id="logic" open={isOpen('logic')} onToggle={() => toggle('logic')} meta={count(b.logicTotal?.links ?? b.logic.length, 'link')} icon={<GitBranch size={15} />} title="Links to double-check" sub="Links that run against the usual order of work. Many are right for the job; look at the ones that are not.">
+          <ul className="space-y-1.5">{b.logic.map((p, i) => <li key={i} className="text-body text-warm-700"><span className="font-medium text-ink">{p.text}</span><span className="block text-caption text-warm-600">{p.reason}</span></li>)}</ul>
+          <p className="text-body text-warm-600">{b.logicTotal && b.logicTotal.lines > b.logic.length ? `${b.logic.length} of ${b.logicTotal.lines} shown. ` : ''}<Link href={`/dashboard/quality?schedule=${encodeURIComponent(sid!)}&tab=fix`} className="font-medium text-accent-600 hover:underline">Review them in Health</Link></p>
         </Card>}
         </div>
       </section>

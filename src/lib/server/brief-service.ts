@@ -3,13 +3,15 @@
 // the previous update, logic findings and the day's what-if runs.
 
 import { getScheduleSeries } from '@/lib/db'
-import { orderSeries } from '@/lib/analysis/compare'
+import { compareSchedules, orderSeries, type CompareSide } from '@/lib/analysis/compare'
 import { buildDailyBrief, missingScope, type BriefChange, type BriefWhatIf, type DailyBrief, type SiteObservation } from '@/lib/analysis/daily-brief'
 import { extractSignals, SIGNAL_DOC_TYPES } from '@/lib/analysis/correspondence'
+import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { projectWatch, type BriefAlert, type ProjectWatch, type WatchChunk } from '@/lib/analysis/project-watch'
-import { contractTarget, loadScheduleData, networkOf } from '@/lib/planning/service'
+import { loadScheduleData, networkOf } from '@/lib/planning/service'
 import { evaluateNetwork, uploadedRecoveryOptions } from '@/lib/planning/uploaded-recovery'
 import { remainingOf } from '@/lib/planning/uploaded-edits'
+import { outOfSequenceLines } from '@/lib/analysis/logic-lines'
 import { suggestLogic } from '@/lib/logic-assist'
 import { scopedChunks } from '@/lib/rag/store'
 import { currentWorkspaceAccess } from '@/lib/server/workspace-scope'
@@ -32,6 +34,15 @@ export const RECENT_CHANGE_DAYS = 7
 
 export interface BriefOptions { asOf?: string | null; whatIf?: { activity: string; days: number } | null; /** Minutes the reader's clock is behind UTC */ tzOffsetMinutes?: number }
 
+/** One update as the compare engine reads it: the same facts the comparison in Analysis tools uses. */
+const compareSide = (d: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>): CompareSide => ({
+  schedule: { id: d.schedule.id, name: d.schedule.name, version: d.schedule.version, dataDate: d.schedule.dataDate, forecastFinish: d.analysis.forecastFinish, projectKey: d.schedule.projectKey ?? null },
+  activities: d.fileActivities, relationships: d.relationships, longestPath: d.analysis.longestPath,
+  finishMilestone: d.analysis.finishMilestone ? { code: d.analysis.finishMilestone.code, forecastFinish: d.analysis.finishMilestone.forecastFinish } : null,
+  calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId, violations: d.analysis.violations ?? [],
+  logicLongestPath: d.cpm?.logicLongestPath ?? [], logicFinish: d.cpm?.logicFinish ?? null,
+})
+
 export async function loadDailyBrief(scheduleId: string, orgId: string, o: BriefOptions = {}): Promise<{ brief: DailyBrief; watch: ProjectWatch; alerts: BriefAlert[]; schedule: { id: string; name: string; version: string; editsApplied: number; sourceType: string }; activities: { id: string; code: string; name: string }[] } | null> {
   const data = await loadScheduleData(scheduleId, orgId, { basis: 'scenario' })
   if (!data) return null
@@ -39,7 +50,9 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const today = isDay(o.asOf) ? o.asOf : new Date().toISOString().slice(0, 10)
   const net = networkOf(data)
   const base = data.cpm ? evaluateNetwork(net, []) : null
-  const target = contractTarget(data.analysis)
+  // The one source of the forecast, the required date and the days between them (also the Overview, Projects and reports).
+  const pos = finishPosition(data.analysis)
+  const theFinish = pos.separate && pos.measured ? measuredName(pos.measured) : 'the finish'
   const byCode = new Map(data.activities.map(a => [a.activityId.toLowerCase(), a]))
   const byId = new Map(data.activities.map(a => [a.id, a]))
   const openTask = (a: (typeof data.activities)[number] | undefined) => !!a && a.activityType === 'task' && a.status !== 'complete' && !a.actualFinish
@@ -88,8 +101,8 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
     const d = diff(base.measured, r.measured)
     return {
       title: `${lead}: ${a.activityId} ${a.name} +${days} work days`, finishBefore: base.measured, finishAfter: r.measured, days: d,
-      text: d > 0 ? `If ${a.activityId} ${a.name} takes ${days} work days longer, the finish moves from ${us(base.measured)} to ${us(r.measured)} (${d} calendar day${d === 1 ? '' : 's'} later).`
-        : `If ${a.activityId} ${a.name} takes ${days} work days longer, the finish stays ${us(base.measured)}: ${absorbed(a, days)}`,
+      text: d > 0 ? `If ${a.activityId} ${a.name} takes ${days} work days longer, ${theFinish} moves from ${us(base.measured)} to ${us(r.measured)} (${d} calendar day${d === 1 ? '' : 's'} later).`
+        : `If ${a.activityId} ${a.name} takes ${days} work days longer, ${theFinish} stays ${us(base.measured)}: ${absorbed(a, days)}`,
     }
   }
   if (base) {
@@ -121,7 +134,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
       const best = plan?.options.filter(x => x.daysSaved > 0).sort((x, y) => y.daysSaved - x.daysSaved)[0]
       if (plan && best) whatIfs.push({
         title: `Best recovery option: ${best.title}`, finishBefore: plan.finish, finishAfter: best.newFinish, days: -best.daysSaved,
-        text: `${best.title}: the finish moves from ${us(plan.finish)} to ${us(best.newFinish)} (${best.daysSaved} calendar day${best.daysSaved === 1 ? '' : 's'} earlier). Trade-off: ${best.tradeoff}`,
+        text: `${best.title}: ${theFinish} moves from ${us(plan.finish)} to ${us(best.newFinish)} (${best.daysSaved} calendar day${best.daysSaved === 1 ? '' : 's'} earlier). Trade-off: ${best.tradeoff}`,
       })
     } catch (err) { log('warn', 'recovery what-if unavailable', { error: (err as Error).message }) }
   }
@@ -130,7 +143,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const lg = suggestLogic(data.activities, data.relationships)
   const logic = {
     looseEnds: lg.summary.looseEnds,
-    outOfSequence: lg.suggestions.filter(x => x.kind === 'out_of_sequence').map(x => ({ text: `${x.predecessor.code} ${x.predecessor.name} → ${x.successor.code} ${x.successor.name}`, reason: x.reason })),
+    outOfSequence: outOfSequenceLines(lg),
     proposals: lg.suggestions.filter(x => x.action === 'add_link').map(x => ({ text: `Link ${x.predecessor.code} ${x.predecessor.name} → ${x.successor.code} ${x.successor.name}`, reason: `${x.problem} ${x.reason}` })),
   }
 
@@ -143,19 +156,17 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
       const prev = idx > 0 ? series[idx - 1] : undefined
       const p = prev ? await loadScheduleData(prev.id, orgId) : null
       if (p) {
-        const key = (r: { predecessorId: string; successorId: string; type: string; lag: number }, acts: typeof data.activities) => {
-          const code = new Map(acts.map(a => [a.id, a.activityId]))
-          return (x: typeof r) => `${code.get(x.predecessorId) ?? x.predecessorId}>${code.get(x.successorId) ?? x.successorId}:${x.type}:${x.lag}`
-        }
-        const before = new Map(p.activities.map(a => [a.activityId, a]))
         const after = new Map(data.activities.map(a => [a.activityId, a]))
-        const relB = new Set(p.relationships.map(key(p.relationships[0], p.activities))), relA = new Set(data.relationships.map(key(data.relationships[0], data.activities)))
+        // The compare engine's own reading of the pair (the same one Analysis tools shows), not a second count here.
+        const c = compareSchedules(compareSide(p), compareSide(data))
+        const finish = c.finishActivity ? after.get(c.finishActivity) : undefined
         sinceLastUpdate = {
           version: `${p.schedule.name} (${p.schedule.version})`,
-          finishMovedDays: p.analysis.forecastFinish && data.analysis.forecastFinish ? diff(p.analysis.forecastFinish, data.analysis.forecastFinish) : null,
-          added: [...after.keys()].filter(c => !before.has(c)).length, deleted: [...before.keys()].filter(c => !after.has(c)).length,
-          logicChanges: [...relA].filter(k => !relB.has(k)).length + [...relB].filter(k => !relA.has(k)).length,
-          durationChanges: [...after.values()].filter(a => { const b = before.get(a.activityId); return b && Math.round(b.duration) !== Math.round(a.duration) }).length,
+          finishMovedDays: c.finishMovement, finishOf: finish && pos.separate ? `${finish.activityId} ${finish.name}` : null,
+          added: c.added.length, deleted: c.deleted.length,
+          logicChanges: c.logicAdded.length + c.logicDeleted.length + c.lagChanged.length,
+          durationChanges: c.changes.filter(x => x.field === 'duration').length,
+          actualsRewritten: c.actualsRewritten.length,
         }
       }
     } catch (err) { log('warn', 'previous update unavailable', { error: (err as Error).message }) }
@@ -164,11 +175,12 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const brief = buildDailyBrief({
     today, dataDate: s.dataDate, activities: data.activities, relationships: data.relationships,
     forecastFinish: data.analysis.forecastFinish,
-    required: target?.date ? { date: target.date, source: target.dateSource, milestone: target.code ? { code: target.code, name: target.name ?? '' } : null } : null,
-    milestoneForecast: base?.measured ?? data.analysis.forecastFinish,
+    required: pos.required ? { date: pos.required.date, source: pos.required.source, milestone: pos.measured } : null,
+    milestoneForecast: pos.forecast, measured: pos.measured,
+    projectFinish: pos.separate ? { date: pos.projectFinish!, activity: pos.lastActivity, after: pos.lastAfterRequired } : null,
     drivingPathIds: data.analysis.drivingPath?.ids?.length ? data.analysis.drivingPath.ids : base?.longestPath ?? [],
-    register, signals, changes, submittedFinish: data.editsApplied ? data.submittedForecastFinish : null,
-    whatIfs, logic, missingScope: missingScope(data.activities, s.projectType), sinceLastUpdate, observations, tzOffsetMinutes: o.tzOffsetMinutes ?? 0,
+    register, signals, changes, submittedFinish: data.editsApplied && data.submittedAnalysis ? finishPosition(data.submittedAnalysis).forecast : null,
+    whatIfs, logic, missingScope: missingScope(data.activities, s.projectType, s.name), sinceLastUpdate, observations, tzOffsetMinutes: o.tzOffsetMinutes ?? 0,
   })
   // The project's documents read against the schedule: contract clauses, drawings and specifications, field reports.
   const watch = projectWatch(docChunks, data.activities.filter(a => a.activityType === 'task' || a.activityType === 'milestone').map(a => ({ id: a.id, code: a.activityId, name: a.name, wbs: a.wbs, actualStart: a.actualStart ?? null, actualFinish: a.actualFinish ?? null, started: !!a.actualStart || a.status === 'in_progress', done: a.status === 'complete' || !!a.actualFinish })), {
