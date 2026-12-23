@@ -225,7 +225,8 @@ function Dialog({ labelledBy, onClose, className, closing = false, children }: {
     const items = Array.from(ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => el.offsetParent !== null)
     if (!items.length) { e.preventDefault(); return }
     const first = items[0], last = items[items.length - 1], at = document.activeElement
-    if (e.shiftKey && (at === first || at === ref.current)) { e.preventDefault(); last.focus() }
+    // From the dialog itself, or from a heading that was given the focus (tabIndex -1), there is nothing before the first control.
+    if (e.shiftKey && (at === first || (at instanceof HTMLElement && at.tabIndex < 0))) { e.preventDefault(); last.focus() }
     else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
   }
   const onHandleDown = (e: React.PointerEvent<HTMLDivElement>) => {

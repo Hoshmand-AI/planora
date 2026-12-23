@@ -231,6 +231,9 @@ for (const name of DEVICES) {
     }
     await open()
     if (await at() !== 'H2 Before it is imported') fail(name, `Upload: the focus is on ${await at()} when RunF9 asks a question`)
+    await page.keyboard.press('Shift+Tab')
+    if (!await dialog.evaluate(d => d.contains(document.activeElement))) fail(name, 'Upload: Shift+Tab from the heading leaves the window')
+    await dialog.getByRole('heading', { name: 'Before it is imported' }).focus()
     await page.keyboard.press('Escape'); await page.waitForTimeout(500)
     if (await dialog.count()) fail(name, 'Upload: Escape does not close the question')
     await open()

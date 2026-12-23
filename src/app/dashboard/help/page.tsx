@@ -102,7 +102,7 @@ export default function HelpPage() {
               </div>
             ))}
           </dl>
-          <p className="mt-3 max-w-[80ch] text-body text-warm-600">Every upload lists what was converted, assumed or left out. Your original file is kept and can be downloaded. Exports keep the file’s own WBS. The PDF Gantt, P6, MS Project, CSV and P6-style Excel exports need relationships between the activities. The monthly update package, under Export, puts the narrative, PDF Gantt, comparison with the previous update, look-ahead and schedule file in one ZIP.</p>
+          <p className="mt-3 max-w-[80ch] text-body text-warm-600">Every upload lists what was converted, assumed or left out. Your original file is kept and can be downloaded. Exports keep the file’s own WBS. The PDF Gantt, P6, MS Project, CSV, P6-style Excel, import workbook and IPMDAR exports need relationships between the activities. The monthly update package, under Export, puts the narrative, PDF Gantt, comparison with the previous update, look-ahead and schedule file in one ZIP.</p>
         </Card>
         <Card id="ai" title="What is never sent to AI">
           <Bullets items={NOT_SENT} />

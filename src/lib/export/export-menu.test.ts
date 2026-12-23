@@ -29,6 +29,7 @@ describe('export formats', () => {
     const guide = renderToStaticMarkup(createElement(HelpPage))
     expect(guide).not.toContain('A PDF Gantt of any schedule')
     expect(guide).toContain('A PDF Gantt when the schedule has relationships.')
+    expect(guide).toContain('The PDF Gantt, P6, MS Project, CSV, P6-style Excel, import workbook and IPMDAR exports need relationships')
     expect(guide).not.toContain('until the same file is uploaded again')
     expect(guide).toContain('Uploads made by an earlier version are read again from the original file RunF9 kept.')
     expect(guide).toContain('Must Finish By, which the last activity must meet')
