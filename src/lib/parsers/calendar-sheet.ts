@@ -3,6 +3,7 @@
 // holidays, the data date or how out-of-sequence progress is scheduled, so without them the same
 // schedule comes back with other dates. P6 and MS Project do not read these sheets. Pure.
 
+import { EXACT_SHEET } from './exact-sheet'
 import type { ProgressMode, WorkCalendar, Weekday } from '@/lib/planning/types'
 
 export const CALENDAR_SHEET = 'CALENDARS'
@@ -58,5 +59,5 @@ export function readSettingsSheet(sheets: { name: string; grid: Grid }[]): Proje
   return { projectStart: date('project start'), dataDate: date('data date'), mustFinishBy: date('must finish by'), defaultCalendar: rows.get('default calendar') || null, progressMode: /override/i.test(rows.get('out-of-sequence progress') ?? '') ? 'override' : 'retained' }
 }
 
-/** Sheets the importer reads for these two purposes (never reported as ignored). */
-export const isRunF9InfoSheet = (name: string) => [CALENDAR_SHEET, SETTINGS_SHEET].includes(name.trim().toUpperCase())
+/** Sheets the importer reads for these purposes (never reported as ignored). */
+export const isRunF9InfoSheet = (name: string) => [CALENDAR_SHEET, SETTINGS_SHEET, EXACT_SHEET].includes(name.trim().toUpperCase())

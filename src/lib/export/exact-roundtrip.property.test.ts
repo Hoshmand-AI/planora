@@ -44,6 +44,13 @@ describe('exports to the minute round trip', () => {
   it('MS Project XML, one calendar: dates, float and free float', () => {
     for (const seed of seeds) check({ ...forMsp(network(seed, { oneCalendar: true, progress: true })), lagCalendar: 'predecessor' }, g => parseMSProjectXML(exportMspXml(g, 'P'), 's'), true, `one calendar ${seed}`)
   }, 60_000)
+  it('MS Project XML: an FF lead that ends in the successor\'s night keeps the finish on its side of the night', () => {
+    // Found with CPM_SEEDS=8000: the finish came back as the evening before (or the next morning), and moved what followed it.
+    for (const seed of [39_692_291, 47_546_966, 795_312_026]) check(forMsp(network(seed, {})), g => parseMSProjectXML(exportMspXml(g, 'P'), 's'), false, `night ${seed}`)
+  })
+  it('MS Project XML: a day with other hours than its week is not taken for a gap in the task', () => {
+    check(forMsp(network(964_763_548, {})), g => parseMSProjectXML(exportMspXml(g, 'P'), 's'), false, 'changed days')
+  })
   it('MS Project XML, mixed calendars and lag calendars: early dates', () => {
     for (const seed of seeds) check(forMsp(network(seed, {})), g => parseMSProjectXML(exportMspXml(g, 'P'), 's'), false, `mixed ${seed}`)
   }, 60_000)

@@ -5,7 +5,7 @@ import type { ConstraintType, GeneratedSchedule, LinkType, PlanActivity, WorkCal
 import { compileCalendar, fromDayNumber, toDayNumber } from '@/lib/planning/calendar'
 import { compileMinuteCalendar, timedInstant } from '@/lib/planning/minute-calendar'
 import { isMinutePrecise } from '@/lib/planning/cpm-input'
-import { datedPeriods, exactDurations, exactTimes, lagCalendarFor, lagMinutesOn, lagOptionOf, stamp, weekPeriods } from './exact'
+import { datedPeriods, elapsedLagInto, exactDurations, exactTimes, lagCalendarFor, lagMinutesOn, lagOptionOf, stamp, weekPeriods } from './exact'
 import { buildWbs, type WbsNode } from './wbs'
 import { markedTitle, type ExportMarking } from './markings'
 import { mspResourcesXml } from './resources'
@@ -448,8 +448,9 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
       x += tag('CrossProject', 0, i + '  ')
       // LinkLag is in tenths of minutes; lag is in work days on the successor's calendar, or in elapsed days (format 8)
       if (minute) {
-        const own = lagCalendarFor(lagOptionOf(s, l), calOf(actById.get(l.from)?.calendarId), cal, defaultCal), elapsed = lagOptionOf(s, l) === '24h'
-        x += tag('LinkLag', lagMinutesOn(l, own, elapsed ? own : cal, times[l.from]) * 10, i + '  ')
+        const own = lagCalendarFor(lagOptionOf(s, l), calOf(actById.get(l.from)?.calendarId), cal, defaultCal), clock = elapsedLagInto(l, own, cal, times[l.from], times[l.to])
+        const elapsed = lagOptionOf(s, l) === '24h' || clock !== null
+        x += tag('LinkLag', (clock ?? lagMinutesOn(l, own, elapsed ? own : cal, times[l.from])) * 10, i + '  ')
         x += tag('LagFormat', elapsed ? 8 : 7, i + '  ')
       } else {
         x += tag('LinkLag', Math.round(l.lag * hpd * 600), i + '  ')

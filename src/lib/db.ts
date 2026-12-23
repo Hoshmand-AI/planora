@@ -505,8 +505,8 @@ export async function getScheduleSeries(orgId: string, projectKey: string, works
   return res.rows.map(rowToSchedule)
 }
 
-/** The Project ID part of project_key, without the ending of a project kept separate (baseProjectKey in upload-keys.ts). */
-export const BASE_KEY_SQL = `left(regexp_replace(project_key, '#[0-9a-f]{12}(-[0-9]+)?$', ''), 100)`
+/** The Project ID part of project_key, without the endings of a project kept separate (baseProjectKey in upload-keys.ts). */
+export const BASE_KEY_SQL = `left(regexp_replace(project_key, '(#[0-9a-f]{12}(-[0-9]+)?)+$', ''), 100)`
 /** The visible uploads of every project filed under one Project ID, those kept separate included; same order as a series. */
 export async function getScheduleFamily(orgId: string, baseKey: string): Promise<Schedule[]> {
   await initSchema()

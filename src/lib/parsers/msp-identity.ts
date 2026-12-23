@@ -9,7 +9,7 @@
 export interface IdentityRef { activityId: string; sourceId?: string | null }
 
 /** An ID the importer made from the row number. */
-const ROW_ID = /^A\d+$/
+const ROW_ID = /^A\d+(-U\w+(-\d+)?)?$/
 
 export interface MspAlignment {
   /** Tasks that took their earlier ID because their row number had changed */
@@ -22,19 +22,21 @@ export interface MspAlignment {
 
 /**
  * Give each row-numbered task of `next` the ID it had in `prev` (same Unique ID). Mutates `next`.
- * Tasks with a code of their own are never touched.
+ * Tasks with a code of their own are never touched: `rowIds` holds the IDs of `next` that were made from row numbers,
+ * because a P6 activity ID such as A1010 looks the same.
  */
-export function alignMspIds(prev: IdentityRef[], next: IdentityRef[]): MspAlignment {
+export function alignMspIds(prev: IdentityRef[], next: IdentityRef[], rowIds?: ReadonlySet<string>): MspAlignment {
+  const fromRow = (a: IdentityRef) => (rowIds ? rowIds.has(a.activityId) : ROW_ID.test(a.activityId))
   const none: MspAlignment = { renumbered: 0, disambiguated: 0, note: null }
   const prevByUid = new Map<string, string>()
   for (const p of prev) if (p.sourceId && ROW_ID.test(p.activityId) && !prevByUid.has(p.sourceId)) prevByUid.set(p.sourceId, p.activityId)
   if (!prevByUid.size) return none
-  const rowKeyed = next.filter(a => ROW_ID.test(a.activityId))
+  const rowKeyed = next.filter(fromRow)
   const moved = rowKeyed.filter(a => a.sourceId && prevByUid.has(a.sourceId) && prevByUid.get(a.sourceId) !== a.activityId)
   if (!moved.length) return none
 
   // IDs that stay as they are: tasks with their own code, and row-numbered tasks known from before.
-  const taken = new Set<string>(next.filter(a => !ROW_ID.test(a.activityId)).map(a => a.activityId))
+  const taken = new Set<string>(next.filter(a => !fromRow(a)).map(a => a.activityId))
   const known = rowKeyed.filter(a => a.sourceId && prevByUid.has(a.sourceId))
   const fresh = rowKeyed.filter(a => !(a.sourceId && prevByUid.has(a.sourceId)))
   // Two tasks can only claim one earlier ID if the previous file repeated a Unique ID; the first keeps it.

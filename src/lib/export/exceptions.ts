@@ -127,7 +127,7 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
       if (minute) {
         const cal = (id?: string) => calById.get(id || s.defaultCalendarId) ?? s.calendars[0]
         const moved = s.links.filter(l => l.lag !== 0 && lagOptionOf(s, l) !== '24h' && cal() && lagCalendarFor(lagOptionOf(s, l), cal(byId.get(l.from)?.calendarId), cal(byId.get(l.to)?.calendarId), cal()).id !== cal(byId.get(l.to)?.calendarId).id)
-        if (moved.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LinkLag', disposition: 'converted', count: moved.length, examples: moved.map(l => `${byId.get(l.from)?.code} -> ${byId.get(l.to)?.code}`), message: `MS Project counts lag on the successor's calendar; these lags (on ${lagCalendarText(s.options)}) are written as the hours that reach the same date now` })
+        if (moved.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LinkLag', disposition: 'converted', count: moved.length, examples: moved.map(l => `${byId.get(l.from)?.code} -> ${byId.get(l.to)?.code}`), message: `MS Project counts lag on the successor's calendar; these lags (on ${lagCalendarText(s.options)}) are written as the hours that reach the same date now, or as elapsed time where only that does` })
         const second = acts.filter(a => a.constraint2)
         if (second.length) ex.add({ severity: 'warning', entity: 'constraint', field: 'Second constraint', disposition: 'converted', count: second.length, examples: second.map(a => `${a.code} (${a.constraint2!.type} ${a.constraint2!.date})`), message: 'MS Project keeps one constraint per task; a second one that limits the finish is written as a Deadline, any other only when the task has no first constraint' })
         const held = acts.filter(a => (a.externalEarlyStart && !a.actualStart) || a.externalLateFinish)
@@ -152,6 +152,7 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
       break
     }
     case 'xlsx-import': {
+      if (minute) ex.add({ severity: 'warning', entity: 'activity', field: 'Exact hours', disposition: 'converted', count: acts.length, message: 'Durations and lags are in work days to two decimals; the exact hours, shift times and second constraints are on the EXACT HOURS sheet, which RunF9 reads back. P6 and MS Project do not' })
       if (s.calendars.length) ex.add({ severity: 'loss', entity: 'calendar', field: 'Calendars', disposition: 'converted', count: s.calendars.length, examples: s.calendars.map(c => c.name), message: 'Calendar definitions are listed on the CALENDARS sheet, which RunF9 reads back; P6 and MS Project need the calendars set up by hand before the import' })
       if (started.length) ex.add({ severity: 'loss', entity: 'activity', field: 'Progress (actual dates, % complete, remaining)', disposition: 'converted', count: started.length, examples: started.map(a => a.code), message: 'Actual dates, remaining duration and % complete are on the TASK sheet; the MS Project sheet has no progress. For a progressed schedule use the P6 XER or MS Project XML export' })
       if (withBaseline.length) ex.add({ severity: 'warning', entity: 'baseline', field: 'Baseline dates', disposition: 'dropped', count: withBaseline.length, examples: withBaseline.map(a => a.code), message: 'Baseline (target) dates are not written' })

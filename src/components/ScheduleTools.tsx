@@ -344,7 +344,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
               <option value="classified">Classified</option>
             </select>
           </label>
-          <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); if (label.trim() && label.trim() !== version) patch({ version: label.trim() }) }}>
+          <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); const next = label.trim(); if (next && (next !== version || /^baseline$/i.test(next))) patch({ version: next }) }}>
             <label htmlFor="ver-label">Version label</label>
             <input id="ver-label" className="border border-warm-300 rounded px-2 py-1 bg-white" maxLength={40} value={label} onChange={e => setLabel(e.target.value)} />
             <button type="submit" className="px-3.5 py-1.5 rounded-lg border border-warm-300 text-ink hover:bg-warm-100">Rename</button>

@@ -53,6 +53,14 @@ export function resourceCalendars(xml: string): Map<string, string[]> {
   return out
 }
 
+const changedDays = new WeakMap<WorkCalendar, Map<string, [number, number][]>>()
+/** The hours of a calendar's days whose hours differ from the usual week (a half day before a holiday), by date. */
+function hoursOn(cal: WorkCalendar): Map<string, [number, number][]> {
+  let days = changedDays.get(cal)
+  if (!days) changedDays.set(cal, days = new Map((cal.exceptions ?? []).filter(x => x.times.length).map(x => [x.date, x.times.map((p): [number, number] => [minutes(p.from) ?? 0, minutes(p.to) || 1440])])))
+  return days
+}
+
 /**
  * Work days from start to finish of a task that spans clearly more working time than its duration (MS Project
  * splits a task by leaving gaps in it); null when it does not. Time off of the assigned resources is not a gap.
@@ -71,7 +79,7 @@ export function splitSpanDays(start: string, finish: string, durationHours: numb
     for (const [i, { cal, week }] of cals.entries()) {
       if (!isWorkDay(d, cal)) { day = 0; break }
       const usual = week?.[weekdayOf(d)]
-      const periods = usual?.length ? usual : cal.workTimes?.map((p): [number, number] => [minutes(p.from) ?? 0, minutes(p.to) || 1440]) ?? STANDARD_DAY
+      const periods = hoursOn(cal).get(d) ?? (usual?.length ? usual : cal.workTimes?.map((p): [number, number] => [minutes(p.from) ?? 0, minutes(p.to) || 1440]) ?? STANDARD_DAY)
       const worked = periods.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, d === f ? to : 1440) - Math.max(a, d === s ? from : 0)), 0)
       if (i === 0) own += worked
       day = Math.min(day, worked)

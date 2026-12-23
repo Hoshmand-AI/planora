@@ -50,15 +50,14 @@ export async function parseScheduleFile(fileName: string, data: Buffer, schedule
   const ext = (fileName.toLowerCase().match(/\.[a-z0-9]+$/) || [''])[0]
   const kind = sniffFile(data)
   // An XER is an XER whatever it is called (mail systems and shares rename them to .txt).
-  const parsed = kind === 'xer' ? parseXerText(decodeText(data, true), scheduleId, opts) : await parseByExtension(ext, kind, fileName, data, scheduleId, opts)
+  const parsed = kind === 'xer' ? parseXerText(decodeText(data), scheduleId, opts) : await parseByExtension(ext, kind, fileName, data, scheduleId, opts)
   // Summary rows alone are headings with no work under them.
   if (!parsed.activities.some(a => a.activityType !== 'summary')) {
     throw new Error(parsed.sourceType === 'pdf'
       ? 'No activities were found in this PDF. It may be a scan or a chart without text. Upload the P6 (.xer), MS Project (.xml) or Excel file instead, or a PDF of the activity table.'
       : 'No activities were found in this file. Check that the export includes the activities, and upload it again.')
   }
-  cleanParsedText(parsed)
-  return parsed
+  return cleanParsedText(parsed, kind === 'text' || kind === 'xer' ? data : undefined)
 }
 
 function parseXerText(text: string, scheduleId: string, opts: { projectId?: string | null }): ParsedSchedule {
@@ -72,9 +71,9 @@ async function parseByExtension(ext: string, kind: FileKind, fileName: string, d
   if ((SUPPORTED_EXTENSIONS as readonly string[]).includes(ext)) checkSignature(ext, kind)
   switch (ext) {
     case '.xer':
-      return parseXerText(decodeText(data, true), scheduleId, opts)
+      return parseXerText(decodeText(data), scheduleId, opts)
     case '.xml': {
-      const text = decodeText(data, true)
+      const text = decodeText(data)
       if (!text.trim()) throw new Error('The XML file is empty')
       if (isP6Xml(text)) return parseP6Xml(text, scheduleId, opts)
       if (!/<Project[\s>]/.test(text) || !/<Tasks[\s>]/.test(text)) {
@@ -100,7 +99,7 @@ async function parseByExtension(ext: string, kind: FileKind, fileName: string, d
     case '.xls':
       throw new Error('Legacy .xls workbooks are not supported — save as .xlsx or .csv and upload again')
     case '.pmxml': {
-      const text = decodeText(data, true)
+      const text = decodeText(data)
       if (!isP6Xml(text)) throw new Error('The file is not a Primavera P6 XML export (no <APIBusinessObjects>)')
       return parseP6Xml(text, scheduleId, opts)
     }

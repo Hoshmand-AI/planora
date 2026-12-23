@@ -65,15 +65,37 @@ export function lagCalendarFor(option: LagCalendar, pred: WorkCalendar, succ: Wo
  * calendar than the lag's own it is worked out from where the lag lands now, so the dates stay the same.
  */
 export function lagMinutesOn(l: PlanLink, own: WorkCalendar, to: WorkCalendar, pred: CpmTimes | undefined): number {
-  const c = compileMinuteCalendar(own)
-  const lag = l.lagMinutes ?? Math.round(l.lag * c.perShownDay)
+  const lag = l.lagMinutes ?? Math.round(l.lag * compileMinuteCalendar(own).perShownDay)
   if (!lag || own.id === to.id) return lag
+  const at = landing(l, lag, own, pred)
+  if (!at) return lag
+  const t = compileMinuteCalendar(to)
+  return t.worked(at.end) - t.worked(at.from)
+}
+
+/** From where a relationship's lag is counted, and where it lands. */
+function landing(l: PlanLink, lag: number, own: WorkCalendar, pred: CpmTimes | undefined): { from: number; end: number } | null {
+  const c = compileMinuteCalendar(own)
   const from = timedInstant(l.type === 'SS' || l.type === 'SF' ? pred?.earlyStartAt : pred?.earlyFinishAt)
-  if (from === null) return lag
+  if (from === null) return null
   let end = lag > 0 ? c.add(c.next(from), lag - 1) + 1 : c.add(c.prev(from - 1), lag + 1)
   // A lead on a finish lands where work ended (the Friday, not the Monday), as in the calculation.
   if (lag < 0 && l.type === 'FF' && !c.isWork(end - 1)) end = c.prev(end - 1) + 1
-  const t = compileMinuteCalendar(to)
-  return t.worked(end) - t.worked(from)
+  return { from, end }
+}
+
+/**
+ * The clock minutes of an FF lag whose working hours on the successor's calendar would hold the finish to the other side
+ * of a night: the evening before instead of the start of the next work, or the reverse. Null when working hours do, or
+ * when the relationship does not set the finish.
+ */
+export function elapsedLagInto(l: PlanLink, own: WorkCalendar, succCal: WorkCalendar, pred: CpmTimes | undefined, succ: CpmTimes | undefined): number | null {
+  const c = compileMinuteCalendar(own), s = compileMinuteCalendar(succCal), lag = l.lagMinutes ?? Math.round(l.lag * c.perShownDay)
+  if (l.type !== 'FF' || !lag || own.id === succCal.id) return null
+  const at = landing(l, lag, own, pred)
+  if (!at) return null
+  const held = (t: number) => (s.isWork(t - 1) ? t : s.next(t))
+  const hours = s.worked(at.end) - s.worked(at.from), on = hours ? landing(l, hours, succCal, pred)!.end : at.from
+  return held(at.end) !== held(on) && held(at.end) === timedInstant(succ?.earlyFinishAt) ? at.end - at.from : null
 }
 export const lagOptionOf = (s: GeneratedSchedule, l: PlanLink): LagCalendar => l.lagCalendar ?? s.options?.lagCalendar ?? 'predecessor'

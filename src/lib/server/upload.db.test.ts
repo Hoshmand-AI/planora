@@ -13,6 +13,8 @@ const run = randomUUID().slice(0, 8)
 const A = `org_upA_${run}`, B = `org_upB_${run}`
 let org = A
 let failSaving = false
+/** Runs once, just before the next upload's transaction: something else changes the project meanwhile. */
+let onSave: (() => Promise<void>) | null = null
 
 vi.mock('@/lib/auth', async orig => ({
   ...(await orig<typeof import('@/lib/auth')>()),
@@ -25,7 +27,7 @@ vi.mock('./rate-limit', async orig => ({ ...(await orig<typeof import('./rate-li
 vi.mock('./maintenance', () => ({ maybeRunMaintenance: async () => {} }))
 vi.mock('@/lib/db', async orig => {
   const db = await orig<typeof import('@/lib/db')>()
-  return { ...db, saveScheduleFile: async (...a: Parameters<typeof db.saveScheduleFile>) => { if (failSaving) throw new Error('the database went away'); return db.saveScheduleFile(...a) } }
+  return { ...db, withTransaction: async (...a: Parameters<typeof db.withTransaction>) => { const first = onSave; onSave = null; await first?.(); return db.withTransaction(...a) }, saveScheduleFile: async (...a: Parameters<typeof db.saveScheduleFile>) => { if (failSaving) throw new Error('the database went away'); return db.saveScheduleFile(...a) } }
 })
 
 type Task = { id: string; name: string; days: number; start?: string; finish?: string; remaining?: number }
@@ -66,7 +68,7 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
       await db.query(`INSERT INTO users (id, email, name, password_hash, org_id, role) VALUES ($1,$2,'T','x',$3,'owner')`, [`u_${o}`, `${o}@example.com`, o])
     }
   })
-  beforeEach(() => { org = A; failSaving = false })
+  beforeEach(() => { org = A; failSaving = false; onSave = null })
 
   it('leaves nothing behind when saving fails', async () => {
     failSaving = true
@@ -376,5 +378,78 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
     // Typed as Baseline, it is the baseline.
     await req('PATCH', '', { id: one.data.schedule.id, version: 'Baseline' })
     expect((await req('GET', `?id=${two.data.schedule.id}&view=summary`)).data.metrics.baseline).toMatch(/Update 0 'Baseline'/)
+  })
+
+  it('refuses a project that is not in the file instead of importing another one', async () => {
+    const r = await send('p.xer', xer(named('PICK'), WORK), { projectId: '77' })
+    expect([r.status, r.data.code]).toEqual([400, 'project_not_in_file'])
+    expect(r.data.error).toMatch(/has no project "77"\. It holds PICK-.* \(projectId 1\)/)
+    expect((await send('p.xer', xer(named('PICK'), WORK), { projectId: '1' })).status).toBe(200)
+    // Typed in another case or with spaces, it is the same project.
+    const code = named('PICK').toLowerCase()
+    expect((await send('p.xer', xer(named('PICK'), WORK), { projectId: ` ${code} ` })).status).toBe(200)
+  })
+
+  it('the note about the finish in the file follows a data date set later', async () => {
+    const text = `Activity ID,Activity Name,Duration,Start,Finish,Actual Start,Predecessors,% Complete\nN${run}1,Pour,10,2026-03-02,2026-03-13,2026-03-02,,40\nN${run}2,Frame,5,2026-03-16,2026-03-20,,N${run}1,0\n`
+    const s = (await send('note.csv', text, { dataDate: '' })).data.schedule
+    const notes = async () => (await req('GET', `?id=${s.id}`)).data.schedule.warnings.filter((w: string) => /file's header says/.test(w))
+    expect(await notes()).toEqual([expect.stringMatching(/forecast finish is 03\/16\/2026; the file's header says 03\/20\/2026/)])
+    await req('PATCH', '', { id: s.id, dataDate: '2026-03-06' })
+    expect(await notes()).toEqual([])
+    await req('PATCH', '', { id: s.id, dataDate: '2026-03-10' })
+    expect(await notes()).toEqual([expect.stringMatching(/forecast finish is 03\/24\/2026; the file's header says 03\/20\/2026/)])
+  })
+
+  it('confirms a baseline RunF9 labelled itself when the same label is typed', async () => {
+    const p = named('CONF')
+    const baseline = Object.fromEntries(WORK.map((t, i) => [t.id, [`2026-03-${String(2 + i * 3).padStart(2, '0')}`, `2026-03-${String(4 + i * 3).padStart(2, '0')}`] as [string, string]]))
+    const one = (await send('1.xer', xer(p, WORK))).data.schedule
+    const two = (await send('2.xer', xer(p, WORK.map((t, i) => (i ? t : { ...t, days: 9 })), { dataDate: '2026-03-09', baseline }))).data.schedule
+    const measured = async () => (await req('GET', `?id=${two.id}&view=summary`)).data.metrics.baseline
+    expect(one).toMatchObject({ version: 'Baseline', versionTyped: false })
+    expect(await measured()).toMatch(/P6 project baseline/)
+    for (const before of [false, null]) {
+      await db.query('UPDATE schedules SET version_typed=$2 WHERE id=$1', [one.id, before])
+      expect((await req('PATCH', '', { id: one.id, version: 'Baseline' })).data.schedule.versionTyped).toBe(true)
+      expect(await measured()).toMatch(/Update 0 'Baseline'/)
+    }
+    expect((await db.query(`SELECT detail FROM audit_events WHERE org_id=$1 AND action='schedule.relabel' AND target_id=$2`, [A, one.id])).rows.map(r => r.detail)).toEqual([expect.objectContaining({ confirmed: true }), expect.objectContaining({ confirmed: true })])
+  })
+
+  it('finds the series of a long project name with an emoji in it', async () => {
+    for (const lead of ['\u{1F6A7}\u{1F6A7} ', `${'x'.repeat(97 - run.length)}\u{1F6A7}`, `${'y'.repeat(119 - run.length)}\u{1F6A7}`]) {
+      const p = `${run}${lead}Very long project name for the harbor tunnel and its two approach roads, stage two of the northern section`
+      expect((await send('1.xer', xer(p, WORK))).data.schedule.version).toBe('Baseline')
+      expect((await send('2.xer', xer(p, WORK.map((t, i) => (i ? t : { ...t, days: 9 })), { dataDate: '2026-03-09' }))).data.schedule.version).toBe('Update 1')
+    }
+  })
+
+  it('starts a separate project beside a Project ID that ends in # and 12 hex digits', async () => {
+    const p = `${named('HEX')}#0123456789ab`, change = (days: number) => xer(p, WORK.map((t, i) => (i ? t : { ...t, days })))
+    await send('1.xer', xer(p, WORK))
+    await send('0.xer', xer(named('HEX'), WORK))
+    const r = await send('2.xer', change(9), { separate: 'true' })
+    expect([r.status, r.data.schedule?.version]).toEqual([200, 'Baseline'])
+    expect(r.data.schedule.projectKey).toMatch(/#0123456789ab#[0-9a-f]{12}$/)
+    // Its own next update is asked about, because three projects now fit.
+    expect((await send('3.xer', change(12), { ask: 'true' })).data.questions.updateOf.choices.map((c: { scheduleId: string }) => c.scheduleId)).toContain(r.data.schedule.id)
+  }, 20_000)
+
+  it('an update being imported follows its project into a workspace', async () => {
+    const { createWorkspace, assignToWorkspace } = await import('./workspaces')
+    const ws = await createWorkspace(A, { name: `Matter ${run}`, walled: true, createdBy: `u_${A}` })
+    const move = (id: string) => assignToWorkspace(A, { type: 'schedule', id }, ws.id)
+    const of = async (ids: string[]) => (await db.query('SELECT workspace_id FROM schedules WHERE id = ANY($1)', [ids])).rows.map(r => r.workspace_id)
+    // Both a project with a Project ID and one without, whose first update is joined to it.
+    const plain = 'Activity ID,Activity Name,Duration\n' + WORK.map(t => `${t.id},${t.name},${t.days}`).join('\n')
+    for (const [first, next, join] of [[xer(named('MOVE'), WORK), xer(named('MOVE'), WORK.map(t => ({ ...t, days: 6 })), { dataDate: '2026-03-09' }), false], [plain, plain.replace(/,5/g, ',6'), true]] as const) {
+      const one = (await send(join ? 'a.csv' : 'a.xer', first)).data.schedule
+      onSave = async () => { onSave = null; await move(one.id) }
+      const two = await send(join ? 'b.csv' : 'b.xer', next, join ? { seriesOf: one.id, confirmSeries: 'true' } : {})
+      expect(two.status).toBe(200)
+      expect(onSave).toBeNull()
+      expect(await of([one.id, two.data.schedule.id])).toEqual([ws.id, ws.id])
+    }
   })
 })

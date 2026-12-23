@@ -2,12 +2,12 @@
 // Kept free of the parsers so each of them (and the cost reader) can use it.
 
 import { decodeCp1252 } from './xer-codec'
+import { zipEntries } from './zip-directory'
 import { emptyReport } from './exceptions'
 import type { ParsedSchedule } from './types'
-import { zipEntries } from './zip-directory'
 
-/** NUL characters and broken surrogate halves: PostgreSQL refuses both inside JSON, so no parsed text may carry them. */
-const UNSTORABLE = /\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+/** NUL characters and broken surrogate halves, which PostgreSQL refuses inside JSON, and the two characters XML forbids (they make a workbook unreadable). */
+const UNSTORABLE = /[\u0000\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
 export const storableText = (s: string): string => s.replace(UNSTORABLE, '')
 
 /** UTF-16 written without a byte-order mark: nearly every other byte of Western text is zero. */
@@ -24,19 +24,19 @@ function bareUtf16(data: Buffer): 'utf-16le' | 'utf-16be' | null {
 
 /**
  * Decodes a text file: UTF-16 by its byte-order mark (or its pattern of zero bytes), UTF-8, else
- * Windows-1252 (how P6 writes XER and Excel writes "CSV"; see xer-codec.ts). Characters the database cannot store are
- * removed, unless `raw`: the caller then removes and reports them (cleanParsedText).
+ * Windows-1252 (how P6 writes XER and Excel writes "CSV"; see xer-codec.ts). NUL characters are removed.
  */
-export function decodeText(data: Buffer, raw = false): string {
-  const done = raw ? (s: string) => s : storableText
-  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) return done(new TextDecoder('utf-16le').decode(data.subarray(2)))
-  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) return done(new TextDecoder('utf-16be').decode(data.subarray(2)))
+export const decodeText = (data: Buffer): string => storableText(decodeRaw(data))
+
+function decodeRaw(data: Buffer): string {
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) return new TextDecoder('utf-16le').decode(data.subarray(2))
+  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) return new TextDecoder('utf-16be').decode(data.subarray(2))
   const bare = bareUtf16(data)
-  if (bare) return done(new TextDecoder(bare).decode(data))
+  if (bare) return new TextDecoder(bare).decode(data)
   try {
-    return done(new TextDecoder('utf-8', { fatal: true }).decode(data).replace(/^\ufeff/, ''))
+    return new TextDecoder('utf-8', { fatal: true }).decode(data).replace(/^\ufeff/, '')
   } catch {
-    return done(decodeCp1252(data))
+    return decodeCp1252(data)
   }
 }
 
@@ -61,35 +61,48 @@ export function sniffFile(data: Buffer): FileKind {
   return 'text'
 }
 
-/** Removes characters the database cannot store from every text of the parsed file, and records it. */
-export function cleanParsedText(parsed: ParsedSchedule): void {
+/**
+ * Removes characters the database cannot store from every text of a parsed file, in place, and records it. `source` is
+ * the text file it was read from: decodeText has already removed some there, which are counted with their activities.
+ */
+export function cleanParsedText<T extends ParsedSchedule>(parsed: T, source?: Buffer): T {
   let removed = 0
   const examples: string[] = []
+  const example = (owner?: string) => { if (owner && examples.length < 5 && !examples.includes(owner)) examples.push(owner) }
+  if (source?.includes(0)) {
+    const ids = new Set(parsed.activities.map(a => a.activityId))
+    for (const line of decodeRaw(source).split(/\r?\n/)) {
+      const text = storableText(line)
+      if (text === line) continue
+      removed += line.length - text.length
+      example(text.split(/[\t,;"<>]/).find(cell => ids.has(cell.trim()))?.trim())
+    }
+  }
   const clean = (v: unknown, owner?: string): unknown => {
     if (typeof v === 'string') {
-      const out = v.replace(UNSTORABLE, '')
-      if (out !== v) { removed += v.length - out.length; if (owner && examples.length < 5 && !examples.includes(owner)) examples.push(owner) }
+      const out = storableText(v)
+      if (out !== v) { removed += v.length - out.length; example(owner) }
       return out
     }
     if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = clean(v[i], owner); return v }
     if (v && typeof v === 'object') {
       const o = v as Record<string, unknown>
       for (const k of Object.keys(o)) {
-        const key = k.replace(UNSTORABLE, '')
-        const value = clean(o[k], owner)
+        const key = storableText(k), value = clean(o[k], owner)
         if (key !== k) { delete o[k]; removed += k.length - key.length }
         o[key] = value
       }
     }
     return v
   }
-  for (const a of parsed.activities) clean(a, String(a.activityId ?? '').replace(UNSTORABLE, ''))
+  for (const a of parsed.activities) clean(a, storableText(String(a.activityId ?? '')))
   for (const k of Object.keys(parsed) as (keyof ParsedSchedule)[]) if (k !== 'activities') (parsed as unknown as Record<string, unknown>)[k] = clean(parsed[k])
-  if (!removed) return
+  if (!removed) return parsed
   const report = parsed.exceptions ?? emptyReport('import', parsed.sourceType)
   report.records.unshift({
     direction: 'import', format: report.format, severity: 'warning', entity: 'other', field: 'text', count: removed, examples, disposition: 'dropped',
     message: 'Unreadable control characters were removed from names and other text.',
   })
   parsed.exceptions = report
+  return parsed
 }

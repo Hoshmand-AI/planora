@@ -16,11 +16,12 @@ import {
   agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
   usesDecimalComma, weekdaysInclusive, type Cell, type DateSample, type NumberStyle,
 } from './field-values'
-import { detectHeader, matchHeader, normHeader, unitNear, UNIT_DAYS, UNIT_NAME, type ColumnUnit, type Field, type HeaderInfo } from './sheet-header'
+import { detectHeader, fromMsProject, inMsProjectFormat, matchHeader, normHeader, unitNear, UNIT_DAYS, UNIT_NAME, type ColumnUnit, type Field, type HeaderInfo } from './sheet-header'
 import { arrangeRows, isYesNo, type SheetRow } from './sheet-rows'
 import { pickSheet } from './sheet-pick'
 import { spanCheck, type Span } from './span-check'
 import { fmtDate } from '@/lib/format'
+import { applyExactSheet } from './exact-sheet'
 import { isRunF9InfoSheet, readCalendarSheet, readSettingsSheet } from './calendar-sheet'
 
 export { parseDateCell, parseDurationDays } from './field-values'
@@ -445,6 +446,17 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     F.delete('summary')
   }
 
+  // MS Project's Active column leaves tasks out of the schedule. In a sheet that shows no other sign of MS Project,
+  // "Active" says that work is under way: every row is work, and the column is reported as not used.
+  const titles = sheet.grid[header.row].map(c => cellText(c)), filled = (...fields: Field[]) => dataRows.flatMap(r => fields.map(f => txt(r, f))).filter(Boolean)
+  const codes = filled('code')
+  if (F.has('active') && !fromMsProject(titles, F, codes) && (codes.length > 0 || !inMsProjectFormat(titles, filled('duration'), filled('start', 'finish')))) {
+    const no = dataRows.filter(r => /^(n|no|false|0|inactive)$/i.test(txt(r, 'active'))).length, col = F.get('active')!
+    header.ignoredCols.push({ label: cellText(sheet.grid[header.row][col] ?? null) || 'Active', col, duplicate: false })
+    F.delete('active')
+    if (no) warn(2, `The Active column was not used, and the ${plural(no, 'row')} marked No ${no === 1 ? 'was' : 'were'} imported as work: only MS Project leaves inactive tasks out of the schedule, and nothing else in this sheet shows that it comes from there. If it does, add the ID column to the table and upload it again.`)
+  }
+
   // Cost columns (Budget, Actual cost, BCWS, ...) are not schedule fields but earned value reads them
   // from the stored file (./costs.ts), so they are not reported as ignored.
   const unrecognized = header.unrecognized.filter(l => !isCostColumn(l))
@@ -601,8 +613,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const summaries = byKind('summary'), inactive = byKind('inactive'), bands = byKind('band')
   if (summaries.length) warn(2, `${plural(summaries.length, 'summary row')} (${listed(summaries.map(label), 3)}) ${summaries.length === 1 ? 'was' : 'were'} read as the WBS above the work, not as work`)
   if (inactive.length) {
-    warn(2, `${inactive.length} inactive task${inactive.length === 1 ? ' was' : 's were'} left out (MS Project does not schedule inactive tasks): ${listed(inactive.map(label))}`)
-    ex.add({ severity: 'warning', entity: 'activity', field: 'Active', disposition: 'dropped', count: inactive.length, examples: inactive.map(label), message: 'Inactive tasks left out (MS Project does not schedule them)' })
+    warn(1, `${inactive.length} inactive task${inactive.length === 1 ? ' was' : 's were'} left out (MS Project does not schedule inactive tasks): ${listed(inactive.map(label))}`)
+    ex.add({ severity: 'loss', entity: 'activity', field: 'Active', disposition: 'dropped', count: inactive.length, examples: inactive.map(label), message: 'Inactive tasks left out (MS Project does not schedule them)' })
   }
   // Nothing marks these rows as titles, only their dates: work may have been taken out, so it ranks with the losses.
   if (arranged.guessedBands.length) warn(1, `${plural(arranged.guessedBands.length, 'row')} without ${arranged.guessedBands.every(b => !b.name) ? 'a name' : arranged.guessedBands.every(b => !b.code) ? 'an ID' : 'an ID, a name or a duration'} (${listed(arranged.guessedBands.map(label), 3)}) ${arranged.guessedBands.length === 1 ? 'was' : 'were'} read as group titles, not as work, because ${arranged.guessedBands.length === 1 ? 'its dates sum' : 'their dates sum'} up the rows below. Check that no activity is missing.`)
@@ -621,7 +633,10 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
 
   const activities: Activity[] = []
   const calendars = new Map<string, WorkCalendar>()
-  const calOf = (a: Activity) => (a.calendarId ? calendars.get(a.calendarId) : undefined) ?? DEFAULT_CALENDAR
+  // The workbook's default calendar counts even when no activity uses it: lag can be counted on it.
+  const ownDefault = ownCalendars?.get(ownSettings?.defaultCalendar ?? '')
+  if (ownDefault) calendars.set(ownDefault.name, ownDefault)
+  const calOf = (a: Activity) => (a.calendarId ? calendars.get(a.calendarId) : undefined) ?? ownDefault ?? DEFAULT_CALENDAR
   /** What a logic reference can point at: an activity, a summary (standing for the work under it) or an inactive task. */
   interface Node { row: SheetRow; leaves: Activity[] }
   const nodes: Node[] = []
@@ -652,7 +667,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     const finish = date(row, 'finish')
     const calName = txt(row, 'calendar')
     if (calName && !calendars.has(calName)) calendars.set(calName, calendarNamed(calName))
-    const cal = (calName && calendars.get(calName)) || DEFAULT_CALENDAR
+    const cal = (calName && calendars.get(calName)) || ownDefault || DEFAULT_CALENDAR
     const typeLabel = parseTypeLabel(txt(row, 'type'))
     let duration = days(durCell, 'duration', cal, start)
     // A row whose WBS code leads the codes below it, without a duration of its own: its dates are not work.
@@ -948,17 +963,21 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const calList = Array.from(calendars.values())
   const baseName = fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '')
 
+  const projectStart = ownSettings?.projectStart ?? starts[0] ?? null
+  const options = ownSettings ? applyExactSheet(sheets, { activities, relationships, calendars: calList, dataDate, projectStart, mustFinishBy: ownSettings.mustFinishBy ?? null }) : null
+
   return {
+    ...(options ? { options } : {}),
     projectName: baseName || sheet.name || 'Imported Schedule',
     dataDate,
     needsDataDate,
-    projectStart: ownSettings?.projectStart ?? starts[0] ?? null,
+    projectStart,
     ...(ownSettings ? { progressMode: ownSettings.progressMode, mustFinishBy: ownSettings.mustFinishBy ?? null } : {}),
     projectFinish: finishes[finishes.length - 1] ?? null,
     activities,
     relationships,
     calendars: calList,
-    defaultCalendarId: ownSettings?.defaultCalendar && calendars.has(ownSettings.defaultCalendar) ? ownSettings.defaultCalendar : calList.length ? mostCommonCalendar(activities) : null,
+    defaultCalendarId: ownDefault ? ownDefault.id : calList.length ? mostCommonCalendar(activities) : null,
     warnings: ranked.sort((a, b) => a.rank - b.rank).map(w => w.text),
     exceptions: ex.report(),
     sourceType: isCsv ? 'csv' : 'excel',

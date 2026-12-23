@@ -568,7 +568,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     const picked = pickFinishCandidate(
       all.map((a) => ({
         id: a.id, code: a.code, name: a.name, isMilestone: a.type === 'milestone', milestoneKind: a.milestoneKind ?? null,
-        constraintType: normalizeConstraintType(a.constraint?.type) ?? null, hasSuccessor: hasSucc.has(a.id), finish: a.actualFinish ?? efOf(a), a,
+        constraintType: normalizeConstraintType(a.constraint?.type) ?? null, constraint2Type: normalizeConstraintType(a.constraint2?.type) ?? null, hasSuccessor: hasSucc.has(a.id), finish: a.actualFinish ?? efOf(a), a,
       })),
       s.finishMilestoneId,
     )

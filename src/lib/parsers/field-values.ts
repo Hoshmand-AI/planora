@@ -220,7 +220,13 @@ export function readDateStyle(samples: DateSample[]): DateReading {
   const notes: string[] = []
   let order: DateOrder = 'mdy'
   const shown = (text: string, style: DateStyle) => { const iso = parseDateCell(text, style); return iso ? `${text} = ${longDate(iso)}` : text }
-  if (firstBig && !secondBig) {
+  /** One mistyped date must not turn a whole file round: the other rows' durations decide against it when they clearly can. */
+  const typo = !!firstBig !== !!secondBig && outvoted(samples, { order: firstBig ? 'dmy' : 'mdy', dots }, { order: firstBig ? 'mdy' : 'dmy', dots })
+  if (typo) {
+    order = firstBig ? 'mdy' : 'dmy'
+    const [us, eu] = ['month/day/year', 'day/month/year'], odd = firstBig || secondBig
+    notes.push(`Dates were read as ${firstBig ? us : eu}, because that order fits the durations. ${odd} can only be ${firstBig ? eu : us}, so it was left blank; correct it in the file and upload it again.`)
+  } else if (firstBig && !secondBig) {
     order = 'dmy'
     notes.push(`Dates were read as day/month/year, because some can only be that (${shown(firstBig, { order, dots })}).`)
   } else if (firstBig && secondBig) {
@@ -271,6 +277,17 @@ function durationsDisagree(samples: DateSample[], style: DateStyle): boolean {
     if (farFromSpan(s.days, work, all)) off++
   }
   return manyOff(off, of)
+}
+
+/**
+ * True when the order one or a few dates force (`forced`) contradicts the file's durations while the other order fits
+ * them: at least two rows fit the other order, more than the dates it cannot read, and none of the evidence is reversed.
+ */
+function outvoted(samples: DateSample[], forced: DateStyle, other: DateStyle): boolean {
+  const unreadable = samples.filter(s => !s.title && s.texts.some(v => typeof v === 'string' && parseDateCell(v, forced) && !parseDateCell(v, other))).length
+  const fits = (style: DateStyle, than: DateStyle) => samples.filter(s => !!s.days && fit(s, style) === 4 && fit(s, than) !== 4).length
+  const better = fits(other, forced)
+  return better >= 2 && better > unreadable && fits(forced, other) <= unreadable && better >= 2 * fits(forced, other) && durationsDisagree(samples, forced) && !durationsDisagree(samples, other)
 }
 
 /* ─── data date ─────────────────────────────────────────── */

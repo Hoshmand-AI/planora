@@ -13,6 +13,7 @@ import type { FileValues } from '@/lib/planning/complete-schedule'
 import type { CpmResult, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { defaultCalendar } from '@/lib/planning/calendar'
 import { compileMinuteCalendar, timedInstant } from '@/lib/planning/minute-calendar'
+import { finishLimitOf } from '@/lib/planning/contract-target'
 import { fmtDate } from '@/lib/format'
 import { pickFinishCandidate } from '@/lib/analysis/finish-milestone'
 import { baselineExecution, DEFAULT_DCMA_RULES, fmtIndex, roundIndex } from '@/lib/analysis/dcma'
@@ -182,7 +183,7 @@ export function pickFinishMilestone(activities: Activity[], hasSuccessor: Set<st
   return pickFinishCandidate(
     activities.filter(isWork).map(a => ({
       id: a.id, code: a.activityId, name: a.name, isMilestone: a.activityType === 'milestone', milestoneKind: a.milestoneKind ?? null,
-      constraintType: a.constraintType ?? null, hasSuccessor: hasSuccessor.has(a.id), finish: finishOf(a), a,
+      constraintType: a.constraintType ?? null, constraint2Type: a.constraint2Type ?? null, hasSuccessor: hasSuccessor.has(a.id), finish: finishOf(a), a,
     })),
     designated,
   )?.pick.a ?? null
@@ -264,7 +265,7 @@ export function analyzeSchedule(input: {
     const want = input.finishMilestoneId?.trim().toLowerCase()
     finishMilestone = {
       id: fm.id, code: fm.activityId, name: fm.name, baselineFinish: fm.baselineFinish, baselineSource: fm.baselineFinish ? (fromBaseline && input.baseline ? rb!.source as 'baseline_upload' | 'p6_embedded' : 'file') : null, forecastFinish: f,
-      constraint: fm.constraintType && fm.constraintDate ? { type: fm.constraintType, date: fm.constraintDate } : null,
+      constraint: finishLimitOf(fm) ?? (fm.constraintType && fm.constraintDate ? { type: fm.constraintType, date: fm.constraintDate } : null),
       varianceDays: f && fm.baselineFinish ? calDays(fm.baselineFinish, f) : null,
       designated: !!want && (want === fm.id.toLowerCase() || want === fm.activityId.toLowerCase()),
       finished: !isOpen(fm),

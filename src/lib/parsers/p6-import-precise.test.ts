@@ -186,6 +186,10 @@ describe('work breakdown structure and projects', () => {
       { id: '3', code: 'P1-B1', name: 'P1-B1', activityCount: 0, dataDate: null, baseline: true, imported: false },
     ])
     expect(parseXER(two, 's', { projectId: '2' }).activities.map(a => a.activityId)).toEqual(['Z'])
+    for (const projectId of [' 2 ', 'p2', ' P2']) expect(parseXER(two, 's', { projectId }).activities.map(a => a.activityId), projectId).toEqual(['Z'])
+    // An ID wins over the name of a project listed before it.
+    const named = xerOf({ ...t, PROJECT: [{ ...t.PROJECT[0], proj_short_name: '2' }, { proj_id: 2, proj_short_name: 'P2', last_recalc_date: '2026-02-01 08:00' }], TASK: [...t.TASK, { ...t.TASK[0], task_id: 90, proj_id: 2, task_code: 'Z' }] })
+    expect(parseXER(named, 's', { projectId: '2' }).activities.map(a => a.activityId)).toEqual(['Z'])
     expect(parseP6Xml(fixture('p6-equivalence.xml'), 's').projectsInFile).toEqual([{ id: '1', code: 'EQ-1', name: 'Equivalence Warehouse', activityCount: 9, dataDate: '2026-03-16', baseline: false, imported: true }])
   })
 })
