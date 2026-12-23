@@ -8,12 +8,13 @@
 // only through /api/platform/feedback, which returns 404 to everyone else.
 
 import { randomUUID } from 'crypto'
-import { getScheduleById, initSchema, query } from '@/lib/db'
+import { getPlan, getScheduleById, initSchema, query } from '@/lib/db'
 import { deploymentKind } from '@/lib/llm/provider'
 import type { AuthContext } from '@/lib/auth'
 import { ApiError } from './api'
 import { isProjectPath } from '@/lib/help-state'
-import { hasControlMarkings, isRestrictedClassification, planClassification, programClassification, projectClassification } from './classification'
+import { hasControlMarkings, isRestrictedClassification, lookupProjectClassification, organizationClassification, planClassification, programClassification, type GroupMarking } from './classification'
+import { currentWorkspaceAccess } from './workspace-scope'
 import { emailConfigured, sendEmail, supportAddress } from './email'
 import { feedbackEmail } from './emails'
 
@@ -77,28 +78,52 @@ export function parseFeedback(b: Record<string, unknown>): FeedbackInput {
 }
 
 const NAME: Record<string, string> = { cui: 'CUI', classified: 'classified' }
+/** Pages that list or add up many projects: people write about any of them there, whichever was opened last. */
+const MANY = /^\/dashboard(\/(plan|portfolio|today|history))?\/?$/
 /**
  * Whether the place a message is written from is marked CUI or classified, and why, in words for the dialog.
- * A plan answers for itself and a project page for its project: a marking on any upload covers them all. Every other page (the guide, Account, Firm
- * insights, a master schedule) also counts what was open before it, because that is what people write about.
- * A failed lookup counts as marked.
+ * A plan answers for itself and a project page for its project: a marking on any upload covers them all. Every other
+ * page (the guide, Account, Firm insights, a master schedule) also counts what was open before it, because that is what
+ * people write about; a page about many projects, or with nothing opened before it, counts all the organization has.
+ * What cannot be looked up counts as marked: a failed lookup, and a project, plan or master schedule that was deleted.
+ * The reason names only what this member can see. One behind a wall reads the same as one that was deleted.
  */
 export async function placeMarking(i: FeedbackPlace, orgId: string): Promise<{ restricted: boolean; because: string | null }> {
-  const at = async (p: { page: string | null; programId: string | null } | null, last: boolean): Promise<string | null> => {
-    const plan = /^\/dashboard\/plan\/([^/]+)/.exec(p?.page ?? '')?.[1]
-    const c = plan ? await planClassification(plan, orgId) : p?.page?.startsWith('/dashboard/programs') ? await programClassification(p.programId, orgId) : null
-    if (!isRestrictedClassification(c)) return null
-    return plan ? `${last ? 'The plan you last opened' : 'This plan'} is marked ${NAME[c!]}.` : `${last ? 'The master schedule you last opened' : 'This master schedule'} holds a project marked ${NAME[c!]}.`
-  }
+  /** null: not marked. Otherwise why it counts as marked. */
+  type Why = string | null
+  const unknown = (what: string) => `RunF9 cannot check the marking of ${what}, so it counts as controlled.`
+  const group = (m: GroupMarking, say: (marking: string) => string): Why =>
+    isRestrictedClassification(m.visible) ? say(NAME[m.visible!]) : isRestrictedClassification(m.marking) ? 'This page may cover controlled projects.' : null
   try {
     await initSchema()
-    const own = isProjectPath(i.page), aPlan = /^\/dashboard\/plan\/./.test(i.page ?? '')
-    let because = await at(i, false)
-    if (!because && !aPlan && i.scheduleId) {
-      const c = await projectClassification(i.scheduleId, orgId)
-      if (isRestrictedClassification(c)) because = `${own ? 'This project' : 'The project you last opened'} is marked ${NAME[c!]}.`
+    const access = await currentWorkspaceAccess()
+    /** The plan or master schedule a page is about; undefined when it is about neither. */
+    const at = async (p: { page: string | null; programId: string | null } | null, last: boolean): Promise<Why | undefined> => {
+      const plan = /^\/dashboard\/plan\/([^/]+)/.exec(p?.page ?? '')?.[1]
+      if (plan) {
+        if (!await getPlan(plan, orgId)) return unknown(last ? 'the plan you last opened' : 'this plan')
+        const c = await planClassification(plan, orgId)
+        return isRestrictedClassification(c) ? `${last ? 'The plan you last opened' : 'This plan'} is marked ${NAME[c!]}.` : null
+      }
+      if (!p?.page?.startsWith('/dashboard/programs')) return undefined
+      const id = p.programId
+      if (id && !(await query('SELECT 1 FROM programs WHERE id=$1 AND org_id=$2', [id, orgId])).rows.length) return unknown(last ? 'the master schedule you last opened' : 'this master schedule')
+      return group(await programClassification(id, orgId, access), m => (id ? `${last ? 'The master schedule you last opened' : 'This master schedule'} holds a project marked ${m}.` : `A master schedule here holds a project marked ${m}.`))
     }
-    if (!because && !aPlan && !own) because = await at(i.from, true)
+    const own = isProjectPath(i.page), aPlan = /^\/dashboard\/plan\/./.test(i.page ?? '')
+    const found: (Why | undefined)[] = [await at(i, false)]
+    if (!found[0] && !aPlan && i.scheduleId) {
+      if (!await getScheduleById(i.scheduleId, orgId)) found.push(unknown(own ? 'this project' : 'the project you last opened'))
+      else {
+        const c = await lookupProjectClassification(i.scheduleId, orgId)
+        found.push(isRestrictedClassification(c) ? `${own ? 'This project' : 'The project you last opened'} is marked ${NAME[c!]}.` : null)
+      }
+    }
+    if (!found.some(Boolean) && !aPlan && !own) found.push(await at(i.from, true))
+    if (!found.some(Boolean) && (MANY.test(i.page ?? '') || found.every(w => w === undefined))) {
+      found.push(group(await organizationClassification(orgId, access), m => `Your organization has a project marked ${m}.`))
+    }
+    const because = found.find(Boolean) ?? null
     return { restricted: !!because, because }
   } catch { return { restricted: true, because: 'RunF9 could not check whether this project is marked CUI or classified.' } }
 }

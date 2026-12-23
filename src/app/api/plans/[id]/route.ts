@@ -4,7 +4,7 @@ import { audit } from '@/lib/server/audit'
 import { deletePlan, savePlan } from '@/lib/db'
 import { applyAnswers, elicit } from '@/lib/planning/elicitation'
 import type { Answer } from '@/lib/planning/types'
-import { classificationFromAnswer, classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, isLessRestrictive, planMarkedClassified } from '@/lib/server/classification'
+import { classificationFromAnswer, classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, isLessRestrictive, planClassification, planMarkedClassified } from '@/lib/server/classification'
 import { can } from '@/lib/server/permissions'
 import { deploymentKind } from '@/lib/llm/provider'
 import { elicitationContext, loadPlanContext, planView } from './context'
@@ -77,7 +77,8 @@ export const PATCH = api<{ id: string }>({ permission: 'plan.write', apiKey: tru
 
 export const DELETE = api<{ id: string }>({ permission: 'plan.write' }, async (req, { params, auth }) => {
   const r = await loadPlanContext(req, params.id, auth)
+  const marking = await planClassification(r.plan.id, r.ctx.orgId).catch(() => 'classified' as const)
   await deletePlan(r.plan.id, r.ctx.orgId)
-  await audit({ action: 'plan.deleted', targetType: 'plan', targetId: r.plan.id, detail: { plan: r.plan.name, version: r.plan.version, activities: r.plan.generated?.activities.length ?? 0 } })
+  await audit({ action: 'plan.deleted', targetType: 'plan', targetId: r.plan.id, detail: { plan: r.plan.name, version: r.plan.version, activities: r.plan.generated?.activities.length ?? 0, marking } })
   return NextResponse.json({ success: true })
 })

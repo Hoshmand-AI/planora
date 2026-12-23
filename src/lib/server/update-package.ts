@@ -21,7 +21,8 @@ import { exportXer } from '@/lib/export/xer'
 import { zipFiles, type ZipEntry } from '@/lib/export/zip'
 import { encodeXer } from '@/lib/parsers/xer-codec'
 import { entitlementsFor } from './entitlements'
-import { previousUpdate, reportClassification, ruleBasedReport } from './report-service'
+import { previousUpdate, ruleBasedReport } from './report-service'
+import { projectClassification } from './classification'
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
 const slugOf = (s: string) => s.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 80) || 'schedule'
@@ -32,7 +33,7 @@ export interface UpdatePackage { zip: Buffer; fileName: string; files: PackageFi
 export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgName' | 'name' | 'settings' | 'plan'>, data: LoadedUpdate): Promise<UpdatePackage> {
   const { schedule, analysis } = data
   const prev = await previousUpdate(auth.orgId, schedule, 'submitted')
-  const marking = exportMarking(await reportClassification(auth.orgId, schedule), { controlledBy: auth.orgName, poc: auth.name })
+  const marking = exportMarking(await projectClassification(schedule.id, auth.orgId), { controlledBy: auth.orgName, poc: auth.name })
   const slug = slugOf(`${schedule.name}-${schedule.version}`)
   const title = `${schedule.name} (${schedule.version})`
   const today = fmtDate(new Date().toISOString())

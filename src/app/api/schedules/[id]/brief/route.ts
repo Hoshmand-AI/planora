@@ -3,7 +3,7 @@ import { api, ApiError, body as readBody } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { appOrigin, emailConfigured, sendEmail } from '@/lib/server/email'
 import { hit } from '@/lib/server/rate-limit'
-import { isRestrictedClassification, scheduleClassification } from '@/lib/server/classification'
+import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { getScheduleById } from '@/lib/db'
 import { registerKey } from '@/lib/server/register'
 import { BRIEF_AUDIENCES, briefEmail, briefEmailSubject, getSubscription, subscribe, unsubscribe } from '@/lib/server/brief-digest'
@@ -37,13 +37,13 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
 
 /**
  * POST { audience: 'pm' | 'field' | 'client', asOf? }: emails that version of the brief to the signed-in
- * member's own address. Never for a CUI or classified schedule (its content does not leave by email).
+ * member's own address. Never for a CUI or classified project, whichever of its uploads carries the marking (its content does not leave by email).
  */
 export const POST = api<{ id: string }>({ permission: 'read' }, async (req, { params, auth }) => {
   const b = await readBody(req)
   const audience = BRIEF_AUDIENCES.find(a => a === b.audience) ?? 'pm'
   if (!emailConfigured()) return NextResponse.json({ error: 'Email is not set up on this installation, so the brief cannot be sent. Use "Copy to send" instead.', code: 'email_unavailable' }, { status: 400 })
-  if (isRestrictedClassification(await scheduleClassification(params.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email. Read it here.', code: 'restricted' }, { status: 409 })
+  if (isRestrictedClassification(await projectClassification(params.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email. Read it here.', code: 'restricted' }, { status: 409 })
   const rl = await hit(`brief-email:${auth.userId}`, 12, 60 * 60)
   if (!rl.ok) throw new ApiError(429, 'Too many briefs emailed this hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   const out = await loadDailyBrief(params.id, auth.orgId, { asOf: typeof b.asOf === 'string' ? b.asOf : null, tzOffsetMinutes: tzOffset(b.tz) })
@@ -64,7 +64,7 @@ export const PUT = api<{ id: string }>({ permission: 'read' }, async (req, { par
   const b = await readBody(req)
   const audience = BRIEF_AUDIENCES.find(a => a === b.audience) ?? 'pm'
   if (!emailConfigured()) return NextResponse.json({ error: 'Email is not set up on this installation.', code: 'email_unavailable' }, { status: 400 })
-  if (isRestrictedClassification(await scheduleClassification(schedule.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email.', code: 'restricted' }, { status: 409 })
+  if (isRestrictedClassification(await projectClassification(schedule.id, auth.orgId))) return NextResponse.json({ error: 'This project is marked CUI or classified, so its brief is not sent by email.', code: 'restricted' }, { status: 409 })
   await subscribe(auth.orgId, auth.userId, registerKey(schedule), schedule.id, audience)
   await audit({ action: 'brief.subscribed', targetType: 'schedule', targetId: schedule.id, detail: { schedule: schedule.name, audience } })
   return NextResponse.json({ everyMorning: audience })

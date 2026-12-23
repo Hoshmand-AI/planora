@@ -3,7 +3,7 @@
 
 import { getScheduleById, type Schedule } from '@/lib/db'
 import { ApiError } from '@/lib/server/api'
-import { classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, scheduleClassification } from '@/lib/server/classification'
+import { classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, projectClassification } from '@/lib/server/classification'
 import { deploymentKind } from '@/lib/llm/provider'
 import { currentWorkspaceAccess } from '@/lib/server/workspace-scope'
 import type { RetrievalScope } from './types'
@@ -17,17 +17,16 @@ export async function projectScope(orgId: string, scheduleId: string, opts: { me
   // Organization- and workspace-scoped: another firm's (or another walled matter's) schedule is "not found".
   const schedule = await getScheduleById(scheduleId, orgId)
   if (!schedule) throw new ApiError(404, 'Schedule not found')
-  if (!opts.metadataOnly && schedule.classification === 'classified') {
-    const refusal = classifiedCloudRefusal('classified', deploymentKind())
+  if (!opts.metadataOnly) {
+    // Documents belong to the project, so any upload marked classified closes them. (A schedule built in RunF9 answers
+    // for itself: its plan's withheld answer keeps passages from the model, not from the reader.)
+    const refusal = classifiedCloudRefusal(schedule.sourceType === 'generated' ? schedule.classification : await projectClassification(schedule.id, orgId), deploymentKind())
     if (refusal) throw new ApiError(409, refusal, CLASSIFIED_CLOUD_CODE)
   }
   return { scope: { orgId, scheduleId: schedule.id, access: await currentWorkspaceAccess() }, schedule }
 }
 
-/** The project's live classification; a failed lookup counts as classified (fail closed). */
-export async function projectClassification(scheduleId: string, orgId: string): Promise<string | null> {
-  try { return await scheduleClassification(scheduleId, orgId) } catch { return 'classified' }
-}
+export { projectClassification }
 
 /**
  * Audit target for a document event: a project document's events are filed under its schedule, so

@@ -4,6 +4,7 @@ import { audit } from '@/lib/server/audit'
 import { interpretInstruction } from '@/lib/server/edit-interpret'
 import { applyEdit, combinedImpact, EditError, type Edit } from '@/lib/planning/overrides'
 import { toPlanEdit, type RefActivity } from '@/lib/planning/edit-instruction'
+import { planClassification } from '@/lib/server/classification'
 import { loadPlanContext } from '../../context'
 
 /** Placeholder reason for the preview; the scheduler's reason replaces it when the edits are applied. */
@@ -22,8 +23,7 @@ export const POST = api<{ id: string }>({ permission: 'plan.write' }, async (req
   if (!plan.generated) return NextResponse.json({ error: 'Generate the schedule first.' }, { status: 400 })
   const b = await readBody(req)
   const refs: RefActivity[] = plan.generated.activities.map(a => ({ id: a.id, code: a.code, name: a.name, remaining: a.type === 'milestone' ? null : a.duration }))
-  const cls = plan.answers['security.classification']
-  const classification = cls?.status === 'withheld' ? 'classified' : typeof cls?.value === 'string' ? cls.value : null
+  const classification = await planClassification(plan.id, auth.orgId).catch(() => 'classified' as const)
   const it = await interpretInstruction(b.instruction, refs, { role: auth.role, classification, structural: true, purpose: 'plan.edit_instruction' })
 
   const start = plan.generated

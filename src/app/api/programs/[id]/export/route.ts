@@ -4,11 +4,13 @@ import { csvField } from '@/lib/export/csv'
 import { fmtDate } from '@/lib/format'
 import { isDay, MASTER_REPORTS, reportTable, type MasterReport } from '@/lib/analysis/master-schedule'
 import { loadMaster } from '@/lib/server/programs'
+import { isRestrictedClassification } from '@/lib/server/classification'
 
 /**
  * A master schedule printout as a CSV file.
  *   GET ?report=milestones|phases|sectors|lookahead|parties|updates  [&asOf=YYYY-MM-DD]
  * The first line of every file says which program, the day it was read and how many projects had current data.
+ * Refused (409) when a project in it is marked CUI or classified: a CSV cannot carry the marking.
  * Text from uploaded schedules cannot run as a spreadsheet formula (csvField). The download is audited.
  */
 const TITLES: Record<MasterReport, string> = {
@@ -24,6 +26,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const view = await loadMaster(auth.orgId, params.id, asOfParam || new Date().toISOString().slice(0, 10))
   if (!view) throw new ApiError(404, 'Not found')
   const { master, program } = view
+  if (isRestrictedClassification(view.marking)) throw new ApiError(409, 'This master schedule holds a project marked CUI or classified, and a CSV file cannot carry that marking. Print the page instead and mark the copy.', 'cui_csv_excluded')
   const t = master.totals
   const head = `${program.name}: ${TITLES[report]}. Read ${fmtDate(master.asOf)}. Contractor data current for ${t.byStatus.current} of ${t.projects} projects.`
   const lines = [csvField(head), ...reportTable(master, report, d => (d ? fmtDate(d) : '')).map(r => r.map(csvField).join(','))]

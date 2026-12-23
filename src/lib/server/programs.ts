@@ -9,6 +9,7 @@ import { getSchedules, initSchema, query, type Schedule } from '@/lib/db'
 import { orderSeries } from '@/lib/analysis/compare'
 import { registerKey } from './register'
 import { currentWorkspaceAccess } from './workspace-scope'
+import { programClassification, type DataClassification } from './classification'
 import {
   buildMaster, DEFAULT_DICTIONARY, dictionaryFromSchedules, MAX_PARTY_ITEMS, MAX_PROGRAM_PROJECTS, suggestMapping,
   type ActivityDates, type DictMilestone, type MappedRef, type MasterSchedule, type OwnerForecast, type PartyFields, type PartyItem, type ProjectInput, type UploadRef,
@@ -201,6 +202,8 @@ export interface MasterView {
   master: MasterSchedule
   /** Each project's key and newest upload id, for the page's links and pickers */
   projects: { id: string; key: string; scheduleId: string | null }[]
+  /** The strictest marking among the projects shown (any upload of each); a failed lookup counts as classified */
+  marking: DataClassification | null
 }
 
 /** The whole master for one program as the reader may see it, on `asOf` (YYYY-MM-DD). */
@@ -256,6 +259,7 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
   return {
     program, master: buildMaster({ dictionary: program.dictionary, projects: inputs, parties: items, asOf }),
     projects: picks.map(p => ({ id: p.m.id, key: p.m.projectKey, scheduleId: p.latest?.id ?? null })),
+    marking: await programClassification(programId, orgId, access).then(m => m.visible, () => 'classified' as const),
   }
 }
 

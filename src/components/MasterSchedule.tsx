@@ -27,6 +27,7 @@ interface View {
   master: Master
   lookAhead: LookAheadItem[]
   projects: { id: string; key: string; scheduleId: string | null }[]
+  marking: 'unclassified' | 'cui' | 'classified' | null
   available: Available[]
   canEdit: boolean
 }
@@ -109,6 +110,7 @@ export function MasterSchedule() {
   const reload = useCallback(async () => { if (programId) await loadView(programId) }, [programId, loadView])
 
   const master = view?.master ?? null
+  const marked = view?.marking === 'cui' || view?.marking === 'classified'
   const sectorNames = useMemo(() => (master ? master.sectors.map(s => s.sector) : []), [master])
   const rows = useMemo(() => (master ? master.rows.filter(r => !sector || (r.sector ?? NO_SECTOR) === sector) : []), [master, sector])
 
@@ -150,12 +152,13 @@ export function MasterSchedule() {
             </label>
           )}
           {view && tab !== 'setup' && <>
-            <a href={`/api/programs/${view.program.id}/export?report=${report}`} className={buttonClass.secondary}><Download size={15} aria-hidden="true" />Download (CSV)</a>
+            {!marked && <a href={`/api/programs/${view.program.id}/export?report=${report}`} className={buttonClass.secondary}><Download size={15} aria-hidden="true" />Download (CSV)</a>}
             <Button variant="secondary" onClick={() => window.print()}><Printer size={15} aria-hidden="true" />Print</Button>
           </>}
         </div>
       </div>
 
+      {marked && tab !== 'setup' && <Alert tone="warning">This master schedule holds a project marked {view?.marking === 'cui' ? 'CUI' : 'classified'}. It is not offered as CSV, which cannot carry the marking. Mark a printed copy.</Alert>}
       {error ? <Alert tone="error">{error}</Alert> : null}
       {notice ? <Alert tone="success">{notice}</Alert> : null}
 

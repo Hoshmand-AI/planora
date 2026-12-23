@@ -9,7 +9,7 @@ import { orderSeries } from '@/lib/analysis/compare'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { audit } from './audit'
 import { parseRegisterKey } from './register'
-import { isRestrictedClassification, scheduleClassification } from './classification'
+import { isRestrictedClassification, projectClassification } from './classification'
 import { runWithRequest } from './context'
 import { emailConfigured, sendEmail } from './email'
 import { log, errorFields } from './log'
@@ -194,7 +194,7 @@ export async function sendDueBriefs(now = new Date(), origin = (process.env.APP_
             const series = at.projectKey ? orderSeries(await getScheduleSeries(orgId, at.projectKey, at.workspaceId)) : []
             const latest = series[series.length - 1]
             const scheduleId = latest?.id ?? s.schedule_id
-            if (isRestrictedClassification(await scheduleClassification(scheduleId, orgId))) return false
+            if (isRestrictedClassification(await projectClassification(scheduleId, orgId))) return false
             const brief = await loadDailyBrief(scheduleId, orgId, { asOf: day })
             if (!brief) return false
             const audience = (BRIEF_AUDIENCES as readonly string[]).includes(s.audience) ? (s.audience as BriefAudience) : 'pm'

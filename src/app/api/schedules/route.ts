@@ -40,6 +40,8 @@ import { automaticVersion, decideHistory, inheritSeriesProfile, progressModeWarn
 const CLASSIFICATIONS = ['unclassified', 'cui', 'classified'] as const
 type ScheduleClassification = typeof CLASSIFICATIONS[number]
 const isClassification = (v: unknown): v is ScheduleClassification => typeof v === 'string' && (CLASSIFICATIONS as readonly string[]).includes(v)
+const MARK_NAME: Record<string, string> = { unclassified: 'unclassified', cui: 'CUI', classified: 'classified' }
+const WHERE_TO_MARK = 'in Analysis tools, under How RunF9 schedules this file'
 const ORIGINS = ['own', 'third_party'] as const
 const isOrigin = (v: unknown): v is 'own' | 'third_party' => typeof v === 'string' && (ORIGINS as readonly string[]).includes(v)
 /** 2026-02-30 is well formed and not a day. */
@@ -50,7 +52,7 @@ const workCounts = (acts: { activityType: string; actualFinish: string | null }[
   return { workCount: work.length, openCount: work.filter(a => !a.actualFinish).length }
 }
 import { currentWorkspaceAccess } from '@/lib/server/workspace-scope'
-import { classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, isLessRestrictive } from '@/lib/server/classification'
+import { classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, isLessRestrictive, isRestrictedClassification, lookupProjectClassification, projectClassification } from '@/lib/server/classification'
 import { can } from '@/lib/server/permissions'
 import { log } from '@/lib/server/log'
 import { jsonObject } from '../json-body'
@@ -185,6 +187,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
  *   separate=true        start a separate project although the file's Project ID is already in use
  *   confirmSeries=true   … the person has seen that and chose this all the same
  *   dataDate             YYYY-MM-DD, for a file that has none (blank: the file is imported without one)
+ *   classification       unclassified | cui | classified. Left out, an update takes the marking of its project; a lower one
+ *                        than the project's is an organization admin's to choose. `summary.marking` says what was set and why
  *   ask=true             when something above has to be decided first, answer { needsAnswer: true, questions } and store nothing
  * The upload is saved in one transaction: it is there completely, or not at all.
  */
@@ -306,7 +310,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (readsHours && !readsMore && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads its hours and working times, so it was imported again. Delete the earlier upload if it is no longer needed.`)
     if (readsMore && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads ${parsed.activities.length} activities and ${parsed.relationships.length} relationships from it (${prior.activityCount} and ${prior.relationshipCount} then), so it was imported again. Delete the earlier upload if it is no longer needed.`)
     if (existing) {
-      const warning = `This file is identical to ${existing.version} uploaded ${fmtDay(existing.uploadedAt)} (same SHA-256); no new update was created.`
+      const unset = isLessRestrictive(existing.classification, classificationInput) ? ` The ${MARK_NAME[classificationInput!]} marking you chose was not set on it. Set it ${WHERE_TO_MARK}.` : ''
+      const warning = `This file is identical to ${existing.version} uploaded ${fmtDay(existing.uploadedAt)} (same SHA-256); no new update was created.${unset}`
       await audit({ action: 'schedule.upload_duplicate', targetType: 'schedule', targetId: existing.id, detail: { name: existing.name, version: existing.version, fileName: file.name, sha256 } })
       return NextResponse.json({
         success: true, duplicate: true, duplicateOf: { id: existing.id, version: existing.version, uploadedAt: existing.uploadedAt }, warning, schedule: existing,
@@ -347,6 +352,24 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const latestInSeries = series[series.length - 1]
     const workspaceId = chosenWorkspace !== undefined ? chosenWorkspace : latestInSeries ? latestInSeries.workspaceId ?? null
       : await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput)
+
+    // Marking: what was chosen, else the project's, so a monthly update of a CUI project is not stored unmarked. A lower one
+    // than the project's is an admin's to choose (as in PATCH), and is never set without saying so. A failed lookup stops the upload.
+    const relative = joined ?? latestInSeries
+    const projectMarking = relative ? await lookupProjectClassification(relative.id, ctx.orgId) : null
+    const lower = classificationInput !== null && isLessRestrictive(classificationInput, projectMarking)
+    const inherits = isRestrictedClassification(projectMarking) && (classificationInput === null || (lower && !can(ctx.role, 'org.manage')))
+    const classification = inherits ? projectMarking : classificationInput
+    const inheritedRefusal = inherits ? classifiedCloudRefusal(classification, deploymentKind()) : null
+    if (inheritedRefusal) {
+      await audit({ action: 'schedule.upload_refused', detail: { reason: CLASSIFIED_CLOUD_CODE, fileName: file.name, deployment: deploymentKind(), projectMarking } })
+      return NextResponse.json({ error: `An earlier upload of this project is marked classified. ${inheritedRefusal}`, code: CLASSIFIED_CLOUD_CODE }, { status: 409 })
+    }
+    const projectName = MARK_NAME[projectMarking ?? ''], ownName = MARK_NAME[classification ?? '']
+    const markingNote = inherits ? `Marked ${projectName}, like the rest of this project. ${lower ? 'Only an organization admin can choose a lower marking' : 'An organization admin can lower it'} ${WHERE_TO_MARK}.`
+      : lower ? `Marked ${ownName}, as you chose. The project is still handled as ${projectName} because of its other uploads.`
+      : relative && isRestrictedClassification(classification) && isLessRestrictive(projectMarking, classification) ? `Marked ${ownName}. The whole project is now handled as ${ownName}, its earlier uploads included: nothing of it goes to a cloud AI model or out by email.`
+      : null
 
     // Semantic normalization: firms label activities and calendars differently; map them to shared meaning.
     // Highway, bridge and airfield uploads are read with the road vocabulary (paving, signals, seeding, cure).
@@ -468,7 +491,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       versionTyped: !!versionInput,
       dataDateEntered,
     }
-    const meta = { classification: classificationInput, uploadOrigin: originInput, runf9Export, historyOverride: history.historyOverride }
+    const meta = { classification, uploadOrigin: originInput, runf9Export, historyOverride: history.historyOverride }
     if (stored && baseUpload?.id === stored) schedule.baselineScheduleId = stored
     // What the parser saw but did not map, converted or defaulted (never dropped silently).
     const importExceptions = parsed.exceptions ?? emptyReport('import', parsed.sourceType)
@@ -506,7 +529,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     Object.assign(schedule, await carryContractTarget(ctx.orgId, latestInSeries, schedule))
 
     const dataQuestions = checkInputs(analyzableFromDb(schedule, parsed.activities, parsed.relationships))
-    await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, dataDate: parsed.dataDate, dataDateEntered, updateOf: joined ? { id: joined.id, version: joined.version, fileProject } : null, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
+    await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification, ...(inherits ? { classificationFrom: 'project', classificationChosen: classificationInput } : {}), origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, dataDate: parsed.dataDate, dataDateEntered, updateOf: joined ? { id: joined.id, version: joined.version, fileProject } : null, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
 
     return NextResponse.json({
       success: true, schedule,
@@ -529,6 +552,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         updateOf: latestInSeries ? { id: latestInSeries.id, name: latestInSeries.name, version: latestInSeries.version } : null,
         classifiedPct: parsed.activities.length ? Math.round((classified / parsed.activities.length) * 100) : 0,
         dataQuestions: dataQuestions.length,
+        // Said here only, not kept with the schedule: the marking can change later.
+        marking: markingNote ? { classification, inherited: inherits, note: markingNote } : null,
         warnings,
         importExceptions,
         importExceptionSummary: exSummary,
@@ -550,6 +575,14 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
  * labelled Baseline }; or set its security classification { classification: unclassified | cui | classified }.
  * Every change is audited; `warnings` explains settings that will not behave as the caller may expect.
  */
+/** What a new marking on one upload means beside the other uploads of its project. */
+async function otherMarkings(s: Schedule, orgId: string, set: ScheduleClassification): Promise<string[]> {
+  const others = (await getScheduleSeries(orgId, s.projectKey!, s.workspaceId ?? null)).filter(x => x.id !== s.id)
+  const project = await projectClassification(s.id, orgId)
+  if (isLessRestrictive(set, project)) return [`The project is still handled as ${MARK_NAME[project!]} because of its other uploads: nothing of it goes to a cloud AI model or out by email. Change them too if the marking was a mistake.`]
+  const n = others.filter(x => isLessRestrictive(x.classification, set)).length
+  return n ? [`${n} other upload${n === 1 ? '' : 's'} of this project keep${n === 1 ? 's' : ''} a lower marking or none. The project as a whole is handled by the strictest one, but a file exported from ${n === 1 ? 'that upload' : 'one of them'} alone is marked only when you mark it too.`] : []
+}
 const PATCH_FIELDS = new Set(['id', 'projectType', 'region', 'grossSqft', 'inHistory', 'historyOverride', 'origin', 'progressMode', 'finishMilestoneId', 'requiredFinish', 'version', 'dataDate', 'baselineScheduleId', 'classification'])
 export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
   const body = await jsonObject(req)
@@ -606,6 +639,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     await updateScheduleMeta(s.id, ctx.orgId, { classification: body.classification })
     await audit({ action: 'schedule.classification', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.classification ?? null, after: body.classification } })
     if (body.classification !== 'unclassified') warnings.push('CUI and classified schedules are never sent to a cloud AI model, every export carries the banner and designation markings, and CSV exports are refused.')
+    if (s.projectKey) warnings.push(...await otherMarkings(s, ctx.orgId, body.classification))
   }
   if ('origin' in body && (body.origin ?? null) !== (s.uploadOrigin ?? null)) {
     await updateScheduleMeta(s.id, ctx.orgId, { uploadOrigin: body.origin ?? null })
@@ -704,7 +738,8 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
 export const DELETE = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
   const id = req.nextUrl.searchParams.get('id')
   const existing = id ? await getScheduleById(id, ctx.orgId) : undefined
+  const marking = existing ? await projectClassification(existing.id, ctx.orgId) : null
   if (!id || !existing || !(await deleteSchedule(id, ctx.orgId))) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  await audit({ action: 'schedule.delete', targetType: 'schedule', targetId: id, detail: { name: existing.name, version: existing.version, activities: existing.activityCount } })
+  await audit({ action: 'schedule.delete', targetType: 'schedule', targetId: id, detail: { name: existing.name, version: existing.version, activities: existing.activityCount, marking } })
   return NextResponse.json({ success: true })
 })

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const db = vi.hoisted(() => ({ query: vi.fn(), schedule: undefined as unknown, classification: null as string | null, plan: null as unknown }))
-vi.mock('@/lib/db', () => ({ initSchema: async () => {}, query: db.query, getScheduleById: async () => db.schedule }))
+vi.mock('@/lib/db', () => ({ initSchema: async () => {}, query: db.query, getScheduleById: async () => db.schedule, getPlan: async (id: string) => (id === 'gone' ? undefined : { id }) }))
 const mail = vi.hoisted(() => ({ sent: [] as { to: string; subject: string; text: string; html?: string; replyTo?: string }[] }))
 vi.mock('./email', async orig => ({ ...(await orig<typeof import('./email')>()), emailConfigured: () => true, sendEmail: async (m: { to: string; subject: string; text: string }) => { mail.sent.push(m); return { sent: true, provider: 'outbox' } } }))
 
@@ -17,7 +17,7 @@ beforeEach(() => {
   db.schedule = { id: 's1', name: 'Harbor Tower', version: 'Update 4' }
   db.classification = null; db.plan = null
   db.query.mockReset()
-  db.query.mockImplementation(async (sql: string) => (/classification AS own/.test(sql) ? { rows: [{ own: db.classification, c: null }], rowCount: 1 } : /AS c FROM plans/.test(sql) ? { rows: [{ c: db.plan }], rowCount: 1 } : { rows: [], rowCount: 0 }))
+  db.query.mockImplementation(async (sql: string) => (/FROM plans p/.test(sql) ? { rows: [{ own: null, c: db.plan }], rowCount: 1 } : /FROM programs/.test(sql) ? { rows: [{}], rowCount: 1 } : /classification AS own/.test(sql) ? { rows: [{ own: db.classification, c: null }], rowCount: 1 } : { rows: [], rowCount: 0 }))
   vi.unstubAllEnvs()
 })
 
@@ -100,6 +100,14 @@ describe('the marking of a place, as the dialog tells it', () => {
     expect(await at({ page: '/dashboard/plan/p1' })).toEqual({ restricted: true, because: 'This plan is marked CUI.' })
     expect(await at({ page: '/dashboard/help', from: '/dashboard/plan/p1' })).toEqual({ restricted: true, because: 'The plan you last opened is marked CUI.' })
     expect((await at({ page: '/dashboard/quality', scheduleId: 's1', from: '/dashboard/plan/p1' })).restricted).toBe(false)
+  })
+  it('counts what is no longer there as controlled, and does not say why', async () => {
+    db.schedule = undefined
+    const gone = { restricted: true, because: 'RunF9 cannot check the marking of the project you last opened, so it counts as controlled.' }
+    expect(await at({ page: '/dashboard', scheduleId: 's1' })).toEqual(gone)
+    db.classification = 'cui' // a project behind a wall reads the same as one that was deleted
+    expect(await at({ page: '/dashboard', scheduleId: 's1' })).toEqual(gone)
+    expect((await at({ page: '/dashboard/help', from: '/dashboard/plan/gone' })).because).toBe('RunF9 cannot check the marking of the plan you last opened, so it counts as controlled.')
   })
 })
 
