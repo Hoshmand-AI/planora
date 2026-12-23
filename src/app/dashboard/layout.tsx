@@ -31,6 +31,7 @@ import { PROVIDER_LABEL, type ProviderName } from '@/lib/llm/gateway'
 import { ImportExceptions } from '@/components/ImportExceptions'
 import { MoreMenu } from '@/components/MoreMenu'
 import { SampleTag } from '@/components/DataCenterSample'
+import { openAfterUpload } from '@/lib/planning/upload-rules'
 import { HelpPanel, NewDot, useHelp } from '@/components/HelpPanel'
 import { isSampleKey } from '@/lib/planning/sample-key'
 import { digitsFont } from '../fonts/digits'
@@ -50,7 +51,7 @@ interface Schedule {
   uploadOrigin?: string | null
   historyOverride?: boolean
   /** Update series key (the file's project ID) */
-  projectKey?: string | null
+  projectKey?: string | null; workspaceId?: string | null
 }
 
 interface AppContextType {
@@ -287,7 +288,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const uploadDialog = usePresence(showUpload), listDialog = usePresence(showScheduleList), settingsDialog = usePresence(showSettings)
   const [uploading,        setUploading]        = useState(false)
   const [uploadError,      setUploadError]      = useState('')
-  const [uploadSummary,    setUploadSummary]    = useState<{ activitiesImported: number; relationshipsImported: number; calendarsImported: number; classifiedPct: number; dataQuestions: number; warnings: string[]; importExceptions?: ExceptionReport | null } | null>(null)
+  const [uploadSummary,    setUploadSummary]    = useState<{ scheduleId: string; activitiesImported: number; relationshipsImported: number; calendarsImported: number; classifiedPct: number; dataQuestions: number; warnings: string[]; importExceptions?: ExceptionReport | null } | null>(null)
   const [llm,              setLlm]              = useState<LlmStatus | null>(null)
   const [org,              setOrg]              = useState<{ id: string; name: string; dataLocation?: DataLocation } | null>(null)
   const [permissions,      setPermissions]      = useState<string[]>([])
@@ -299,7 +300,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const can = useCallback((p: string) => permissions.includes(p), [permissions])
   const inProject = isProjectPage(pathname)
   const openHelpDialog = useCallback(() => { setShowSettings(false); setShowHelp(true) }, [])
-  const help = useHelp(!!user && !mfaSetupRequired, pathname, inProject ? selectedSchedule?.projectKey : null, openHelpDialog)
+  const help = useHelp(!!user && !mfaSetupRequired, pathname, inProject ? selectedSchedule : null, openHelpDialog)
   // Ask AI is a chat: on screens tall enough, the page is exactly one screen high and only the conversation scrolls.
   const fillScreen = pathname.startsWith('/dashboard/ask')
   // Sidebar: a full 240px panel on desktops, a 72px icon rail on tablets (iPad portrait), and the user's
@@ -444,10 +445,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       const data = await res.json()
       if (!res.ok) { setUploadError(data.error); return }
       await refreshSchedules()
-      setSelectedSchedule(data.schedule)
-      setUploadSummary(data.summary)
+      // An older update of the open project is added behind it: the newest one stays open.
+      const opened = openAfterUpload(inProject ? selectedSchedule : null, data.schedule as Schedule)
+      setSelectedSchedule(opened)
+      setUploadSummary({ ...data.summary, scheduleId: data.schedule.id })
       // Open the new upload: on its project page, or on the same tab of the project when it is an update.
-      router.push(`${inProject ? pathname : '/dashboard/project'}?schedule=${data.schedule.id}`)
+      router.push(`${inProject ? pathname : '/dashboard/project'}?schedule=${opened.id}`)
     } catch {
       setUploadError('Upload failed. Please try again.')
     } finally {
@@ -836,7 +839,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   )}
                   <div className="flex gap-2">
                     {uploadSummary.dataQuestions > 0 && (
-                      <Link href={selectedSchedule ? `/dashboard/quality?schedule=${selectedSchedule.id}` : '/dashboard/quality'} onClick={() => setShowUpload(false)} className="flex-1 text-center bg-accent-600 text-white py-2.5 rounded-lg text-body font-semibold hover:bg-accent-700 transition-colors pressable shadow-sm">Review data questions</Link>
+                      <Link href={`/dashboard/quality?schedule=${uploadSummary.scheduleId}`} onClick={() => setShowUpload(false)} className="flex-1 text-center bg-accent-600 text-white py-2.5 rounded-lg text-body font-semibold hover:bg-accent-700 transition-colors pressable shadow-sm">Review data questions</Link>
                     )}
                     <button onClick={() => setShowUpload(false)} className={`flex-1 py-2.5 rounded-lg text-body transition-colors ${uploadSummary.dataQuestions > 0 ? 'border border-warm-300 text-ink font-semibold hover:bg-warm-100' : 'bg-accent-600 text-white font-semibold hover:bg-accent-700 pressable shadow-sm'}`}>Done</button>
                   </div>

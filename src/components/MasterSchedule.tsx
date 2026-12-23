@@ -9,6 +9,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { rememberPlace } from '@/lib/last-place'
 import { ArrowDown, ArrowUp, Download, Loader2, Plus, Printer, Trash2, X } from 'lucide-react'
 import { digitsFont } from '@/app/fonts/digits'
 import { EmptyState } from '@/components/EmptyState'
@@ -72,6 +73,7 @@ export function MasterSchedule() {
   const router = useRouter()
   const params = useSearchParams()
   const programId = params.get('program')
+  useEffect(() => { if (programId) rememberPlace({ from: `/dashboard/programs?program=${encodeURIComponent(programId)}` }) }, [programId])
   const [programs, setPrograms] = useState<ProgramListItem[] | null>(null)
   const [canCreate, setCanCreate] = useState(false)
   const [view, setView] = useState<View | null>(null)

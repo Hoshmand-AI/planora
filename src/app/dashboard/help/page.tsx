@@ -16,7 +16,7 @@ const CALC: [string, string][] = [
   ['Constraints', 'Start and Finish On, On or Before, and On or After work as in P6. Mandatory Start and Finish override logic, as in P6; RunF9 then also shows the finish logic alone would give.'],
   ['Total float', 'The lesser of start float and finish float, in work days on the activity’s calendar (finish float once work has started). It is measured to the project’s Must Finish By date when the file has one, otherwise to the latest early finish. Must Finish By can make it negative.'],
   ['Critical', 'An open activity with total float of zero or less. Finished work, level of effort and WBS summaries are never critical.'],
-  ['Longest path', 'Traced back from the latest finish through the links that drive each date, whatever the float. A mandatory constraint that sets a date ends the trace, and RunF9 names it.'],
+  ['Longest path', 'Traced back from the latest finish through the links that drive each date, whatever the float. P6’s longest path stops at a mandatory constraint that sets a date. RunF9 flags that constraint and traces the driving path on through it, to the logic behind it.'],
   ['Baseline', 'One baseline is used for variance, missed tasks and BEI, and it is named on the Overview under Why this status. It can be the one you chose for the project, an earlier upload, the P6 baseline inside the file, or the file’s own target dates.'],
 ]
 

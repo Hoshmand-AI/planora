@@ -8,6 +8,8 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
+import { isProjectPath, whereItGoes, type FeedbackRoute, type MarkingCheck } from '@/lib/help-state'
+import { lastPlace, rememberPlace } from '@/lib/last-place'
 import { isSampleKey } from '@/lib/planning/sample-key'
 import { Alert, Button, Field, Hint, inputClass, postJson } from '@/components/ui'
 import { useDataCenterSample } from '@/components/DataCenterSample'
@@ -18,20 +20,25 @@ export interface HelpData {
   unread: boolean
   checksSeen: boolean
   stepsDismissed: boolean
-  feedback: { emailed: boolean; address: string | null; deployment: 'commercial_cloud' | 'on_prem' | 'airgapped' }
+  feedback: FeedbackRoute
 }
 
 const OPEN = 'runf9:help'
 export const openHelp = () => window.dispatchEvent(new Event(OPEN))
 
 /** The help state of the signed-in person, loaded once, and the event that opens the dialog from any page. */
-export function useHelp(ready: boolean, pathname: string, projectKey: string | null | undefined, onOpen: () => void) {
+export function useHelp(ready: boolean, pathname: string, project: { id: string; projectKey?: string | null } | null, onOpen: () => void) {
   const [data, setData] = useState<HelpData | null>(null)
   useEffect(() => {
     if (!ready) return
     fetch('/api/help').then(r => (r.ok ? r.json() : null)).then(d => { if (d) setData(d) }).catch(() => {})
   }, [ready])
   useEffect(() => { window.addEventListener(OPEN, onOpen); return () => window.removeEventListener(OPEN, onOpen) }, [onOpen])
+  const scheduleId = project?.id, projectKey = project?.projectKey
+  useEffect(() => {
+    if (/^\/dashboard\/plan\/./.test(pathname)) rememberPlace({ from: pathname })
+    else if (scheduleId) rememberPlace({ scheduleId })
+  }, [pathname, scheduleId])
   // Opening Health on a real project ticks "look at the failed checks" on the first-steps card.
   const seesChecks = pathname.startsWith('/dashboard/quality') && !!projectKey && !isSampleKey(projectKey) && !!data && !data.checksSeen && !data.stepsDismissed
   useEffect(() => {
@@ -63,19 +70,32 @@ export function HelpPanel({ data, page, pageName, onReadUpdates, onClose }: { da
   const [sent, setSent] = useState<{ emailed: boolean; restricted: boolean } | null>(null)
   const [news, setNews] = useState(false)
 
-  const schedule = page.startsWith('/dashboard/') && !/^\/dashboard\/(account|org|plan|programs|history|platform|help)/.test(page) ? selectedSchedule : null
-  const restricted = schedule?.classification === 'cui' || schedule?.classification === 'classified'
-  const emails = !!data?.feedback.emailed
-  const where = !data ? '' : restricted
-    ? `This project is marked ${schedule!.classification === 'cui' ? 'CUI' : 'classified'}. Its name is left out and your text is not emailed: it stays in RunF9. Do not write controlled information here.`
-    : data.feedback.deployment !== 'commercial_cloud' && !data.feedback.address ? 'This installation does not send feedback out. Your message is kept here for the person who runs it.'
-    : emails ? `Emailed to ${data.feedback.address}. The reply goes to ${user?.email ?? 'your address'}.` : 'Kept in RunF9, where the RunF9 team reads it.'
+  // The server says whether this place is controlled. On a page about no project (the guide, Account), it is asked
+  // about what was open before, because that is what people write about.
+  const onProject = isProjectPath(page)
+  const [place] = useState(() => {
+    const last = lastPlace()
+    return {
+      page: page.startsWith('/dashboard/programs') ? page + window.location.search : page,
+      from: last.from ?? null, scheduleId: (onProject ? selectedSchedule?.id : last.scheduleId ?? selectedSchedule?.id) ?? null,
+    }
+  })
+  const [check, setCheck] = useState<MarkingCheck>(null)
+  useEffect(() => {
+    let live = true
+    const q = new URLSearchParams(Object.entries(place).filter((e): e is [string, string] => !!e[1]))
+    fetch(`/api/help/marking?${q}`).then(r => (r.ok ? r.json() : 'failed')).catch(() => 'failed').then(c => { if (live) setCheck(c) })
+    return () => { live = false }
+  }, [place])
+  const restricted = check === 'failed' || !!check?.restricted
+  const schedule = onProject && check && !restricted ? selectedSchedule : null
+  const where = data ? whereItGoes(data.feedback, check, user?.email) : ''
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
     setSending(true); setError('')
-    // The schedule is always sent so its security marking can be checked; it is kept only when the box is ticked.
-    const r = await postJson('/api/feedback', { kind, message, include, page, scheduleId: schedule?.id ?? null })
+    // The place is always sent so its security marking can be checked; it is kept only when the box is ticked.
+    const r = await postJson('/api/feedback', { kind, message, include, ...place })
     setSending(false)
     if (!r.ok) { setError(r.data.error || 'Your message was not sent. Try again.'); return }
     setSent({ emailed: !!r.data.emailed, restricted: !!r.data.restricted }); setMessage('')
@@ -105,7 +125,7 @@ export function HelpPanel({ data, page, pageName, onReadUpdates, onClose }: { da
           <Field label="Your message">{p => <textarea {...p} required rows={4} maxLength={4000} value={message} onChange={e => setMessage(e.target.value)} placeholder={PROMPT[kind]} className={`${inputClass} placeholder:text-warm-500`} />}</Field>
           <label className="flex items-start gap-2 text-body text-warm-700">
             <input type="checkbox" checked={include} onChange={e => setInclude(e.target.checked)} className="mt-1 h-4 w-4 flex-shrink-0 accent-accent-600" />
-            <span className="min-w-0 break-words">Include {schedule && !restricted ? `this page and schedule: ${pageName}, ${schedule.name} (${schedule.version})` : `this page: ${pageName}`}</span>
+            <span className="min-w-0 break-words">Include {schedule ? `this page and schedule: ${pageName}, ${schedule.name} (${schedule.version})` : `this page: ${pageName}`}</span>
           </label>
           {where && <p className={`break-words text-caption ${restricted ? 'text-warm-700' : 'text-warm-600'}`}>{where}</p>}
           {error && <Alert tone="error">{error}</Alert>}

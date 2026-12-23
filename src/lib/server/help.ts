@@ -43,7 +43,7 @@ export async function loadFirstSteps(auth: Pick<AuthContext, 'orgId' | 'userId'>
   const steps = firstSteps({
     questionsLeft: checkInputs(analyzableFromDb(s, activities, links)).filter(q => !answered.has(q.id)).length,
     checksSeen: !!state.checksSeen || answers.some(a => a.questionId.startsWith('dcma:')),
-    uploads: series.length, exported: (exported.rowCount ?? 0) > 0, feedback,
+    uploads: series.length, compared: !!state.compareSeen, exported: (exported.rowCount ?? 0) > 0, feedback,
   })
   return steps.every(x => x.done) ? null : steps
 }

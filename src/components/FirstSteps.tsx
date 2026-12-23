@@ -20,19 +20,21 @@ const LABEL: Record<StepId, string> = {
 }
 
 export function FirstSteps() {
-  const { selectedSchedule, openUpload } = useApp()
+  const { selectedSchedule, schedules, openUpload } = useApp()
   const id = selectedSchedule?.id
   const [steps, setSteps] = useState<{ id: string; list: Step[] } | null>(null)
   const load = useCallback(() => {
     if (!id) return
     fetch(`/api/help/steps?schedule=${encodeURIComponent(id)}`).then(r => (r.ok ? r.json() : null)).then(d => setSteps(d?.steps ? { id, list: d.steps } : null)).catch(() => {})
   }, [id])
-  useEffect(() => { load() }, [load])
+  // Also when an upload is added: an older one leaves this project open.
+  useEffect(() => { load() }, [load, schedules.length])
   useEffect(() => { window.addEventListener('runf9:feedback-sent', load); return () => window.removeEventListener('runf9:feedback-sent', load) }, [load])
   if (!steps || steps.id !== id) return null
 
   const link = 'text-left font-medium text-accent-600 hover:underline'
-  const act = (s: StepId) => {
+  const act = ({ id: s, ready }: Step) => {
+    if (s === 'compare' && ready) return <Link href={`/dashboard/tools?schedule=${encodeURIComponent(id!)}#compare`} className={link}>Compare your updates</Link>
     if (s === 'compare') return <button type="button" onClick={openUpload} className={link}>{LABEL[s]}</button>
     if (s === 'feedback') return <button type="button" onClick={openHelp} className={link}>{LABEL[s]}</button>
     return <Link href={`${s === 'export' ? '/dashboard/tools' : '/dashboard/quality'}?schedule=${encodeURIComponent(id!)}`} className={link}>{LABEL[s]}</Link>
@@ -50,7 +52,7 @@ export function FirstSteps() {
         {steps.list.map(s => (
           <li key={s.id} className="flex items-center gap-2.5 py-1.5 text-body">
             <span aria-hidden="true" className={`grid h-5 w-5 flex-shrink-0 place-items-center rounded-full border ${s.done ? 'border-status-on-track bg-status-on-track-bg text-status-on-track' : 'border-warm-300'}`}>{s.done && <Check size={12} />}</span>
-            {s.done ? <span className="text-warm-600">{LABEL[s.id]}<span className="sr-only">: done</span></span> : <span className="min-w-0">{act(s.id)}{s.note && <span className="text-warm-600"> · {s.note}</span>}</span>}
+            {s.done ? <span className="text-warm-600">{LABEL[s.id]}<span className="sr-only">: done</span></span> : <span className="min-w-0">{act(s)}{s.note && <span className="text-warm-600"> · {s.note}</span>}</span>}
           </li>
         ))}
       </ul>

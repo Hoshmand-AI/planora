@@ -1,23 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const db = vi.hoisted(() => ({ query: vi.fn(), schedule: undefined as unknown, classification: null as string | null }))
+const db = vi.hoisted(() => ({ query: vi.fn(), schedule: undefined as unknown, classification: null as string | null, plan: null as unknown }))
 vi.mock('@/lib/db', () => ({ initSchema: async () => {}, query: db.query, getScheduleById: async () => db.schedule }))
-const mail = vi.hoisted(() => ({ sent: [] as { to: string; subject: string; text: string; html?: string }[] }))
+const mail = vi.hoisted(() => ({ sent: [] as { to: string; subject: string; text: string; html?: string; replyTo?: string }[] }))
 vi.mock('./email', async orig => ({ ...(await orig<typeof import('./email')>()), emailConfigured: () => true, sendEmail: async (m: { to: string; subject: string; text: string }) => { mail.sent.push(m); return { sent: true, provider: 'outbox' } } }))
 
-import { feedbackDelivery, parseFeedback, sendFeedback } from './feedback'
+import { feedbackDelivery, parseFeedback, parsePlace, placeMarking, sendFeedback } from './feedback'
 import { supportAddress } from './email'
 
 const auth = { orgId: 'org1', orgName: 'Acme Builders', userId: 'u1', name: 'Ada', email: 'ada@acme.test' }
-const input = { kind: 'problem' as const, message: 'The float looks wrong on A1020.', page: '/dashboard/quality', scheduleId: 's1', include: true }
+const input = { kind: 'problem' as const, message: 'The float looks wrong on A1020.', page: '/dashboard/quality', scheduleId: 's1', programId: null, from: null, include: true }
 const inserted = () => db.query.mock.calls.find(c => /INSERT INTO feedback/.test(c[0]))![1] as unknown[]
 
 beforeEach(() => {
   mail.sent.length = 0
   db.schedule = { id: 's1', name: 'Harbor Tower', version: 'Update 4' }
-  db.classification = null
+  db.classification = null; db.plan = null
   db.query.mockReset()
-  db.query.mockImplementation(async (sql: string) => (/classification AS own/.test(sql) ? { rows: [{ own: db.classification, c: null }], rowCount: 1 } : { rows: [], rowCount: 0 }))
+  db.query.mockImplementation(async (sql: string) => (/classification AS own/.test(sql) ? { rows: [{ own: db.classification, c: null }], rowCount: 1 } : /AS c FROM plans/.test(sql) ? { rows: [{ c: db.plan }], rowCount: 1 } : { rows: [], rowCount: 0 }))
   vi.unstubAllEnvs()
 })
 
@@ -44,6 +44,7 @@ describe('sending', () => {
     expect(mail.sent[0].text).toContain('Harbor Tower (Update 4)')
     expect(mail.sent[0].subject).not.toMatch(/Harbor|float/)
     expect(inserted()).toContain('org1')
+    expect(mail.sent[0].replyTo).toBe('ada@acme.test') // Reply answers the member, not the support mailbox
   })
 
   it('leaves the page and schedule out when the box is not ticked', async () => {
@@ -56,9 +57,19 @@ describe('sending', () => {
     for (const include of [true, false]) {
       mail.sent.length = 0
       expect(await sendFeedback(auth, { ...input, include }, 'https://runf9.ai')).toMatchObject({ emailed: false, restricted: true })
-      expect(JSON.stringify(mail.sent)).not.toMatch(/float|Harbor|Ada|Acme|A1020/)
+      expect(JSON.stringify(mail.sent)).not.toMatch(/float|Harbor|Ada|Acme|A1020/i)
+      expect(mail.sent[0].replyTo).toBeUndefined()
     }
     expect(inserted()).not.toContain('Harbor Tower (Update 4)')
+  })
+
+  it('from the guide, still checks the project that was open, and names none', async () => {
+    const guide = { ...input, page: '/dashboard/help' }
+    await sendFeedback(auth, guide, 'https://runf9.ai')
+    expect(JSON.stringify([mail.sent[0], inserted()])).not.toMatch(/Harbor|"s1"/)
+    db.classification = 'cui'; mail.sent.length = 0
+    expect(await sendFeedback(auth, guide, 'https://runf9.ai')).toMatchObject({ emailed: false, restricted: true })
+    expect(JSON.stringify(mail.sent)).not.toMatch(/float|A1020/)
   })
 
   it('treats a marking in the words, or a failed lookup, as controlled', async () => {
@@ -75,7 +86,34 @@ describe('sending', () => {
   })
 })
 
+describe('the marking of a place, as the dialog tells it', () => {
+  const at = (b: Record<string, unknown>) => placeMarking(parsePlace(b), 'org1')
+  it('says what is marked: the project, the one opened before, a plan', async () => {
+    expect(await at({ page: '/dashboard/quality', scheduleId: 's1' })).toEqual({ restricted: false, because: null })
+    db.classification = 'cui'
+    expect((await at({ page: '/dashboard/quality', scheduleId: 's1' })).because).toBe('This project is marked CUI.')
+    for (const page of ['/dashboard/help', '/dashboard/account', '/dashboard/history', '/dashboard/programs', '/dashboard/org', '/dashboard', undefined]) {
+      expect(await at({ page, scheduleId: 's1' }), String(page)).toMatchObject({ restricted: true })
+    }
+    db.classification = null
+    db.plan = { status: 'known', value: 'cui' }
+    expect(await at({ page: '/dashboard/plan/p1' })).toEqual({ restricted: true, because: 'This plan is marked CUI.' })
+    expect(await at({ page: '/dashboard/help', from: '/dashboard/plan/p1' })).toEqual({ restricted: true, because: 'The plan you last opened is marked CUI.' })
+    expect((await at({ page: '/dashboard/quality', scheduleId: 's1', from: '/dashboard/plan/p1' })).restricted).toBe(false)
+  })
+})
+
 describe('reading a request', () => {
+  it('takes out control characters, which the database refuses, and keeps lines and tabs', () => {
+    expect(parseFeedback({ ...input, message: 'a\u0000b\u0007\r\nc\td\u001b' }).message).toBe('ab\nc\td')
+    expect(() => parseFeedback({ ...input, message: '\u0000\u0001' })).toThrow(/few words/)
+    expect(parseFeedback({ ...input, message: 'x'.repeat(4000) + '\u0000' }).message).toHaveLength(4000)
+    expect(parseFeedback({ ...input, scheduleId: 's\u00001' }).scheduleId).toBe('s1')
+  })
+  it('keeps the master schedule an address names, and only that', () => {
+    expect(parsePlace({ page: '/dashboard/programs?program=pr1&q=secret' })).toMatchObject({ page: '/dashboard/programs', programId: 'pr1' })
+    expect(parsePlace({ page: '/dashboard/help', from: 'https://evil.test/dashboard/programs?program=x' }).from).toBeNull()
+  })
   it('keeps the page\'s path only and refuses what is not a RunF9 page', () => {
     expect(parseFeedback({ ...input, page: '/dashboard/ask?q=secret#x' }).page).toBe('/dashboard/ask')
     expect(parseFeedback({ ...input, page: 'https://evil.test/dashboard' }).page).toBeNull()

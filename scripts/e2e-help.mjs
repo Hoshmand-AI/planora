@@ -97,6 +97,7 @@ if (OUTBOX) {
   ok(sent.some(m => m.text.includes(`second float path. ${stamp}`) && m.text.includes(latest.name)), 'Ordinary feedback is emailed with its page and schedule')
   ok(!/bunker/i.test(all) && !all.includes(real.name), 'No email carries a CUI project\'s text or name')
   const mine = sent.find(m => m.text.includes(`Whose schedule is this? ${stamp}`))
+  ok(sent.find(m => m.text.includes(`second float path. ${stamp}`))?.replyTo === `help${stamp}@example.com`, 'Reply on a feedback email answers the member')
   ok(mine && !mine.text.includes(latest.name) && !mine.text.includes('evil'), 'Another firm\'s schedule id names nothing')
 }
 r = await call('GET', '/api/platform/feedback')
@@ -107,6 +108,50 @@ r = await call('POST', '/api/org', { action: 'export_data' })
 ok(r.status === 200 && r.data.feedback?.length === 3, 'The organization export holds its own feedback only', r.data.feedback ?? r.data)
 const events = JSON.stringify((await call('GET', '/api/audit')).data)
 ok(events.includes('feedback.sent') && !/bunker|float path/.test(events), 'The audit log records that feedback was sent, never its text')
+
+/* ── The marking follows the person: the guide after a CUI project, a CUI plan, a master schedule with a CUI project ── */
+const ask = async (what, text, note) => {
+  await dialog.waitFor()
+  await dialog.getByText(note).waitFor({ timeout: 10_000 }).catch(() => {})
+  const said = await dialog.innerText()
+  ok(note.test(said) && !/Emailed to/.test(said), `${what}: the dialog says it is controlled and promises no email`, said)
+  await dialog.getByLabel('Your message').fill(`${text} ${stamp}`)
+  await dialog.getByRole('button', { name: 'Send', exact: true }).click()
+  await dialog.getByText(/^(Sent|Saved)/).waitFor()
+  ok(/not emailed/.test(await dialog.innerText()), `${what}: saved, not emailed`)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+await page.goto(`${BASE}/dashboard/project?schedule=${real.id}`, { waitUntil: 'networkidle' })
+await page.getByRole('button', { name: /^Help and feedback/ }).click()
+await dialog.getByText('This project is marked CUI.').waitFor()
+await dialog.getByRole('link', { name: 'How RunF9 calculates' }).click()
+await page.getByRole('button', { name: 'Ask us a question' }).click()
+await ask('The guide after a CUI project', 'CUIGUIDE float on pier 7', /The project you last opened is marked CUI/)
+await page.reload({ waitUntil: 'networkidle' })
+await page.getByRole('button', { name: 'Ask us a question' }).click()
+await ask('The guide, reloaded', 'CUIGUIDE again', /The project you last opened is marked CUI/)
+r = await call('POST', '/api/programs', { name: `Works ${stamp}`, scheduleIds: [latest.id, real.id] })
+const program = r.data.program?.id ?? r.data.id
+ok(!!program, 'A master schedule holds the CUI project', r.data)
+// An ordinary project is opened last, so only the master schedule carries the marking.
+await page.goto(`${BASE}/dashboard/project?schedule=${latest.id}`, { waitUntil: 'networkidle' })
+await page.goto(`${BASE}/dashboard/programs?program=${program}`, { waitUntil: 'networkidle' })
+await page.getByRole('button', { name: /^Help and feedback/ }).click()
+await ask('A master schedule with a CUI project', 'CUIPROGRAM milestone', /This master schedule holds a project marked CUI/)
+r = await call('POST', '/api/plans', { name: `Plan ${stamp}` })
+const plan = r.data.plan?.id ?? r.data.id
+await call('PATCH', `/api/plans/${plan}`, { answers: { 'project.type': { status: 'known', value: 'federal_defense' } } }) // asks for the marking
+r = await call('PATCH', `/api/plans/${plan}`, { answers: { 'security.classification': { status: 'known', value: 'cui' } } })
+ok(r.status === 200, 'A plan is marked CUI', r.data)
+await page.goto(`${BASE}/dashboard/project?schedule=${latest.id}`, { waitUntil: 'networkidle' })
+await page.goto(`${BASE}/dashboard/plan/${plan}`, { waitUntil: 'networkidle' })
+await page.getByRole('button', { name: /^Help and feedback/ }).click()
+await snap(page, 'help-cui-plan')
+await ask('A CUI plan', 'CUIPLAN question', /This plan is marked CUI/)
+if (OUTBOX) ok(!/CUIGUIDE|CUIPROGRAM|CUIPLAN/.test(JSON.stringify(mails(since))), 'None of it was emailed')
+r = await call('POST', '/api/feedback', { kind: 'idea', message: `a\u0000b ${stamp}` })
+ok(r.status === 201, 'A message with a NUL character is accepted', r)
 
 /* ── First steps on the first real project ── */
 r = await call('GET', `/api/help/steps?schedule=${real.id}`)
@@ -123,7 +168,28 @@ ok(r.data.steps?.find(s => s.id === 'checks').done && r.data.steps.find(s => s.i
 r = await other.call('GET', `/api/help/steps?schedule=${real.id}`)
 ok(r.data.steps === null, 'Another firm gets nothing for that id')
 await page.goto(`${BASE}/dashboard/project?schedule=${real.id}`, { waitUntil: 'networkidle' })
-await page.getByRole('button', { name: 'Put the first steps away' }).click()
+// Last month's file, through the card: labelled as older, the current update stays open, and only opening the comparison ticks the step.
+const dd = real.dataDate.slice(0, 10), month = new Date(Date.parse(dd) - 28 * 86_400_000).toISOString().slice(0, 10)
+const olderFile = fs.readFileSync(path.join(FIX, 'sample.xer'), 'latin1').replaceAll(`${dd} 00:00`, `${month} 00:00`).replaceAll(`${dd} 08:00`, `${month} 08:00`)
+await page.getByRole('button', { name: 'Add last month’s update and compare' }).click()
+await page.locator('input[type=file][name=file]').setInputFiles({ name: 'last-month.xer', mimeType: 'application/octet-stream', buffer: Buffer.from(olderFile, 'latin1') })
+await page.getByRole('dialog').locator('button[type=submit]').click()
+await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click({ timeout: 30_000 })
+list = (await call('GET', '/api/schedules')).data.schedules
+const older = list.find(s => s.projectKey === real.projectKey && s.id !== real.id)
+ok(older?.version === 'Earlier update' && page.url().includes(real.id), 'Last month\'s file is an earlier update, and the current one stays open', { version: older?.version, dataDate: older?.dataDate, url: page.url() })
+r = await call('GET', `/api/help/steps?schedule=${real.id}`)
+ok(r.data.steps?.find(s => s.id === 'compare').done === false, 'Two uploads alone do not tick the comparison', r.data)
+await page.getByRole('link', { name: 'Compare your updates' }).click()
+await page.locator('#compare [data-open=true]').first().waitFor()
+await page.waitForTimeout(1200)
+await snap(page, 'compare')
+r = await call('GET', `/api/help/steps?schedule=${real.id}`)
+ok(!r.data.steps || r.data.steps.find(s => s.id === 'compare').done, 'Opening the comparison ticks it', r.data)
+if (r.data.steps) {
+  await page.goto(`${BASE}/dashboard/project?schedule=${real.id}`, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: 'Put the first steps away' }).click()
+}
 await page.waitForTimeout(400); await page.reload({ waitUntil: 'networkidle' })
 ok(await page.getByRole('heading', { name: 'First steps' }).count() === 0, 'Put away, the card stays away')
 
@@ -145,7 +211,7 @@ await page.goto(`${BASE}/dashboard/project?schedule=${latest.id}`, { waitUntil: 
 await page.getByRole('button', { name: 'Remove the sample' }).click()
 await page.waitForURL(u => u.pathname === '/dashboard')
 list = (await call('GET', '/api/schedules')).data.schedules
-ok(list.length === 1 && list[0].id === real.id, 'One click removes the sample and nothing else', list.map(s => s.name))
+ok(list.length === 2 && list.every(s => s.projectKey === real.projectKey), 'One click removes the sample and nothing else', list.map(s => s.name))
 
 /* ── The operators' list ── */
 if (ADMIN) {
