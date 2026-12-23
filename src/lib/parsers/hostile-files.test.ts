@@ -158,7 +158,10 @@ describe('Excel', () => {
     ws.addRow(['A1', 'Dig', 5, new Date('2026-01-12'), new Date('2026-01-16'), new Date('2026-01-05'), new Date('2026-01-09'), 10])
     parts = unpackZip(Buffer.from(await wb.xlsx.writeBuffer()), () => true, 100_000_000)!
   })
-  const book = (change: (name: string, xml: string) => string = (_, x) => x) => zipFiles([...parts].map(([name, data]) => ({ name, data: change(name, data.toString()) })))
+  const book = (change: (name: string, xml: string) => string = (_, x) => x, sheets = 1) => zipFiles([...parts].flatMap(([name, data]) => {
+    const file = { name, data: change(name, data.toString()) }
+    return name === 'xl/worksheets/sheet1.xml' ? Array.from({ length: sheets }, (_, i) => ({ ...file, name: `xl/worksheets/sheet${i + 1}.xml` })) : [file]
+  }))
   const inSheet = (before: string, xml: string) => book((n, x) => { if (n !== 'xl/worksheets/sheet1.xml') return x; expect(x).toContain(before); return x.replace(before, xml + before) })
   const read = (file: Buffer) => parseScheduleFile('a.xlsx', file, 's')
 
@@ -176,11 +179,51 @@ describe('Excel', () => {
     }
     for (const [name, file] of Object.entries(files)) {
       const r = await quick(name, () => read(file))
-      if (name === 'merge') expect((r as Error).message).toMatch(/merges too many cells/)
-      else expect((r as { activities: unknown[] }).activities, name).toHaveLength(1)
+      // The merge was refused while ExcelJS made every cell of it; now it costs nothing, and the table is read.
+      expect((r as { activities: unknown[] }).activities, name).toHaveLength(1)
       await quick(`costs: ${name}`, () => costDataFromFile('a.xlsx', file))
     }
   }, 60_000)
+  // The limits count over the whole workbook: a limit for each sheet let 10 KB of sheets take half a minute and 6 GB.
+  const sheets = (n: number, rows: string, after = '', id = (i: number) => i) => book((name, x) => (name === 'xl/worksheets/sheet1.xml' ? `<worksheet><sheetData>${rows}</sheetData>${after}</worksheet>`
+    : name === 'xl/workbook.xml' ? `<workbook><sheets>${Array.from({ length: n }, (_, i) => `<sheet name="S${i}" sheetId="${id(i + 1)}" r:id="s${i + 1}"/>`).join('')}</sheets></workbook>`
+      : name === 'xl/_rels/workbook.xml.rels' ? `<Relationships>${Array.from({ length: n }, (_, i) => `<Relationship Id="s${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>` : x), n)
+  const cell = (at: string, text: string) => `<c r="${at}" t="inlineStr"><is><t>${text}</t></is></c>`
+  const line = (r: number, ...texts: string[]) => `<row r="${r}">${texts.map((t, i) => cell(`${'ABCDEFGHIJ'[i]}${r}`, t)).join('')}</row>`
+  const table = line(1, 'Activity ID', 'Activity Name', 'Duration', 'Start', 'Finish') + line(2, 'A1', 'Dig', '5', '2026-01-05', '2026-01-09')
+  it('the same shapes on 30 sheets, and numbers no workbook has', async () => {
+    const merged = '<mergeCells><mergeCell ref="J1:GQ5000"/></mergeCells>'
+    const files: [string, Buffer, RegExp?][] = [
+      ['merges of blank cells', sheets(30, table, merged)],
+      ['merges of a value', sheets(30, table.replace('</row>', `${cell('J1', 'x')}</row>`), merged), /too many cells/],
+      ['far cells', sheets(30, `${table}<row r="50000"><c r="GR50000"><v>1</v></c></row>`)],
+      ['the last cell of Excel', sheets(30, `${table}<row r="1048576"><c r="XFD1048576"><v>1</v></c></row>`)],
+      ['the last column on many sheets', sheets(300, `${table}<row r="3"><c r="XFD3"><v>1</v></c></row>`), /too many cells/],
+      ['a row beyond Excel', sheets(1, `${table}<row r="999999999"><c r="A999999999"><v>1</v></c></row>`)],
+      ['a sheet number of 4 billion', sheets(1, table, '', () => 4_000_000_000)],
+      ['millions of cell formats', book((n, x) => (n === 'xl/styles.xml' ? `<styleSheet><cellXfs>${'<xf/>'.repeat(5_000_000)}</cellXfs></styleSheet>` : x)), /too many cells/],
+      ['millions of blank cells', sheets(1, `${table}<row r="3">${'<c r="A3"/>'.repeat(5_100_000)}</row>`), /too many cells/],
+    ]
+    for (const [name, file, refused] of files) {
+      const r = await quick(name, () => read(file))
+      if (refused) expect((r as Error).message, name).toMatch(refused)
+      else expect((r as { activities: unknown[] }).activities, name).toHaveLength(1)
+      const costs = await quick(`costs: ${name}`, () => costDataFromFile('a.xlsx', file))
+      expect(costs instanceof Error, name).toBe(!!refused)
+    }
+  }, 60_000)
+  it('reads a large schedule with every heading merged across the table', async () => {
+    const n = 6000
+    const rows = Array.from({ length: n }, (_, i) => line(2 * i + 2, `Area ${i}`) + line(2 * i + 3, `A${i}`, `Pour ${i}`, '5', '2026-01-05', '2026-01-09')).join('')
+    const r = await quick('bands', () => read(sheets(1, table.slice(0, table.indexOf('<row r="2"')) + rows, `<mergeCells>${Array.from({ length: n }, (_, i) => `<mergeCell ref="A${2 * i + 2}:E${2 * i + 2}"/>`).join('')}</mergeCells>`)))
+    expect((r as { activities: { activityId: string }[] }).activities.filter(a => /^A\d+$/.test(a.activityId))).toHaveLength(n)
+  }, 60_000)
+  it('gives every cell of a merge its value, across and down, and refuses merges that overlap', async () => {
+    const wbs = line(1, 'Activity ID', 'Activity Name', 'Duration', 'WBS') + line(2, 'A1', 'Dig', '5', 'Tower') + line(3, 'A2', 'Pour', '5', 'lost') + line(4, 'A3', 'Cure', '5')
+    const { activities } = await read(sheets(1, wbs, '<mergeCells><mergeCell ref="D2:D4"/></mergeCells>'))
+    expect(activities.map(a => a.wbs)).toEqual(['Tower', 'Tower', 'Tower'])
+    await expect(read(sheets(1, wbs, '<mergeCells><mergeCell ref="D2:D4"/><mergeCell ref="C3:D3"/></mergeCells>'))).rejects.toThrow(/could not be opened/)
+  })
   it('counts what every part really unpacks to, whatever size it states', async () => {
     const big = book((n, x) => (n === 'xl/styles.xml' ? x + ' '.repeat(205 * 1024 * 1024) : x))
     await expect(read(big)).rejects.toThrow(/too large to import/)

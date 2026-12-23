@@ -414,14 +414,9 @@ export async function costDataFromFile(fileName: string, content: Buffer): Promi
     return sheetCostData([parseCsv((await import('./text-decode')).decodeText(content))])
   }
   if (ext === '.xlsx' || ext === '.xlsm') {
-    const { openWorkbook, sheetRows } = await import('./workbook')
-    const grids: Cell[][][] = []
-    ;(await openWorkbook(content)).eachSheet(ws => {
-      grids.push(Array.from(sheetRows(ws), ({ cells }) => cells.map(c => {
-        const v = (c?.value ?? null) as unknown
-        return v == null ? null : typeof v === 'object' && !(v instanceof Date) ? ((v as { result?: Cell; text?: string }).result ?? (v as { text?: string }).text ?? null) : (v as Cell)
-      })))
-    })
+    const { openWorkbook } = await import('./workbook')
+    const value = (v: unknown): Cell => (typeof v === 'object' && !(v instanceof Date) ? ((v as { result?: Cell; text?: string }).result ?? (v as { text?: string }).text ?? null) : (v as Cell))
+    const grids = (await openWorkbook(content)).map(s => Array.from(s.rows<Cell>(value, null), row => row.cells))
     return sheetCostData(grids)
   }
   if (ext === '.docx' || ext === '.pptx') {

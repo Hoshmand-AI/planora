@@ -11,7 +11,7 @@ import { spreadsheetResourceData } from './resources'
 import { isCostColumn } from './costs'
 import { ExceptionCollector } from './exceptions'
 import { decodeText, storableText } from './text-decode'
-import { MAX_SHEET_COLS, MAX_SHEET_ROWS, openWorkbook, sheetRows } from './workbook'
+import { MAX_SHEET_COLS, MAX_SHEET_ROWS, openWorkbook } from './workbook'
 import {
   agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
   usesDecimalComma, weekdaysInclusive, type Cell, type DateSample, type NumberStyle,
@@ -203,32 +203,36 @@ export { MAX_SHEET_COLS, MAX_SHEET_ROWS, MAX_WORKBOOK_XML_BYTES, workbookXmlByte
 
 interface LoadedSheet { name: string; grid: Cell[][]; hidden?: boolean; /** Rows whose first filled cell is bold */ bold?: Set<Cell[]>; cut?: { rows: number; cols: number }; /** A CSV separated by semicolons (written where the comma is the decimal sign) */ semicolons?: boolean; /** Cells with an error (#REF!) or a formula that was never calculated: they hold no value */ noValue?: { col: number; row: number; what: string }[] }
 
+class NoValue { constructor(readonly what: string) {} }
+/** Cells without a value that are listed: far more than a report shows, few enough to hold. */
+const MAX_ERRORS = 1_000_000
+
 async function loadSheets(buffer: Buffer, isCsv: boolean): Promise<LoadedSheet[]> {
   if (isCsv) {
     const text = decodeText(buffer)
     return [{ name: 'CSV', grid: parseCsv(text), semicolons: detectDelimiter(text) === ';' }]
   }
-  const wb = await openWorkbook(buffer)
-  const sheets: LoadedSheet[] = []
-  wb.eachSheet(ws => {
+  let errors = 0
+  return (await openWorkbook(buffer)).map(ws => {
     const grid: Cell[][] = []
     const noValue: NonNullable<LoadedSheet['noValue']> = []
     const bold = new Set<Cell[]>()
-    for (const { r, cells } of sheetRows(ws)) {
-      const out = cells.map((c, i) => {
-        const v = c?.value ?? null, cell = normalizeExcelValue(v)
-        if (cell === null && v && typeof v === 'object') noValue.push({ col: i, row: r, what: errorIn(v) })
-        return cell
+    let width = 0
+    // An error stands in the row as itself until it is noted: a merged one counts for every row it covers.
+    for (const row of ws.rows<Cell | NoValue>(v => normalizeExcelValue(v) ?? (v && typeof v === 'object' ? new NoValue(errorIn(v)) : null), null)) {
+      const out = row.cells.map((c, col) => {
+        if (!(c instanceof NoValue)) return c
+        if (errors++ < MAX_ERRORS) noValue.push({ col, row: row.r, what: c.what })
+        return null
       })
       grid.push(out)
+      width = Math.max(width, row.width)
       const first = out.findIndex(v => cellText(v) !== '')
-      if (first >= 0 && cells[first]?.font?.bold) bold.add(out)
+      if (first >= 0 && row.bold(first)) bold.add(out)
     }
-    const rows = Math.min(ws.rowCount, MAX_SHEET_ROWS), cols = Math.min(ws.columnCount, MAX_SHEET_COLS)
-    const cut = ws.rowCount > rows || ws.columnCount > cols ? { rows: ws.rowCount - rows, cols: ws.columnCount - cols } : undefined
-    sheets.push({ name: ws.name, grid, noValue, bold, hidden: ws.state === 'hidden' || ws.state === 'veryHidden', ...(cut ? { cut } : {}) })
+    const cut = { rows: Math.max(0, ws.lastRow - MAX_SHEET_ROWS), cols: Math.max(0, width - MAX_SHEET_COLS) }
+    return { name: ws.name, grid, noValue, bold, hidden: ws.hidden, ...(cut.rows || cut.cols ? { cut } : {}) }
   })
-  return sheets
 }
 
 /* ─── relationship sheets (P6 TASKPRED) ─────────────────── */
