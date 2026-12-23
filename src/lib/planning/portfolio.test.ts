@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Plan, Schedule } from '@/lib/db'
 import type { Answer, AnswerValue } from './types'
 import { generateSchedule } from './generator'
+import { DC_SAMPLE_KEY } from './sample-key'
 import { buildPortfolio, latestUpdates, planRow, scheduleRow } from './portfolio'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 
@@ -27,6 +28,11 @@ const analysis = (over: Partial<ScheduleAnalysis> = {}): ScheduleAnalysis => ({
 const TODAY = '2026-10-04'
 
 describe('portfolio', () => {
+  it('tags RunF9\'s own samples, by project ID and not by a name someone typed', () => {
+    expect(scheduleRow(sched({ projectKey: DC_SAMPLE_KEY }), TODAY).sample).toBe(true)
+    expect(scheduleRow(sched({ projectKey: 'sample tower', name: 'Sample: Tower' }), TODAY).sample).toBeUndefined()
+  })
+
   it('flags a plan that finishes after its required date as at risk', () => {
     const a = { ...answers(), 'project.required_finish': k('2028-06-30') }
     const g = generateSchedule({ answers: a, today: '2026-09-30' })

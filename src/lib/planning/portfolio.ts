@@ -8,6 +8,7 @@ import { reviewStatusOf, scheduleDateChecks } from './evaluation'
 import { planFinish } from './published'
 import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDates } from '@/lib/format'
+import { PLAN_SAMPLE_NAME, isSampleKey } from './sample-key'
 
 export type AlertSeverity = 'error' | 'warning' | 'info'
 export interface PortfolioAlert { code: string; severity: AlertSeverity; text: string }
@@ -56,6 +57,8 @@ export interface PortfolioRow {
   addedAt: string | null
   /** The schedule a master schedule would read for this project; null for a plan with no published schedule */
   scheduleId: string | null
+  /** One of RunF9's sample projects: tagged, and left out of firm history */
+  sample?: boolean
 }
 
 /** An ID RunF9 assigns to a project that brought none: stable, short, and not a secret (it is not the record's id). */
@@ -125,6 +128,7 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
     title: p.name, source: 'built', version: null, start: g?.projectStart ?? null, percentComplete: g ? 0 : null,
     activities: g ? g.activities.length : null, critical: g?.cpm ? Object.values(g.cpm.times).filter(t => t.critical).length : null,
     projectId: assignedProjectId(p.id), addedBy: names[p.userId] ?? null, addedAt: isNaN(Date.parse(p.createdAt)) ? null : new Date(p.createdAt).toISOString(), scheduleId: p.scheduleId,
+    ...(p.name === PLAN_SAMPLE_NAME ? { sample: true } : {}),
   }
 }
 
@@ -161,6 +165,7 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     activities: s.activityCount, critical: s.criticalCount,
     projectId: fileProjectId(s) ?? assignedProjectId(first.id), addedBy: names[first.userId] ?? null,
     addedAt: isNaN(Date.parse(first.uploadedAt)) ? null : new Date(first.uploadedAt).toISOString(), scheduleId: s.id,
+    ...(isSampleKey(s.projectKey) ? { sample: true } : {}),
   }
 }
 

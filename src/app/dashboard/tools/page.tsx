@@ -5,6 +5,8 @@
 
 import { useApp } from '../layout'
 import { ScheduleTools } from '@/components/ScheduleTools'
+import { isSampleKey } from '@/lib/planning/sample-key'
+import { postJson } from '@/components/ui'
 import { EmptyState } from '@/components/EmptyState'
 
 export default function ToolsPage() {
@@ -26,6 +28,7 @@ export default function ToolsPage() {
         version={selectedSchedule.version} classification={selectedSchedule.classification ?? null}
         origin={selectedSchedule.uploadOrigin ?? null} historyOverride={selectedSchedule.historyOverride ?? false}
         dataDate={selectedSchedule.dataDate?.slice(0, 10) ?? null} dataDateOpen={!selectedSchedule.dataDate || !!selectedSchedule.dataDateEntered}
+        onCompared={() => { if (!isSampleKey(selectedSchedule.projectKey)) void postJson('/api/help', { action: 'compare_seen' }) }}
         onChanged={() => { refreshSchedules(); refreshMetrics() }} />
     </div>
   )

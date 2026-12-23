@@ -8,6 +8,7 @@ import { fmtDate, fmtDay } from '@/lib/format'
 import { WorkspaceSelect } from '@/components/WorkspaceSelect'
 import { Robot } from '@/components/Robot'
 import { useApp } from '../layout'
+import { DataCenterSampleButton } from '@/components/DataCenterSample'
 
 interface PlanRow {
   id: string; name: string; updatedAt: string; readiness: number
@@ -90,6 +91,22 @@ export default function PlansPage() {
       </div>
       {error && <div role="alert" className="border-l-2 border-status-at-risk bg-status-at-risk-bg text-status-at-risk text-body px-3 py-2 rounded-md mb-4">{error}</div>}
 
+      {/* Always here, not only before the first project: a tester comes back to the sample to try things. */}
+      {(can('schedule.write') || canBuild) && (
+        <section aria-labelledby="samples-h" className="mb-8">
+          <h2 id="samples-h" className="text-heading font-semibold text-ink">Try a sample first</h2>
+          <p className="text-body text-warm-600 mt-1 max-w-2xl">The data center has a baseline and three monthly updates, so you can compare them. The interview sample shows how a plan is built.</p>
+          <div className="mt-3 flex flex-wrap items-start gap-2">
+            <DataCenterSampleButton />
+            {canBuild && (
+              <button onClick={trySample} disabled={creating} className="pressable inline-flex items-center gap-2 rounded-lg border border-warm-300 bg-white text-ink hover:bg-warm-100 px-4 py-2 text-body font-semibold">
+                <Sparkles size={14} aria-hidden /> Open the sample interview
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {plans === null ? listFailed ? null : (
         <div className="text-warm-500 text-body flex items-center gap-2"><Loader2 size={14} className="animate-spin" aria-hidden /> Loading…</div>
       ) : plans.length === 0 ? (
@@ -98,22 +115,11 @@ export default function PlansPage() {
           <p className="text-subhead font-semibold text-ink">No plans yet</p>
           {canBuild ? <>
           <p className="text-body text-warm-600 mt-1">Name your project above to start the interview, or upload a schedule.</p>
-          <p className="text-body text-warm-600 mt-4 max-w-md mx-auto">New to RunF9? Open a finished sample project to see the interview, quality checks, risk analysis and recovery options first.</p>
-          <button onClick={trySample} disabled={creating} className="pressable mt-4 inline-flex items-center gap-1.5 rounded-lg border border-warm-300 bg-white text-ink hover:bg-warm-100 px-4 py-2 text-body font-medium">
-            {creating ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />} Open a sample project
-          </button>
           </> : <p className="text-body text-warm-600 mt-1">Plans built by your team will show here.</p>}
         </div>
       ) : (
         <>
-          <div className="flex items-center justify-between gap-3 mb-3">
-            <h2 className="text-heading font-semibold text-ink">Your plans</h2>
-            {canBuild && (
-            <button onClick={trySample} disabled={creating} className="inline-flex items-center gap-1.5 text-body font-medium text-accent-600 hover:underline disabled:opacity-50">
-              <Sparkles size={13} aria-hidden /> Open a sample project
-            </button>
-            )}
-          </div>
+          <h2 className="mb-3 text-heading font-semibold text-ink">Your plans</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {plans.map(p => (
               <Link key={p.id} href={`/dashboard/plan/${p.id}`} className="group card-lift block bg-white/70 border border-warm-200 rounded-2xl p-5 hover:bg-white hover:border-warm-300">

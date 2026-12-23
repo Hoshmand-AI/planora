@@ -6,6 +6,7 @@ import { audit, listAudit } from '@/lib/server/audit'
 import { beginEnrollment, confirmEnrollment, consumeSecondFactor, disableMfa, regenerateRecoveryCodes } from '@/lib/server/mfa'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { sendVerificationEmail } from '@/lib/server/email-verification'
+import { feedbackOf } from '@/lib/server/feedback'
 import { appOrigin, emailConfigured } from '@/lib/server/email'
 
 /** Your account: profile, active sessions and two-step verification status. */
@@ -108,12 +109,12 @@ export const POST = api({ permission: 'read', allowMfaSetup: true }, async (req,
     }
     case 'export_my_data': {
       // Data subject access: everything RunF9 holds about this person as an individual.
-      const [sessions, events, chats] = await Promise.all([listSessions(user.id), listAudit(auth.orgId, { actorId: user.id, limit: 5000 }), getChatMessagesForUser(user.id)])
+      const [sessions, events, chats, feedback] = await Promise.all([listSessions(user.id), listAudit(auth.orgId, { actorId: user.id, limit: 5000 }), getChatMessagesForUser(user.id), feedbackOf(auth.orgId, user.id)])
       await audit({ action: 'privacy.personal_data_exported', targetType: 'user', targetId: user.id })
       return json({
         exportedAt: new Date().toISOString(),
         account: { id: user.id, email: user.email, name: user.name, role: user.role, organization: auth.orgName, createdAt: user.createdAt, twoStepVerification: !!user.mfaEnabledAt },
-        sessions, askAiMessages: chats,
+        sessions, askAiMessages: chats, feedback,
         activity: events.map(e => ({ at: e.at, action: e.action, targetType: e.targetType, targetId: e.targetId, ip: e.ip, userAgent: e.userAgent })),
         note: 'Project data (plans, schedules) belongs to your organization; an admin can export it under Organization → Data.',
       })

@@ -40,10 +40,12 @@ interface Sra {
 const td = 'px-2 py-1.5 border-b border-warm-200 align-top'
 const th = 'px-2 py-1.5 border-b border-warm-300 text-left font-semibold text-warm-600'
 
-export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false }: {
+export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false, onCompared }: {
   scheduleId: string; progressMode: 'retained' | 'override'; inHistory: boolean; onChanged: () => void
   version?: string; classification?: string | null; origin?: string | null; historyOverride?: boolean; canEdit?: boolean; editsCount?: number
   dataDate?: string | null; /** The file has no data date of its own, so it is entered here */ dataDateOpen?: boolean
+  /** The comparison of two updates is on screen */
+  onCompared?: () => void
 }) {
   const [label, setLabel] = useState(version)
   const [notes, setNotes] = useState<string[]>([])
@@ -77,11 +79,20 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
   const bq: Record<string, string> = basis === 'scenario' ? { basis: 'scenario' } : {}
   // Bumped after an edit so the edits list, the options and the risk analysis reload.
   const [rev, setRev] = useState(0)
-  // Deep link from the Quality page (…#recovery) opens the what-if and recovery options.
-  const [openRecovery] = useState(() => typeof window !== 'undefined' && window.location.hash === '#recovery')
+  // Deep links: …#compare (the first-steps card) opens the comparison, …#recovery (Health) the what-if and recovery
+  // options. Read after the page is shown: when a link is followed inside the app, the address changes only then.
+  const [linked, setLinked] = useState('')
+  const [compareShown, setCompareShown] = useState(false)
   useEffect(() => {
-    if (openRecovery) setTimeout(() => document.getElementById('recovery')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
-  }, [openRecovery])
+    const id = window.location.hash.slice(1)
+    if (id !== 'compare' && id !== 'recovery') return
+    setLinked(id)
+    if (id === 'compare') setCompareShown(true)
+    const t = setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
+    return () => clearTimeout(t)
+  }, [])
+  const compared = compareShown && !!cmp
+  useEffect(() => { if (compared) onCompared?.() }, [compared]) // eslint-disable-line react-hooks/exhaustive-deps
   const edited = () => { setRev(r => r + 1); setSra(null); onChanged() }
 
   useEffect(() => {
@@ -134,7 +145,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
         </fieldset>
       )}
 
-      <Disclosure tone="card" id="compare" title="What changed since the last update" meta={series.length > 1 ? `${series.length} uploads of this project` : 'first upload'} defaultOpen={!!cmp}>
+      <Disclosure key={`c${linked}`} tone="card" id="compare" title="What changed since the last update" meta={series.length > 1 ? `${series.length} uploads of this project` : 'first upload'} defaultOpen={linked === 'compare'} onOpen={() => setCompareShown(true)}>
         {series.length > 1 && (
           <fieldset className="mb-4 rounded-lg border border-warm-200 bg-warm-50 p-3 text-body text-warm-700">
             <legend className="px-1 font-semibold text-ink">Kept for this project</legend>
@@ -200,7 +211,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
         <EditsPanel scheduleId={scheduleId} canEdit={canEdit} onChanged={edited} refreshKey={rev} />
       </Disclosure>
 
-      <Disclosure tone="card" id="recovery" title="What-if and recovery options" meta={basis === 'scenario' ? `with RunF9 edits (${editsCount})` : 'as submitted'} defaultOpen={openRecovery}>
+      <Disclosure key={`r${linked}`} tone="card" id="recovery" title="What-if and recovery options" meta={basis === 'scenario' ? `with RunF9 edits (${editsCount})` : 'as submitted'} defaultOpen={linked === 'recovery'}>
         <RecoveryPanel scheduleId={scheduleId} canEdit={canEdit} onApplied={edited} refreshKey={rev} basis={basis} />
       </Disclosure>
 

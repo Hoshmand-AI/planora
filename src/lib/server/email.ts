@@ -15,7 +15,8 @@ import { randomUUID } from 'crypto'
 import { log } from './log'
 import { airgapped } from './egress'
 
-export interface Email { to: string; subject: string; text: string; html?: string }
+/** replyTo: who an answer should reach when it is not the support address (a member who wrote to us). */
+export interface Email { to: string; subject: string; text: string; html?: string; replyTo?: string }
 
 export function emailProvider(): 'resend' | 'postmark' | 'outbox' | null {
   if (process.env.RESEND_API_KEY) return 'resend'
@@ -37,10 +38,13 @@ export function fromHeader(env: string | undefined = process.env.EMAIL_FROM): st
 }
 const FROM = () => fromHeader()
 const REPLY_TO = () => process.env.EMAIL_REPLY_TO || 'support@hoshmand.ai'
+/** Where feedback goes: RUNF9_SUPPORT_EMAIL, else the address replies go to. */
+export const supportAddress = (env: Record<string, string | undefined> = process.env) => (env.RUNF9_SUPPORT_EMAIL || env.EMAIL_REPLY_TO || 'support@hoshmand.ai').trim()
 
 export async function sendEmail(m: Email): Promise<{ sent: boolean; provider: string | null }> {
   const provider = emailProvider()
   const domain = m.to.split('@')[1] || ''
+  const replyTo = m.replyTo || REPLY_TO()
   try {
     if ((provider === 'resend' || provider === 'postmark') && airgapped()) {
       // Hosted email providers are on the internet; an air-gapped install never calls them.
@@ -51,14 +55,14 @@ export async function sendEmail(m: Email): Promise<{ sent: boolean; provider: st
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST', signal: AbortSignal.timeout(8000),
         headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ from: FROM(), to: [m.to], reply_to: REPLY_TO(), subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) }),
+        body: JSON.stringify({ from: FROM(), to: [m.to], reply_to: replyTo, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) }),
       })
       if (!res.ok) throw new Error(`Resend responded ${res.status}`)
     } else if (provider === 'postmark') {
       const res = await fetch('https://api.postmarkapp.com/email', {
         method: 'POST', signal: AbortSignal.timeout(8000),
         headers: { 'x-postmark-server-token': process.env.POSTMARK_TOKEN!, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ From: FROM(), To: m.to, ReplyTo: REPLY_TO(), Subject: m.subject, TextBody: m.text, ...(m.html ? { HtmlBody: m.html } : {}), MessageStream: 'outbound' }),
+        body: JSON.stringify({ From: FROM(), To: m.to, ReplyTo: replyTo, Subject: m.subject, TextBody: m.text, ...(m.html ? { HtmlBody: m.html } : {}), MessageStream: 'outbound' }),
       })
       if (!res.ok) throw new Error(`Postmark responded ${res.status}`)
     } else if (provider === 'outbox') {
@@ -66,7 +70,7 @@ export async function sendEmail(m: Email): Promise<{ sent: boolean; provider: st
       await fs.mkdir(dir, { recursive: true })
       // Write then rename, so a reader never sees a half-written message.
       const file = path.join(dir, `${Date.now()}-${randomUUID()}.json`)
-      await fs.writeFile(`${file}.tmp`, JSON.stringify({ from: FROM(), replyTo: REPLY_TO(), ...m }, null, 2))
+      await fs.writeFile(`${file}.tmp`, JSON.stringify({ from: FROM(), ...m, replyTo }, null, 2))
       await fs.rename(`${file}.tmp`, file)
     } else {
       return { sent: false, provider: null }

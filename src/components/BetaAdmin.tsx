@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Copy, Loader2 } from 'lucide-react'
 import { Section, Field, Button, Alert, inputClass, postJson } from '@/components/ui'
 import { fmtDay } from '@/lib/format'
+import { FeedbackAdmin } from '@/components/FeedbackAdmin'
 
 interface Invite {
   id: string; email: string; company: string | null; createdByEmail: string | null; createdAt: string; expiresAt: string
@@ -75,6 +76,8 @@ export function BetaAdmin() {
           {' '}{withAccess} of {data.users.length} accounts can sign in. Only platform operators see this page.
         </p>
       </div>
+
+      <FeedbackAdmin />
 
       <Section title="Invite a firm" description={`Creates a single-use link for one email address, valid for ${data.inviteDays} days. Accepting it creates a new organization owned by that person. ${data.emailDelivery ? 'The link is emailed and shown here.' : 'Email delivery is not configured: copy the link and send it yourself.'}`}>
         {note('invite')}

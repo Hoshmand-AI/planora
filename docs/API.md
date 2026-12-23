@@ -203,6 +203,7 @@ The signing secret (`whsec_…`) is shown once when you add the endpoint.
 | `RUNF9_EMAIL_OUTBOX=<dir>` | **Tests only.** Writes emails to a folder instead of sending them |
 | `RUNF9_SIGNUP` | **Private beta: invite-only by default.** Sign-up needs an organization invitation or a beta invitation (SSO/SCIM into an organization still provisions members; the first account on an empty instance bootstraps), and signing in needs beta access. `RUNF9_SIGNUP=open` re-opens self sign-up and turns the sign-in gate off |
 | `RUNF9_PLATFORM_ADMINS` | Comma-separated emails (case-insensitive) of platform operators: they always pass the beta gate and get **Beta access** (`/dashboard/platform`, `/api/platform/beta`) to invite new firms and revoke or restore a person's beta access. Everyone else gets 404 there |
+| `RUNF9_SUPPORT_EMAIL` | Where Help and feedback messages are emailed (default: `EMAIL_REPLY_TO`, else support@hoshmand.ai). A self-hosted install emails feedback only when this is set; an air-gapped one never does. Messages are always listed under **Beta access** for platform operators |
 | `RUNF9_ACCESS_REQUEST_EMAIL` | Where "Request access" links on the landing and sign-in pages send email. Without it the sign-in page hides the link and the landing page's "Request access" opens the sign-in page |
 
 Every other setting, including on-premises and air-gapped ones, is listed in [operations/ON-PREM-INSTALL.md](operations/ON-PREM-INSTALL.md).
