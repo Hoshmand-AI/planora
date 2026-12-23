@@ -498,7 +498,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const openUpload = (from: UploadTarget | null) => { setUploadTarget(from); setShowUpload(true) }
   // Opened inside a project, a file is an update of that project; a schedule built in RunF9 has no uploaded updates.
-  const openUploadHere = () => openUpload(inProject && selectedSchedule && selectedSchedule.sourceType !== 'generated' ? { id: selectedSchedule.id, name: selectedSchedule.name } : null)
+  const openUploadHere = () => openUpload(inProject && selectedSchedule && selectedSchedule.sourceType !== 'generated' ? { id: selectedSchedule.id, name: selectedSchedule.name, projectCode: selectedSchedule.projectCode } : null)
   const openProjectList = () => { setProjectFilter(''); setShowScheduleList(true) }
   // Sidebar: the five most recent projects (one entry per project, its latest upload); two projects can carry one name
   const recent = schedules.filter(s => s.sourceType !== 'generated')
@@ -553,7 +553,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         return (
                           <li key={s.id}>
                             <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)} aria-current={here ? 'page' : undefined}
-                              className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>{s.name}</Link>
+                              className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>
+                              {s.name}{s.projectCode && recent.some(x => x.id !== s.id && x.name === s.name) && <span className="block truncate text-caption font-normal text-warm-600"><span className="sr-only">Project ID </span>{s.projectCode}</span>}</Link>
                           </li>
                         )
                       })}

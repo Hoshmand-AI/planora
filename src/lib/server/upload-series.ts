@@ -7,6 +7,7 @@ import type { Activity, Schedule } from '@/lib/db'
 import { findScheduleFilesBySha, getScheduleFamily, getScheduleSeries, getSchedules, query } from '@/lib/db'
 import { isForkOf, baseProjectKey, separateKey } from './upload-keys'
 import { registerKey } from './register'
+import { nameWithId } from '@/lib/project-id'
 
 /* ─── Comparing a file with uploads ─────────────────── */
 
@@ -15,6 +16,8 @@ type FileActivity = Pick<Activity, 'activityId' | 'name'> & { sourceId?: string 
 /** What a file and an upload share. All shares are 0 to 1. */
 export interface Match {
   scheduleId: string; name: string; version: string
+  /** The upload's Project ID, where its name is P6's project name */
+  projectCode: string | null
   /** Share of the file's activity IDs that are in the upload */
   codes: number
   /** Share of the upload's activity IDs that are in the file (a schedule that grew holds all of the earlier one) */
@@ -29,7 +32,7 @@ export interface Match {
  * Compares every activity ID of the file with each upload (all of them the caller's own, visible ones). MS Project
  * numbers tasks by row, so there a task is also found by its Unique ID: inserting a row does not make it another project.
  */
-export async function matchUploads(orgId: string, activities: FileActivity[], uploads: Pick<Schedule, 'id' | 'name' | 'version' | 'activityCount' | 'sourceType'>[], sourceType?: string): Promise<Match[]> {
+export async function matchUploads(orgId: string, activities: FileActivity[], uploads: Pick<Schedule, 'id' | 'name' | 'projectCode' | 'version' | 'activityCount' | 'sourceType'>[], sourceType?: string): Promise<Match[]> {
   const file = [...new Map(activities.filter(a => a.activityId).map(a => [a.activityId, a])).values()]
   if (!file.length || !uploads.length) return []
   const byUid = sourceType === 'ms_xml'
@@ -44,7 +47,7 @@ export async function matchUploads(orgId: string, activities: FileActivity[], up
     const codes = Number(rows.get(u.id)?.codes ?? 0), shared = Number(rows.get(u.id)?.names ?? 0)
     const fileSize = file.length, uploadSize = Math.max(1, u.activityCount)
     const share = (n: number, of: number) => Math.min(1, n / of)
-    return { scheduleId: u.id, name: u.name, version: u.version, codes: share(codes, fileSize), covered: share(codes, uploadSize), names: share(shared, Math.min(fileSize, uploadSize)), shared, fileSize, uploadSize }
+    return { scheduleId: u.id, name: u.name, projectCode: u.projectCode ?? null, version: u.version, codes: share(codes, fileSize), covered: share(codes, uploadSize), names: share(shared, Math.min(fileSize, uploadSize)), shared, fileSize, uploadSize }
   })
 }
 
@@ -152,7 +155,7 @@ export async function chooseSeries(i: SeriesInput): Promise<SeriesDecision> {
     const sameId = !!i.fileKey && joined.projectKey === i.fileKey || inFamily(joined)
     const others = latestOf(family.filter(s => registerKey(s) !== registerKey(joined)))
     const rivals = (await compare(others)).map(m => ({ ...m, sameId: true }))
-    const mine: SeriesChoice = { ...own, scheduleId: joined.id, name: joined.name, sameId }
+    const mine: SeriesChoice = { ...own, scheduleId: joined.id, name: joined.name, projectCode: joined.projectCode ?? null, sameId }
     const fewIds = overlap(own) < LOW_MATCH
     // Its Project ID is another project's; or, where both have it, the other project fits better.
     if (sameId ? rivals.some(r => score(r) - score(own) >= CLEAR) : rivals.length) return { projectKey, namesakes, question: question('other_project', [mine, ...rivals]) }
@@ -196,12 +199,13 @@ export async function chooseSeries(i: SeriesInput): Promise<SeriesDecision> {
 }
 
 /** What a caller that does not take questions is told instead. */
-export function refusalFor(q: SeriesQuestion, joined: Schedule): { error: string; code: string } {
+export function refusalFor(q: SeriesQuestion, joined: Pick<Schedule, 'id' | 'name' | 'projectCode'>): { error: string; code: string } {
+  const to = nameWithId(joined)
   if (q.reason === 'other_project') {
     const other = q.choices.find(c => c.scheduleId !== joined.id)
-    return { error: `This file's Project ID, ${q.fileProject}, belongs to ${other?.name ?? 'another project'} (upload ${other?.scheduleId}), not to ${joined.name}. Leave out seriesOf to update that project, or send confirmSeries=true to add it to ${joined.name} anyway.`, code: 'other_project' }
+    return { error: `This file's Project ID, ${q.fileProject}, belongs to ${other ? `${nameWithId(other)}, upload ${other.scheduleId}` : 'another project'}, not to ${to}. Leave out seriesOf to update that project, or send confirmSeries=true to add it to ${to} anyway.`, code: 'other_project' }
   }
   const own = q.choices.find(c => c.scheduleId === joined.id)!
-  const what = overlap(own) < LOW_MATCH ? `Only ${Math.round(own.codes * 100)}% of this file's activity IDs are in ${joined.name}.` : `This file shares activity IDs with ${joined.name}, but only ${Math.round(own.names * 100)}% of the names are the same.`
+  const what = overlap(own) < LOW_MATCH ? `Only ${Math.round(own.codes * 100)}% of this file's activity IDs are in ${to}.` : `This file shares activity IDs with ${to}, but only ${Math.round(own.names * 100)}% of the names are the same.`
   return { error: `${what} Send confirmSeries=true to add it as an update anyway.`, code: 'low_match' }
 }

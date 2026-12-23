@@ -2,15 +2,17 @@
 // src/lib/server/upload-series.ts). Every share is said of what it was measured on.
 
 import type { SeriesChoice, SeriesQuestion } from '@/lib/server/upload-series'
+import { nameWithId } from './project-id'
 
 const pct = (share: number) => `${share > 0 && share < 0.01 ? 'under 1' : share < 1 ? Math.min(99, Math.round(share * 100)) : 100}%`
 
-export function seriesQuestionText(q: Pick<SeriesQuestion, 'reason' | 'fileProject' | 'choices'>, targetName?: string): string {
+export function seriesQuestionText(q: Pick<SeriesQuestion, 'reason' | 'fileProject' | 'choices'>, target?: { name: string; projectCode?: string | null } | null): string {
+  const named = target ?? (q.reason === 'low_match' ? q.choices[0] : undefined)
   const id = q.fileProject ? `Project ID, ${q.fileProject},` : 'Project ID'
   switch (q.reason) {
     case 'suggested': return 'Its activities match a project RunF9 already has.'
-    case 'low_match': return `Little of it matches ${targetName ?? q.choices[0]?.name ?? 'that project'}, so comparing them would show little.`
-    case 'other_project': return `The file’s ${id} belongs to another project, not to ${targetName ?? 'the one you chose'}.`
+    case 'low_match': return `Little of it matches ${named ? nameWithId(named) : 'that project'}, so comparing them would show little.`
+    case 'other_project': return `The file’s ${id} belongs to another project, not to ${named ? nameWithId(named) : 'the one you chose'}.`
     case 'id_in_use': return `The file’s ${id} is already in use.`
     case 'same_id': return `The file’s ${id} is already in use, but its activities do not settle which project it updates.`
   }

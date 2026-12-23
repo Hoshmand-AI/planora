@@ -98,6 +98,8 @@ export interface Classification {
   /** The matching terms and expansions: the "why" */
   terms: string[]
   source: 'name' | 'wbs' | 'taxonomy' | 'neighbours' | 'none'
+  /** Takes shoring out: from an excavation once the walls stand, or from under a slab once it has cured. Its name seldom says which, so it has no usual order against other work */
+  shoringRemoval?: boolean
 }
 
 /** True when `text` (words separated by single spaces) contains the whole words of `phrase`. */
@@ -125,6 +127,7 @@ export function phrasesIn(text: string): Phrase[] {
   for (const word of new Set(text.split(' '))) for (const p of BY_FIRST_WORD.get(word) ?? []) if (padded.includes(p.padded)) found.push(p)
   return found.sort((x, y) => x.rank - y.rank)
 }
+const takesShoringOut = (text: string) => /\breshor/.test(text) || (/\bshor(e|es|ing)\b/.test(text) && /\b(remov|strip|pull|extract)/.test(text))
 const ELEVATED = /\bdeck(ing)?\b|elevated slab|post tensioned|structural steel/
 function scoreStages(text: string): Scored[] {
   const out: Scored[] = []
@@ -206,7 +209,8 @@ export function classifyName(name: string, wbs?: string | null): Classification 
     if (taxStage && (taxStage === stage || taxStage === trade)) conf += 0.05
     if (w?.best && (w.best.stage.id === stage || w.best.stage.id === trade)) conf += 0.05
     const terms = [...(best?.terms ?? []), ...(modifier && mod ? [mod.term] : []), ...expansions]
-    return result(stage, trade, modifier, conf, source === 'wbs' ? terms.map(t => `WBS: ${t}`) : terms, source)
+    const r = result(stage, trade, modifier, conf, source === 'wbs' ? terms.map(t => `WBS: ${t}`) : terms, source)
+    return source === 'name' && takesShoringOut(n.text) ? { ...r, shoringRemoval: true } : r
   }
 
   const byName = finish(own.best, own.runnerUp, own.modifier, 1, 'name')

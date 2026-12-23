@@ -54,6 +54,17 @@ describe('normal construction sequence', () => {
     for (const n of ['Shoring Removal', 'Remove shores Level 2', 'Reshoring L4']) { expect(classifyName(n).stage, n).toBe('structure'); expect(classifyActivity(n).category, n).toBe('structure_concrete') }
     for (const n of ['Excavation shoring removal', 'Trench shoring removal', 'Install shoring', 'Remove shoring and backfill']) { expect(classifyName(n).stage, n).toBe('earthwork'); expect(classifyActivity(n).category, n).toBe('earthwork') }
   })
+  it('gives shoring removal no usual order: the name does not say whether it held an excavation or a slab', () => {
+    const others = ['Backfill', 'Backfill foundation walls', 'Backfill at foundation walls', 'Backfill excavation', 'Site utilities', 'Slab on grade', 'Waterproofing', 'Cure slab', 'Foundation walls']
+    for (const n of ['Remove shoring', 'Shoring removal', 'Remove Shoring & Bracing', 'Reshore removal', 'Excavation shoring removal'])
+      for (const o of others) { expect(net([[n, o]]), `${n} > ${o}`).toEqual([]); expect(net([[o, n]]), `${o} > ${n}`).toEqual([]) }
+    // Nor is the wrong direction proposed for a loose end; the cure it waits for still is.
+    const proposed = (names: string[]) => suggestLogic(names.map((name, i) => ({ id: `${i}`, activityId: `A${i}`, name, activityType: 'task', status: 'not_started' })), []).suggestions.map(s => `${s.predecessor.name} > ${s.successor.name}`)
+    expect(proposed(['Backfill', 'Remove shoring'])).toEqual([])
+    expect(proposed(['Cure slab', 'Remove shoring'])).toEqual(['Cure slab > Remove shoring'])
+    // Putting shoring in still has one.
+    expect(net([['Footings', 'Install excavation shoring']])).toHaveLength(1)
+  })
   it('does not tie site lighting to building start-up', () => {
     expect(classifyName('Exterior Lighting').stage).toBe('siteLighting')
     expect(classifyName('Exterior Cladding').stage).toBe('skin')

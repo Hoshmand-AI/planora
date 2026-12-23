@@ -58,7 +58,7 @@ export function learnSequencing(projects: PastProject[]): FirmSequencing {
     for (const a of p.activities) {
       if (a.activityType && a.activityType !== 'task' && a.activityType !== 'milestone') continue
       const c = classifyName(a.name, a.wbs)
-      if (c.stage && !c.modifier && c.source === 'name' && c.confidence >= MIN_CONFIDENCE) stage.set(a.id, c.stage)
+      if (c.stage && !c.modifier && c.source === 'name' && !c.shoringRemoval && c.confidence >= MIN_CONFIDENCE) stage.set(a.id, c.stage)
     }
     stagesIn.set(p.scheduleId, new Set(stage.values()))
     for (const l of p.links) {

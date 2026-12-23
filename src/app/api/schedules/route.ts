@@ -57,7 +57,7 @@ import { carriedMarkingNote, keepMarking, WHERE_TO_MARK } from '@/lib/server/mar
 import { can } from '@/lib/server/permissions'
 import { log } from '@/lib/server/log'
 import { jsonObject } from '../json-body'
-import { projectNames } from '@/lib/project-id'
+import { nameWithId, projectNames } from '@/lib/project-id'
 import { deploymentKind } from '@/lib/llm/provider'
 import { moveProjectRecords, workspaceForNewItem } from '@/lib/server/workspaces'
 
@@ -461,7 +461,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (orderWarning) warnings.unshift(orderWarning)
 
     if (undated && !dataDateEntered) warnings.unshift(NO_DATA_DATE_WARNING)
-    if (joined && fileProject && fileKey !== projectKey && baseProjectKey(fileKey ?? '') !== baseProjectKey(projectKey ?? '')) warnings.push(`Added as an update of ${joined.name}, as chosen. The file itself names the project "${fileProject}".`)
+    if (joined && fileProject && fileKey !== projectKey && baseProjectKey(fileKey ?? '') !== baseProjectKey(projectKey ?? '')) warnings.push(`Added as an update of ${nameWithId(joined)}, as chosen. The file itself names the project "${fileProject}".`)
     // A cut-off file: said before anything else.
     if (parsed.incomplete) warnings.unshift(...warnings.splice(warnings.findIndex(w => w.startsWith('This XER is cut off')), 1))
 
@@ -562,7 +562,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         sha256,
         series: series.length + 1,
         // The project it was added to, when it is an update of one
-        updateOf: latestInSeries ? { id: latestInSeries.id, name: latestInSeries.name, version: latestInSeries.version } : null,
+        updateOf: latestInSeries ? { id: latestInSeries.id, name: latestInSeries.name, projectCode: latestInSeries.projectCode ?? null, version: latestInSeries.version } : null,
         classifiedPct: parsed.activities.length ? Math.round((classified / parsed.activities.length) * 100) : 0,
         dataQuestions: dataQuestions.length,
         // Said here only, not kept with the schedule: the marking can change later.

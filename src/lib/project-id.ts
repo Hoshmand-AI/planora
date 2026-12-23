@@ -5,6 +5,9 @@
 /** The Project ID, or the title where the file gave one name for both (and for uploads from before RunF9 kept the two apart). */
 export const projectIdOf = (s: { name: string; projectCode?: string | null }): string => s.projectCode || s.name
 
+/** The title with its Project ID, wherever a project is chosen or named among others: several can carry one P6 name. */
+export const nameWithId = (s: { name: string; projectCode?: string | null }): string => (s.projectCode && s.projectCode !== s.name ? `${s.name} (${s.projectCode})` : s.name)
+
 /** Title and Project ID of an upload. An update keeps the name its project already has, so a project is never renamed by a file. */
 export function projectNames(file: { projectName: string; projectsInFile?: { name: string; imported: boolean }[] | null }, project?: { name: string; projectCode?: string | null } | null): { name: string; projectCode: string | null } {
   if (project) return { name: project.name, projectCode: project.projectCode ?? null }

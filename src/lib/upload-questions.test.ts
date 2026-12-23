@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { SeriesChoice } from '@/lib/server/upload-series'
+import { refusalFor, type SeriesChoice } from '@/lib/server/upload-series'
 import { choiceNote, seriesQuestionText } from './upload-questions'
 
-const choice = (o: Partial<SeriesChoice>): SeriesChoice => ({ scheduleId: 's', name: 'Tower', version: 'Update 2', codes: 1, covered: 1, names: 1, shared: 30, fileSize: 30, uploadSize: 30, sameId: false, ...o })
+const choice = (o: Partial<SeriesChoice>): SeriesChoice => ({ scheduleId: 's', name: 'Tower', projectCode: null, version: 'Update 2', codes: 1, covered: 1, names: 1, shared: 30, fileSize: 30, uploadSize: 30, sameId: false, ...o })
 
 describe('the question which project a file updates', () => {
   it('says a share of what it was measured on', () => {
@@ -16,7 +16,16 @@ describe('the question which project a file updates', () => {
     expect(choiceNote(choice({ codes: 0.999 }))).toMatch(/^99%/)
   })
   it('names the Project ID and the project the person chose', () => {
-    expect(seriesQuestionText({ reason: 'other_project', fileProject: 'BRG', choices: [] }, 'TWR')).toBe('The file’s Project ID, BRG, belongs to another project, not to TWR.')
+    expect(seriesQuestionText({ reason: 'other_project', fileProject: 'BRG', choices: [] }, { name: 'TWR' })).toBe('The file’s Project ID, BRG, belongs to another project, not to TWR.')
     expect(seriesQuestionText({ reason: 'id_in_use', fileProject: 'BRG', choices: [] })).toBe('The file’s Project ID, BRG, is already in use.')
+  })
+  it('tells two projects with one P6 name apart by their Project ID', () => {
+    const a = { id: 'a', name: 'Harbor Towers', projectCode: 'HTM-BL' }, other = choice({ scheduleId: 'b', name: 'Harbor Towers', projectCode: 'HTM-U03', sameId: true })
+    const q = { reason: 'other_project' as const, fileProject: 'HTM-U03', choices: [other, choice({ scheduleId: 'a', name: a.name, projectCode: a.projectCode })], suggested: 'b' }
+    expect(seriesQuestionText(q, a)).toBe('The file’s Project ID, HTM-U03, belongs to another project, not to Harbor Towers (HTM-BL).')
+    expect(seriesQuestionText({ ...q, reason: 'low_match' })).toContain('matches Harbor Towers (HTM-U03), so')
+    expect(refusalFor(q, a).error).toContain('belongs to Harbor Towers (HTM-U03), upload b, not to Harbor Towers (HTM-BL). ')
+    expect(refusalFor(q, a).error).toContain('to add it to Harbor Towers (HTM-BL) anyway.')
+    expect(refusalFor({ ...q, reason: 'low_match' }, a).error).toContain('Harbor Towers (HTM-BL)')
   })
 })

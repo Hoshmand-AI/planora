@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseXER } from '@/lib/parsers/xer-parser'
 import { xerOf } from '@/lib/parsers/__fixtures__/p6-corpus'
-import { projectIdOf, projectNames } from './project-id'
+import { nameWithId, projectIdOf, projectNames } from './project-id'
 
 const file = (id: string, rootName: string | null) => parseXER(xerOf({
   PROJECT: [{ proj_id: 1, proj_short_name: id, clndr_id: 1, plan_start_date: '2026-01-05 00:00', last_recalc_date: '2026-01-05 00:00' }],
@@ -15,6 +15,8 @@ describe('project title and Project ID', () => {
     const n = projectNames(p)
     expect(n).toEqual({ name: 'Harbor Towers Mixed Use', projectCode: 'HTM-BL' })
     expect(projectIdOf(n)).toBe('HTM-BL')
+    expect(nameWithId(n)).toBe('Harbor Towers Mixed Use (HTM-BL)')
+    expect(nameWithId({ name: 'HTM-BL', projectCode: null })).toBe('HTM-BL')
     // The series is still found by the Project ID.
     expect(p.projectKey).toBe('HTM-BL')
   })

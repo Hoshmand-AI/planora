@@ -283,6 +283,8 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       if (firm.has(`${P.cls.stage}>${S.cls.stage}`)) continue
       // Finishes and MEP trim-out share the same weeks (grid before fixtures, flooring before plumbing trim): either order is normal.
       if ((P.cls.stage === 'finishes' && S.cls.stage === 'mepTrim') || (P.cls.stage === 'mepTrim' && S.cls.stage === 'finishes')) continue
+      // Excavation shoring comes out before the backfill and slab shores after the cure; the name seldom says which it is.
+      if (P.cls.shoringRemoval || S.cls.shoringRemoval) continue
       // Punch list work is listed before substantial completion and finished after it.
       if ((P.cls.stage === 'completion' && S.cls.stage === 'punch') || (P.cls.stage === 'punch' && S.cls.stage === 'completion')) continue
       // Overhead rough-in runs above the walls and usually goes in before they are framed; in-wall rough-in cannot.
