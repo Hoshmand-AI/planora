@@ -963,9 +963,11 @@ const hasProgress = (a: Activity) => !!a.actualStart || !!a.actualFinish || a.pe
 export const lacksDataDate = (activities: Activity[]) => activities.some(hasProgress) && activities.some(a => a.status !== 'complete')
 
 /** Says that a file with progress gives no data date, and what that does to the forecast. */
+/** How the alert begins; the upload route replaces it with its own, which goes away once a data date is set. */
+export const NO_DATA_DATE_ALERT = 'This file shows progress but no data date.'
 export function noteMissingDataDate(ex: ExceptionCollector, activities: Activity[], warn: (text: string) => void): void {
   const done = activities.filter(hasProgress)
-  warn('This file shows progress but no data date. Set the data date: until then, remaining work is scheduled from the actual starts and the logic alone, so the forecast can be weeks too early.')
+  warn(`${NO_DATA_DATE_ALERT} Set the data date: until then, remaining work is scheduled from the actual starts and the logic alone, so the forecast can be weeks too early.`)
   ex.add({ severity: 'warning', lead: true, entity: 'project', field: 'Data date', disposition: 'defaulted', count: done.length, examples: done.map(a => a.activityId), message: 'The file shows progress but states no data date' })
 }
 

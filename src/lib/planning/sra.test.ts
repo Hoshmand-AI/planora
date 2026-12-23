@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Answer, AnswerValue, GeneratedSchedule, PlanActivity, PlanLink } from './types'
 import { defaultCalendar } from './calendar'
 import { generateSchedule } from './generator'
-import { runSra, triangular, phi, spearman } from './sra'
+import { runSra, runSraAsync, triangular, phi, spearman } from './sra'
 
 const k = (value: AnswerValue): Answer => ({ status: 'known', value, answeredAt: '2026-01-01T00:00:00Z' })
 const answers = (): Record<string, Answer> => ({
@@ -32,6 +32,15 @@ describe('schedule risk analysis', () => {
   const g = generateSchedule({ answers: answers(), today: '2026-09-30' })
   const r = runSra(g, answers(), null, { iterations: 300 })
 
+  it('gives the same result when it lets other work in between iterations', async () => {
+    let answered = 0
+    const timer = setInterval(() => { answered++ }, 1)
+    const { ms: _ms, ...sliced } = await runSraAsync(g, answers(), null, { iterations: 300 })
+    clearInterval(timer)
+    const { ms: _ms2, ...whole } = r
+    expect(sliced).toEqual(whole)
+    if (_ms > 500) expect(answered).toBeGreaterThan(1)
+  })
   it('produces ordered percentiles around the deterministic finish', () => {
     const p = r.percentiles
     expect(p.p10 <= p.p50 && p.p50 <= p.p80 && p.p80 <= p.p90).toBe(true)

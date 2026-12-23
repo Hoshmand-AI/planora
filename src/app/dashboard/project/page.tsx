@@ -36,6 +36,7 @@ export default function ProjectPage() {
   useEffect(() => { setHeadline(undefined) }, [selectedSchedule?.id])
   // DCMA pass count for the Quality tile (the Quality tab has the detail).
   const [quality, setQuality] = useState<{ passed: number; applicable: number; failing: number } | null>(null)
+  const empty = metrics != null && Number(metrics.totalActivities ?? 0) === 0
   useEffect(() => {
     setQuality(null)
     if (!selectedSchedule || selectedSchedule.sourceType === 'generated') return
@@ -84,8 +85,10 @@ export default function ProjectPage() {
   // A file built for import (no start, data date or activity dates) is scheduled from the day it was calculated:
   // say so next to the forecast, so a far-off finish isn't read as the file's own date.
   const undatedStart = allWarnings.map(w => /scheduled from (\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}).*calendar dates are not/i.exec(w)?.[1]).find(Boolean)
-  const undatedNote = undatedStart ? `The file has no dates, so RunF9 scheduled it from ${fmtDates(undatedStart)}. The durations, logic and float are the file's; the calendar dates are not.` : null
-  const isBaselineUpload = /baseline/i.test(selectedSchedule.version || '')
+  const undatedNote = undatedStart ? `The file has no dates, so RunF9 scheduled it from ${fmtDates(undatedStart)}. The durations, logic and float are the file's; the calendar dates are not.`
+    : allWarnings.find(w => /reports progress but has no data date/.test(w)) ? 'The file has no data date, so the remaining work is placed right after its actual start and this forecast is too early. Set the data date in Analysis tools.' : null
+  // This upload is the baseline when nothing else is measured against it and its own label says so (a P6 baseline in the file, or an earlier upload, would be named).
+  const isBaselineUpload = /^\s*baseline\s*$/i.test(selectedSchedule.version || '') && /^Baseline: none/.test(baselineHeader)
   const warnings = [...new Set((((m as Record<string, unknown> | null)?.warnings as string[]) ?? []).filter(w => /calculat|relationships/i.test(w)))]
 
   // Whether "Why this status" has anything to explain.
@@ -126,9 +129,9 @@ export default function ProjectPage() {
             value={!m || (criticalPath && !criticalPath.determined) ? '—' : String(criticalCount)} label="Critical activities"
             sub={!m ? (metricsError ? 'not available' : 'loading…') : criticalPath && (!criticalPath.determined || criticalCount === 0) ? criticalPath.label : totalActivities > 0 ? `of ${totalActivities} total` : 'total activities'} />
           <Link href={`/dashboard/quality?schedule=${selectedSchedule.id}`} className="block rounded-2xl card-lift h-full">
-            <CounterTile mood={!quality ? 'idle' : quality.failing ? 'worried' : 'done'}
-              value={quality ? `${quality.passed}/${quality.applicable}` : '—'} label="Quality checks pass"
-              sub={!quality ? 'DCMA 14-point' : quality.failing ? `${quality.failing} to fix · open Quality` : 'all applicable checks pass'} />
+            <CounterTile mood={!quality || empty ? 'idle' : quality.failing ? 'worried' : 'done'}
+              value={quality && !empty ? `${quality.passed}/${quality.applicable}` : '—'} label="Quality checks pass"
+              sub={!quality || empty ? 'DCMA 14-point' : quality.failing ? `${quality.failing} to fix · open Quality` : 'all applicable checks pass'} />
           </Link>
         </div>
         {criticalPath?.detail && (

@@ -7,14 +7,19 @@ import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs } from '@/lib/db'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule } from '@/lib/db'
 import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
+import { NO_DATA_DATE_ALERT } from '@/lib/parsers/excel-parser'
 import { addDaysIso } from '@/lib/parsers/types'
 import { shiftHoursIfDifferent } from '@/lib/parsers/p6-common'
-import { keepInTarget, keepOriginal, readUploadSource } from '@/lib/storage/upload-source'
-import { effectiveUploadLimit, tooLargeMessage } from '@/lib/upload-limit'
+import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from '@/lib/storage/upload-source'
+import { MAX_SCHEDULE_BYTES } from '@/lib/upload-limit'
+import { isDay, missingDataDate, NO_DATA_DATE_WARNING } from '@/lib/planning/data-date'
+import { cleanParsedText, lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
+import { chooseSeries, refusalFor, type SeriesQuestion } from '@/lib/server/upload-series'
+import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { classifySchedule, normalizeCalendar } from '@/lib/semantic/taxonomy'
 import { checkInputs } from '@/lib/analysis/input-checks'
@@ -22,7 +27,7 @@ import { nearTermOutlook } from '@/lib/analysis/near-term'
 import { recalcWarning } from '@/lib/analysis/recalc-warning'
 import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
-import { analyzableFromDb, basisFrom, basisLabel, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
+import { analyzableFromDb, basisFrom, basisLabel, FIRST_UPLOAD_LABEL, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import { PROJECT_TYPES, projectTypeError } from '@/lib/planning/types'
@@ -45,12 +50,24 @@ import { can } from '@/lib/server/permissions'
 import { log } from '@/lib/server/log'
 import { jsonObject } from '../json-body'
 import { deploymentKind } from '@/lib/llm/provider'
-import { workspaceForNewItem } from '@/lib/server/workspaces'
+import { moveProjectRecords, workspaceForNewItem } from '@/lib/server/workspaces'
 
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+/** Recalculation differences sent with a schedule; `differing` says how many there are, and the QA/QC report lists them all. */
+const MAX_SAMPLES_SENT = 100
 
+/**
+ * GET                    the caller's uploads (headline numbers only)
+ * GET ?id=…              one schedule with its activities, relationships, analysis and metrics (&basis=scenario for the
+ *                        what-if scenario); &view=summary leaves out the activities and relationships
+ * GET ?sha256=…          the caller's uploads of the file with this fingerprint: { schedules: [{ id, name, version, uploadedAt }] }
+ */
 export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth: ctx }) => {
   const scheduleId = req.nextUrl.searchParams.get('id')
+  const sha = req.nextUrl.searchParams.get('sha256')
+  if (sha !== null && !scheduleId) {
+    if (!/^[0-9a-f]{64}$/i.test(sha)) return NextResponse.json({ error: 'sha256 must be 64 hexadecimal characters.' }, { status: 400 })
+    return NextResponse.json({ schedules: (await findSchedulesBySha(ctx.orgId, sha.toLowerCase())).map(s => ({ id: s.id, name: s.name, version: s.version, uploadedAt: s.uploadedAt })) })
+  }
 
   if (scheduleId) {
     // Firm-scoped: a schedule from another organization is indistinguishable from a missing one.
@@ -84,8 +101,10 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     // Duration-weighted physical % complete of the work (src/lib/analysis/progress.ts)
     const percentComplete = schedulePercentComplete(activities)
 
-    return NextResponse.json({
-      schedule, activities, relationships, wbsNodes, brief, analysis, edits, editedActivityIds,
+    // Every difference stays in storage for the QA/QC report; one copy of the first ones is sent.
+    const recalc = analysis.recalc ? { ...analysis.recalc, samples: analysis.recalc.samples.slice(0, MAX_SAMPLES_SENT) } : analysis.recalc
+    const full = {
+      schedule: { ...schedule, analysis: { ...analysis, recalc: recalc ? { ...recalc, samples: [] } : recalc } }, activities, relationships, wbsNodes, brief, analysis: { ...analysis, recalc }, edits, editedActivityIds,
       basis, basisLabel: basisLabel(basis, editsApplied), scenarioActivityIds: data.scenarioActivityIds,
       metrics: {
         totalActivities: activities.length,
@@ -128,6 +147,14 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
         editsCount: editsApplied,
         basis,
       },
+    }
+    if (req.nextUrl.searchParams.get('view') !== 'summary') return NextResponse.json(full)
+    return NextResponse.json({
+      schedule: {
+        id: schedule.id, name: schedule.name, version: schedule.version, sourceType: schedule.sourceType, dataDate: schedule.dataDate, dataDateEntered: schedule.dataDateEntered, uploadedAt: schedule.uploadedAt,
+        activityCount: schedule.activityCount, relationshipCount: schedule.relationshipCount, warnings: schedule.warnings,
+      },
+      brief, basis: full.basis, basisLabel: full.basisLabel, metrics: full.metrics,
     })
   }
 
@@ -140,6 +167,17 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
   return NextResponse.json({ schedules })
 })
 
+/**
+ * Upload a schedule (multipart; see upload-source.ts for the file fields). Beside the tags:
+ *   projectId            which project of a P6 file that holds several
+ *   seriesOf             add it as an update of this upload's project, whatever Project ID the file carries;
+ *                        refused (409 low_match, other_project) when its activities or its Project ID point elsewhere,
+ *   separate=true        start a separate project although the file's Project ID is already in use
+ *   confirmSeries=true   … the person has seen that and chose this all the same
+ *   dataDate             YYYY-MM-DD, for a file that has none (blank: the file is imported without one)
+ *   ask=true             when something above has to be decided first, answer { needsAnswer: true, questions } and store nothing
+ * The upload is saved in one transaction: it is there completely, or not at all.
+ */
 export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
   const ent = entitlementsFor(ctx.plan)
   if (ent.maxUploadedSchedules != null) {
@@ -149,9 +187,12 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
   }
   const quota = await hit(`upload:org:${ctx.orgId}`, LIMITS.uploadsPerOrg.limit, LIMITS.uploadsPerOrg.windowSec)
   if (!quota.ok) throw new ApiError(429, 'Your organization has uploaded a lot of files in the last hour. Try again later.', 'rate_limited', { retryAfterSec: quota.retryAfterSec })
-  {
-    let formData: FormData
-    try { formData = await req.formData() } catch { throw new ApiError(400, 'Send the schedule as multipart form data with a "file" field.') }
+  let formData: FormData
+  try { formData = await req.formData() } catch { throw new ApiError(400, 'Send the schedule as multipart form data with a "file" field.') }
+  let source: UploadSource | null = null
+  const turn = new UploadTurn()
+  // Everything is worked out against the project's other uploads. When one is added meanwhile, start again with it.
+  try { for (;;) {
     const picked = formData.get('file')
     const requestedName = (picked && typeof picked !== 'string' ? picked.name : String(formData.get('sourceKey') || '').split('/').pop()) || null
     const versionInput = ((formData.get('version') as string) || '').trim().slice(0, 40)
@@ -177,14 +218,17 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const grossSqft = Number(formData.get('grossSqft')) || null
     const allowDuplicate = formData.get('allowDuplicate') === 'true'
     const workspaceInput = formData.get('workspaceId')
+    const ask = formData.get('ask') === 'true', separate = formData.get('separate') === 'true'
+    const seriesOfInput = String(formData.get('seriesOf') || '').trim()
+    const dataDateInput = String(formData.get('dataDate') || '').trim() || null
+    if (dataDateInput && !isDay(dataDateInput)) return NextResponse.json({ error: 'The data date must be a calendar date (YYYY-MM-DD).', code: 'invalid_data_date' }, { status: 400 })
     // An unknown facility type is refused, not silently dropped (the upload would lose its grounding tag).
     const typeErr = projectTypeError(projectType)
     if (typeErr) return NextResponse.json({ error: typeErr, code: 'invalid_project_type', validTypes: PROJECT_TYPES }, { status: 400 })
 
     // The file: from the user's computer, or imported from the firm's connected cloud storage.
-    const maxBytes = effectiveUploadLimit(MAX_UPLOAD_BYTES)
     const keepTarget = await keepInTarget(formData, ctx.orgId)
-    const source = await readUploadSource(formData, ctx.orgId, maxBytes, tooLargeMessage('schedule', maxBytes))
+    source ??= await readUploadSource(formData, ctx.orgId, 'schedule', MAX_SCHEDULE_BYTES)
     if (!source) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     const file = { name: source.fileName, size: source.bytes.length }
 
@@ -202,16 +246,52 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       }
       return NextResponse.json({ error: (err as Error).message, ...(err instanceof XerCutOffError ? { code: err.code } : {}) }, { status: 400 })
     }
+    if (!parsed.activities.length) return NextResponse.json({ error: 'RunF9 found no activities in this file, so nothing was imported. Check that it is the schedule you meant to upload.', code: 'no_activities' }, { status: 400 })
+    cleanParsedText(parsed)
+    // Said below, in words that go away once a data date is set.
+    parsed.warnings = parsed.warnings.filter(w => !w.startsWith(NO_DATA_DATE_ALERT))
 
-    // Uploads of the same project form an update series.
-    const projectKey = (parsed.projectKey || parsed.projectName || '').trim().toLowerCase().slice(0, 120) || null
-    const series = projectKey ? await getScheduleSeries(ctx.orgId, projectKey) : []
+    // A P6 file with several projects: which one is meant is the scheduler's to say.
+    const projects = projectsOf(parsed)
+    if (ask && !projectIdInput && projects.length > 1) return NextResponse.json({ needsAnswer: true, fileName: file.name, questions: { projects } })
+
+    // Uploads of the same project form an update series: the project the file names, or the one it was added to.
+    const fileKey = (parsed.projectKey || (parsed.projectName === 'Imported Schedule' ? '' : parsed.projectName) || '').trim().toLowerCase().slice(0, 120) || null
+    const fileProject = parsed.projectKey || parsed.projectName
+    const target = async () => (seriesOfInput ? getScheduleById(seriesOfInput, ctx.orgId) : undefined)
+    // The project's other uploads take their turn first; from here on this upload sees them all.
+    const aimed = await target()
+    const scope = aimed ? aimed.projectKey ?? `upload:${aimed.id}` : fileKey
+    await turn.take(`${ctx.orgId}:${turnKey(scope, sha256)}`)
+    const seriesBefore = await seriesState(ctx.orgId, scope, sha256)
+    const joined = await target()
+    if (seriesOfInput && !joined) return NextResponse.json({ error: 'The project to update was not found. It may have been deleted.', code: 'series_not_found' }, { status: 404 })
+    if (joined?.sourceType === 'generated') return NextResponse.json({ error: 'This project was built in RunF9, so an uploaded file cannot be an update of it. Upload the file as a separate project.', code: 'series_not_uploaded' }, { status: 400 })
+    // A project whose earlier upload named none gets a key of its own when its first update arrives.
+    const unnamedBefore = !!joined && !joined.projectKey
+    // Explicit workspace: the updates of this project inside it. Otherwise the project's own workspace.
+    const chosenWorkspace = workspaceInput && !joined ? await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput) : undefined
+    const decision = await chooseSeries({
+      orgId: ctx.orgId, fileKey, fileProject: fileProject || null, activities: parsed.activities, sourceType: parsed.sourceType, sha256,
+      joined, separate, confirmed: formData.get('confirmSeries') === 'true', ask, allowDuplicate, workspace: chosenWorkspace,
+    })
+    if (decision.question && !ask && joined) return NextResponse.json(refusalFor(decision.question, joined), { status: 409 })
+    const { projectKey, namesakes } = decision
+    const questions: { updateOf?: SeriesQuestion; dataDate?: { latestActual: string | null; suggested: string | null } } = { updateOf: decision.question }
+    const home = chosenWorkspace !== undefined ? chosenWorkspace : (decision.twin ?? joined ?? namesakes[namesakes.length - 1])?.workspaceId ?? null
+    const series = namesakes.filter(s => (s.workspaceId ?? null) === home)
+
+    const undated = missingDataDate(parsed.dataDate, parsed.activities)
+    if (ask && undated && !formData.has('dataDate')) questions.dataDate = undated
 
     // The same bytes uploaded again are not a new update: point at the existing one instead of adding a
     // duplicate to the series (send allowDuplicate=true to store it anyway).
-    const same = allowDuplicate ? [] : await findScheduleFilesBySha(ctx.orgId, sha256, series.map(s => s.id))
+    // A file that names no project belongs to no series: its own earlier uploads are the ones with the same bytes.
+    const unnamed = projectKey ? [] : await findSchedulesBySha(ctx.orgId, sha256, { unnamed: true })
+    const same = allowDuplicate ? [] : projectKey ? await findScheduleFilesBySha(ctx.orgId, sha256, series.map(s => s.id)) : unnamed.map(s => s.id)
     // The newest reading of these bytes, when they were imported more than once.
-    const prior = series.find(s => same.includes(s.id) && !!s.options) ?? series.find(s => s.id === same[0])
+    const earlier = [...series, ...unnamed].filter(s => same.includes(s.id))
+    const prior = earlier.find(s => !!s.options) ?? earlier.find(s => s.id === same[0])
     // The same bytes read differently now (an importer fix found logic or activities the earlier upload
     // missed, e.g. a P6 Excel TASKPRED sheet): import it again instead of pointing at the stale upload.
     const readsMore = !!prior && (prior.relationshipCount !== parsed.relationships.length || prior.activityCount !== parsed.activities.length)
@@ -235,6 +315,14 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       })
     }
 
+    if (questions.updateOf || questions.dataDate) return NextResponse.json({ needsAnswer: true, fileName: file.name, questions })
+
+    // The file's own data date always wins; one entered here is kept as entered.
+    const dataDateEntered = !parsed.dataDate && !!dataDateInput
+    if (dataDateEntered) parsed.dataDate = dataDateInput
+    else if (dataDateInput && parsed.dataDate && parsed.dataDate.slice(0, 10) !== dataDateInput) parsed.warnings.unshift(`The file states its own data date, ${fmtDate(parsed.dataDate)}, so the one entered (${fmtDate(dataDateInput)}) was not used.`)
+    if (dataDateEntered && undated?.latestActual && undated.latestActual > dataDateInput!) parsed.warnings.unshift(`The file has actual dates up to ${fmtDate(undated.latestActual)}, after the data date entered (${fmtDate(dataDateInput)}). Check the data date.`)
+
     // MS Project: when rows were renumbered since the previous update, each task keeps its earlier ID
     // (matched by Unique ID), so comparisons, delay analysis and saved edits follow the task, not the row.
     if (parsed.sourceType === 'ms_xml') {
@@ -248,9 +336,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // Workspace (matter): the one asked for, else the update series' workspace, else the default for
     // this member (restricted members' uploads go into their workspace).
     const latestInSeries = series[series.length - 1]
-    const workspaceId = workspaceInput || !latestInSeries
-      ? await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput)
-      : latestInSeries.workspaceId ?? null
+    const workspaceId = chosenWorkspace !== undefined ? chosenWorkspace : latestInSeries ? latestInSeries.workspaceId ?? null
+      : await workspaceForNewItem(ctx.orgId, await currentWorkspaceAccess(), workspaceInput)
 
     // Semantic normalization: firms label activities and calendars differently; map them to shared meaning.
     // Highway, bridge and airfield uploads are read with the road vocabulary (paving, signals, seeding, cure).
@@ -290,11 +377,12 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     parsed.projectStart = completed.projectStart
     if (completed.note) warnings.unshift(completed.note)
 
-    // Label versions automatically when not given.
-    const versionLabel = versionInput || (series.length ? `Update ${series.length}` : 'Baseline')
+    // Label versions automatically when not given. A first upload that already has progress is not called Baseline.
+    const progressed = parsed.activities.some(a => a.actualStart || a.actualFinish)
+    const versionLabel = versionInput || (series.length ? `Update ${series.length}` : progressed ? FIRST_UPLOAD_LABEL : 'Baseline')
     // An update is measured against the series' upload marked Baseline (same activity codes).
     // The project's stored baseline, when one was chosen, applies to this upload too.
-    const stored = (await getScheduleRoles(ctx.orgId, registerKey({ id: scheduleId, projectKey, workspaceId }))).baselineScheduleId
+    const stored = (await getScheduleRoles(ctx.orgId, registerKey(unnamedBefore && joined ? joined : { id: scheduleId, projectKey, workspaceId }))).baselineScheduleId
     const baseUpload = pickSeriesBaseline({ id: scheduleId, version: versionLabel, dataDate: parsed.dataDate, baselineScheduleId: stored }, series)
     const baseActivities = baseUpload ? await getActivities(baseUpload.id) : []
     const seriesBaseline = seriesBaselineFrom({ id: scheduleId, version: versionLabel, dataDate: parsed.dataDate, baselineScheduleId: stored }, series, () => baseActivities)
@@ -330,6 +418,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const orderWarning = seriesDataDateWarning(series, parsed.dataDate, versionLabel)
     if (orderWarning) warnings.unshift(orderWarning)
 
+    if (undated && !dataDateEntered) warnings.unshift(NO_DATA_DATE_WARNING)
+    if (joined && fileProject && fileKey !== projectKey && baseProjectKey(fileKey ?? '') !== baseProjectKey(projectKey ?? '')) warnings.push(`Added as an update of ${joined.name}, as chosen. The file itself names the project "${fileProject}".`)
     // A cut-off file: said before anything else.
     if (parsed.incomplete) warnings.unshift(...warnings.splice(warnings.findIndex(w => w.startsWith('This XER is cut off')), 1))
 
@@ -337,11 +427,12 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // storage failure leaves nothing half-created.
     const kept = keepTarget ? await keepOriginal(keepTarget, 'schedules', file.name, sha256, bytes) : null
 
-    const schedule = await createSchedule({
+    const schedule: Schedule = {
       id: scheduleId,
       userId: ctx.userId,
       orgId: ctx.orgId,
-      name: parsed.projectName,
+      // An update chosen for a project carries that project's name; the file's own is in the import notes.
+      name: joined?.name ?? parsed.projectName,
       version: versionLabel,
       sourceType: parsed.sourceType,
       fileName: file.name,
@@ -366,25 +457,45 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       grossSqft: profile.grossSqft,
       workspaceId,
       options,
-    })
+      versionTyped: !!versionInput,
+      dataDateEntered,
+    }
     const meta = { classification: classificationInput, uploadOrigin: originInput, runf9Export, historyOverride: history.historyOverride }
-    await updateScheduleMeta(schedule.id, ctx.orgId, meta)
-    await setScheduleBaselineMeta(schedule.id, ctx.orgId, baselineMeta)
-    if (stored && baseUpload?.id === stored) { await setScheduleBaseline(schedule.id, ctx.orgId, stored); schedule.baselineScheduleId = stored }
+    if (stored && baseUpload?.id === stored) schedule.baselineScheduleId = stored
     // What the parser saw but did not map, converted or defaulted (never dropped silently).
     const importExceptions = parsed.exceptions ?? emptyReport('import', parsed.sourceType)
-    await setScheduleImportExceptions(schedule.id, ctx.orgId, importExceptions)
     Object.assign(schedule, meta, { baselineMeta, importExceptions })
     const exSummary = summarizeExceptions(importExceptions)
 
-    if (parsed.activities.length > 0) await createActivities(parsed.activities)
-    if (parsed.relationships.length > 0) await createRelationships(parsed.relationships)
-    if (parsed.wbsNodes?.length) await saveScheduleWbs(schedule.id, ctx.orgId, parsed.wbsNodes)
-    // Keep the original file for chain of custody (its SHA-256 is also in the audit log).
-    await saveScheduleFile({ scheduleId: schedule.id, orgId: ctx.orgId, fileName: file.name, sha256, content: bytes, kept, from: source.from })
+    // Saved as one: readers see the whole upload or none of it, and a failure leaves nothing behind. Two uploads of
+    // one project are saved one after the other, and the second is measured again with the first in the series.
+    try {
+      await withTransaction(async q => {
+        await lockSeries(q, ctx.orgId, projectKey, sha256, seriesBefore)
+        if (unnamedBefore && joined) {
+          await q('UPDATE schedules SET project_key=$3 WHERE id=$1 AND org_id=$2 AND project_key IS NULL', [joined.id, ctx.orgId, projectKey])
+          await moveProjectRecords(q, ctx.orgId, registerKey(joined), registerKey({ ...joined, projectKey }))
+        }
+        await createSchedule(schedule, q)
+        await updateScheduleMeta(schedule.id, ctx.orgId, meta, q)
+        await setScheduleBaselineMeta(schedule.id, ctx.orgId, baselineMeta, q)
+        if (schedule.baselineScheduleId) await setScheduleBaseline(schedule.id, ctx.orgId, schedule.baselineScheduleId, q)
+        await setScheduleImportExceptions(schedule.id, ctx.orgId, importExceptions, q)
+        await createActivities(parsed.activities, q)
+        await createRelationships(parsed.relationships, q)
+        if (parsed.wbsNodes?.length) await saveScheduleWbs(schedule.id, ctx.orgId, parsed.wbsNodes, q)
+        // Keep the original file for chain of custody (its SHA-256 is also in the audit log).
+        await saveScheduleFile({ scheduleId: schedule.id, orgId: ctx.orgId, fileName: file.name, sha256, content: bytes, kept, from: source!.from }, q)
+      })
+    } catch (e) {
+      if (!(e instanceof SeriesChanged)) throw e
+      await turn.retry()
+      continue
+    }
+    turn.done()
 
     const dataQuestions = checkInputs(analyzableFromDb(schedule, parsed.activities, parsed.relationships))
-    await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
+    await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, dataDate: parsed.dataDate, dataDateEntered, updateOf: joined ? { id: joined.id, version: joined.version, fileProject } : null, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
 
     return NextResponse.json({
       success: true, schedule,
@@ -403,6 +514,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         status: analysis.status,
         sha256,
         series: series.length + 1,
+        // The project it was added to, when it is an update of one
+        updateOf: latestInSeries ? { id: latestInSeries.id, name: latestInSeries.name, version: latestInSeries.version } : null,
         classifiedPct: parsed.activities.length ? Math.round((classified / parsed.activities.length) * 100) : 0,
         dataQuestions: dataQuestions.length,
         warnings,
@@ -412,7 +525,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         incomplete: !!parsed.incomplete,
       },
     })
-  }
+  } } finally { turn.done() }
 })
 
 /**
@@ -420,14 +533,19 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
  * firm history { inHistory, historyOverride (include although not as-built), origin: own | third_party };
  * choose progress handling { progressMode }; designate the contract / finish milestone
  * { finishMilestoneId: activity id or activity code, or null for automatic }; relabel the upload
- * { version }; choose the earlier upload it is measured against { baselineScheduleId, or null for the upload
+ * { version }; give the data date of a file that has none { dataDate: YYYY-MM-DD or null };
+ * choose the earlier upload it is measured against { baselineScheduleId, or null for the upload
  * labelled Baseline }; or set its security classification { classification: unclassified | cui | classified }.
  * Every change is audited; `warnings` explains settings that will not behave as the caller may expect.
  */
+const PATCH_FIELDS = new Set(['id', 'projectType', 'region', 'grossSqft', 'inHistory', 'historyOverride', 'origin', 'progressMode', 'finishMilestoneId', 'version', 'dataDate', 'baselineScheduleId', 'classification'])
 export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
   const body = await jsonObject(req)
   const s = body.id ? await getScheduleById(String(body.id), ctx.orgId) : undefined
   if (!s) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // A setting that cannot be changed here is refused, not silently ignored.
+  const unknown = Object.keys(body).filter(k => !PATCH_FIELDS.has(k))
+  if (unknown.length) return NextResponse.json({ error: `These settings cannot be changed here: ${unknown.slice(0, 5).map(k => k.slice(0, 40)).join(', ')}.`, code: 'unknown_field' }, { status: 400 })
   const typeErr = projectTypeError(body.projectType)
   if (typeErr) return NextResponse.json({ error: typeErr, code: 'invalid_project_type', validTypes: PROJECT_TYPES }, { status: 400 })
   if ('classification' in body && !isClassification(body.classification)) return NextResponse.json({ error: `classification must be one of ${CLASSIFICATIONS.join(', ')}.` }, { status: 400 })
@@ -447,8 +565,22 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     version = typeof body.version === 'string' ? body.version.trim().slice(0, 40) : ''
     if (!version) return NextResponse.json({ error: 'version must be a non-empty label (40 characters at most).' }, { status: 400 })
   }
+  if ('dataDate' in body) {
+    if (body.dataDate !== null && !isDay(body.dataDate)) return NextResponse.json({ error: 'The data date must be a calendar date (YYYY-MM-DD), or null.', code: 'invalid_data_date' }, { status: 400 })
+    // P6 and MS Project files state their own: a different one would contradict the file.
+    if (s.dataDate && !s.dataDateEntered && s.dataDate.slice(0, 10) !== body.dataDate) return NextResponse.json({ error: `The file states its own data date, ${fmtDate(s.dataDate)}. Upload a file with the right one to change it.`, code: 'data_date_from_file' }, { status: 409 })
+    if (s.sourceType === 'generated') return NextResponse.json({ error: 'This schedule was built in RunF9; change its plan instead.', code: 'edit_plan_instead' }, { status: 400 })
+  }
   const warnings: string[] = []
 
+  if ('dataDate' in body && (s.dataDate?.slice(0, 10) ?? null) !== body.dataDate) {
+    await setScheduleDataDate(s.id, ctx.orgId, body.dataDate)
+    await audit({ action: 'schedule.data_date', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before: s.dataDate ?? null, after: body.dataDate } })
+    if (s.projectKey && body.dataDate) {
+      const order = seriesDataDateWarning((await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)).filter(x => x.id !== s.id), body.dataDate, s.version)
+      if (order) warnings.push(order)
+    }
+  }
   if (version !== null && version !== s.version) {
     await setScheduleVersion(s.id, ctx.orgId, version)
     await audit({ action: 'schedule.relabel', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.version, after: version } })
@@ -538,7 +670,7 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     await updateScheduleProfile(s.id, ctx.orgId, profile)
     await audit({ action: 'schedule.tag', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: { projectType: s.projectType, region: s.region, grossSqft: s.grossSqft }, after: profile } })
   }
-  if ('finishMilestoneId' in body || 'baselineScheduleId' in body) {
+  if ('finishMilestoneId' in body || 'baselineScheduleId' in body || 'dataDate' in body) {
     // Recalculate now so the stored headline (lists, portfolio) reflects the designated milestone.
     const data = await loadScheduleData(s.id, ctx.orgId)
     return NextResponse.json({ schedule: data?.schedule ?? await getScheduleById(s.id, ctx.orgId), analysis: data?.analysis ?? null, warnings })

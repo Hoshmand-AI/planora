@@ -147,4 +147,10 @@ describe('analyzeSchedule: pilot findings (finish milestone, variance basis, sta
     // No statused baseline and no required finish: nothing to be on track against (never a green "On track").
     expect(analysis.status).toBe('no_baseline')
   })
+
+  it('a schedule without activities needs attention: it is never complete', () => {
+    const { analysis } = run([], [])
+    expect(analysis.status).toBe('attention')
+    expect(analysis.statusReasons).toEqual(['This upload has no activities.'])
+  })
 })

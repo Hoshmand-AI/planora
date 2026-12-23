@@ -101,6 +101,24 @@ describe('one baseline for every surface (series Baseline upload vs the update f
 describe('choosing the baseline', () => {
   const u2 = sched({ id: 'u2', version: 'Update 2', dataDate: '2026-04-06', uploadedAt: '2026-04-07T15:00:00Z' })
   const series = [baseSchedule, updSchedule, u2]
+  it('an upload nobody called the baseline ranks below the P6 baseline in the file, and above having none', () => {
+    const emb = { projectId: '2', name: 'EMB', dataDate: null, starts: {}, finishes: { A200: '2026-03-05' } }
+    const against = (base: Partial<Schedule>, acts = baseActs, meta: Parameters<typeof resolveBaseline>[0]['meta'] = { embedded: emb }) =>
+      resolveBaseline({ activities: baseActs, seriesBaseline: seriesBaselineFrom(updSchedule, [{ ...baseSchedule, ...base }, updSchedule], () => acts), meta }).source
+    const progressed = baseActs.map((a, i) => (i ? a : { ...a, actualStart: '2026-03-02' }))
+    // Typed by a person, or designated: that is the baseline. Labelled by RunF9: only when the file carries none.
+    expect(against({ versionTyped: true }, progressed)).toBe('baseline_upload')
+    expect(against({ versionTyped: false })).toBe('p6_embedded')
+    expect(against({ versionTyped: false }, baseActs, null)).toBe('baseline_upload')
+    // Older uploads do not say who wrote the label: one that already had actual dates was not a baseline.
+    expect(against({}, progressed)).toBe('p6_embedded')
+    expect(against({})).toBe('baseline_upload')
+    // A first upload with progress is only the last resort, and the note says why it is used.
+    expect(against({ version: 'First upload', versionTyped: false }, progressed)).toBe('p6_embedded')
+    const first = seriesBaselineFrom(updSchedule, [{ ...baseSchedule, version: 'First upload', versionTyped: false }, updSchedule], () => progressed)!
+    expect(first).toMatchObject({ automatic: true, note: expect.stringMatching(/first upload of the project/) })
+    expect(first.header).toMatch(/Update 0 'First upload'/)
+  })
   it('defaults to the upload labelled Baseline; a designated earlier upload wins; a later one never does', () => {
     expect(pickSeriesBaseline(u2, series)?.id).toBe('b')
     expect(pickSeriesBaseline({ ...u2, baselineScheduleId: 'u' }, series)?.id).toBe('u')

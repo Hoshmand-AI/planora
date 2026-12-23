@@ -8,7 +8,7 @@ import { projectClassification, projectScope } from '@/lib/rag/scope'
 import { ingestDocument, listDocuments } from '@/lib/rag/store'
 import { DocumentRejected, MAX_DOCUMENT_BYTES } from '@/lib/rag/extract'
 import { DOC_TYPES, DOC_TYPE_LABELS, isDocType } from '@/lib/rag/types'
-import { effectiveUploadLimit, tooLargeMessage } from '@/lib/upload-limit'
+import { effectiveUploadLimit } from '@/lib/upload-limit'
 import { auditTarget } from '@/lib/rag/scope'
 import { createHash } from 'crypto'
 import { keepInTarget, keepOriginal, readUploadSource } from '@/lib/storage/upload-source'
@@ -46,9 +46,8 @@ export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async 
   let form: FormData
   try { form = await req.formData() } catch { throw new ApiError(400, 'Send the document as multipart form data with a "file" field.') }
   // From the user's computer or the firm's connected cloud storage; optionally keep the original there.
-  const maxBytes = effectiveUploadLimit(MAX_DOCUMENT_BYTES)
   const keepTarget = await keepInTarget(form, auth.orgId)
-  const source = await readUploadSource(form, auth.orgId, maxBytes, tooLargeMessage('document', maxBytes))
+  const source = await readUploadSource(form, auth.orgId, 'document', MAX_DOCUMENT_BYTES)
   if (!source) throw new ApiError(400, 'Choose a file to upload.')
   const file = { name: source.fileName }
   const docType = form.get('docType')

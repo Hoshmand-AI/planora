@@ -161,6 +161,15 @@ describe('checkInputs', () => {
     expect(d[0].activityCodes).toEqual(['N1', 'N2', 'N3'])
   })
 
+  it('many repeated names stay within the limit per rule, the most used first', () => {
+    const acts = Array.from({ length: 120 }, (_, g) => Array.from({ length: g === 77 ? 9 : 3 }, (_, i) => act(`G${g}-${i}`, { name: `Name ${g}` }))).flat()
+    const d = checkInputs(sched(acts)).filter((q) => q.rule === 'duplicate_names')
+    expect(d).toHaveLength(21)
+    expect(d[0].id).toBe('duplicate_names:Name 77')
+    expect(d[20]).toMatchObject({ id: 'duplicate_names:_more' })
+    expect(d[20].question).toMatch(/^100 more names are each used by 3 or more activities/)
+  })
+
   it('sorts errors first and returns nothing for a clean schedule', () => {
     const qs = checkInputs(
       sched([act('L1', { duration: 60 }), act('W', { earlyStart: '2026-03-07', earlyFinish: '2026-03-13' }), act('F', { earlyStart: '2026-03-10', earlyFinish: '2026-03-05' })]),

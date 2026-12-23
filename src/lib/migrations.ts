@@ -1103,6 +1103,20 @@ export const MIGRATIONS: Migration[] = [
     );
     `,
   },
+  {
+    id: 32, name: 'upload_choices',
+    sql: `
+    -- What a person stated about an upload, as opposed to what RunF9 worked out.
+    -- version_typed: the version label was typed (a typed Baseline ranks above a P6 baseline embedded in the file; one
+    -- RunF9 chose does not); NULL for uploads made before this was recorded.
+    -- data_date_entered: the data date was entered in RunF9 because the file has none, so it may be changed.
+    -- The index finds an upload by its file's fingerprint (after a lost connection, and for a file sent twice).
+    -- Additive: older code ignores the columns.
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS version_typed BOOLEAN;
+    ALTER TABLE schedules ADD COLUMN IF NOT EXISTS data_date_entered BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE INDEX IF NOT EXISTS schedule_files_org_sha_idx ON schedule_files(org_id, sha256);
+    `,
+  },
 ]
 
 export function checksum(m: Migration): string {

@@ -50,7 +50,7 @@ const btnPrimary = buttonClass.primary
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
 export function ProjectBrief({ onHeadline }: { /** The deadline position, for the finish answer above: undefined while loading, null when it could not be loaded */ onHeadline?: (h: DailyBrief['headline'] | null | undefined) => void }) {
-  const { selectedSchedule, can, openUpload, refreshMetrics, refreshSchedules } = useApp()
+  const { selectedSchedule, can, openUpload, refreshMetrics, refreshSchedules, reportAlerts } = useApp()
   const sid = selectedSchedule?.id
   const [data, setData] = useState<BriefData | null>(null)
   const [items, setItems] = useState<RegisterItem[]>([])
@@ -88,13 +88,14 @@ export function ProjectBrief({ onHeadline }: { /** The deadline position, for th
       if (mine !== seq.current) return
       if (!b.ok) { setErr(bd.error || 'The brief could not be loaded.'); return }
       setData(bd)
+      if (asOf === todayIso()) reportAlerts(sid, bd.alerts ?? [])
       const rd = await r.json().catch(() => ({}))
       if (mine !== seq.current) return
       setItems(r.ok ? rd.items : [])
       // What the recent changes moved (also marked on the Gantt chart).
       fetch(`/api/schedules/${encodeURIComponent(sid)}/changes`).then(x => (x.ok ? x.json() : null)).then(d => { if (mine === seq.current) setImpact(d) }).catch(() => {})
     } catch { if (mine === seq.current) setErr('Network error. Check your connection and try again.') }
-  }, [sid, asOf, ranWhatIf])
+  }, [sid, asOf, ranWhatIf, reportAlerts])
   // A new project starts clean; a new date or what-if keeps the page on screen while it recalculates.
   useEffect(() => { setData(null); setItems([]); setImpact(null); setRanWhatIf(null); setWhatIf({ activity: '', days: '5' }); setMailed(''); setErr(''); setOpenCards({}); setTab('pm') }, [sid])
   useEffect(() => { load() }, [load])
