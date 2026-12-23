@@ -424,9 +424,8 @@ export async function costDataFromFile(fileName: string, content: Buffer): Promi
     return isP6Xml(text) ? p6XmlCostData(text) : ext === '.xml' ? mspCostData(text) : null
   }
   if (ext === '.csv') {
-    let s: string
-    try { s = new TextDecoder('utf-8', { fatal: true }).decode(content) } catch { s = content.toString('latin1') }
-    return sheetCostData([parseCsv(s)])
+    // Decoded like the importer does, so activity IDs match (UTF-16, Windows-1252).
+    return sheetCostData([parseCsv((await import('./text-decode')).decodeText(content))])
   }
   if (ext === '.xlsx' || ext === '.xlsm') {
     const ExcelJS = (await import('exceljs')).default

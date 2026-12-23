@@ -6,6 +6,7 @@ import { randomUUID as uuid } from 'crypto'
 import { ParsedSchedule, makeActivity, isoDatePrefix, addDaysIso, round2 } from './types'
 import { calendarFrom, isoAt, minutesOf, orderWbs, spanHours, spansOf, type Span } from './p6-common'
 import { mspResourceData } from './resources'
+import { exactLag, resourceCalendars, splitSpanDays, weekPeriods } from './msp-time'
 import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
 
 /** Field id of Text1, which exportMspXml (and many P6→MSP exports) use for the activity code. */
@@ -306,6 +307,11 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   const fileTimes: NonNullable<ParsedSchedule['fileTimes']> = {}
   const pendingLinks: { succUid: string; block: string }[] = []
   const deadlines: { a: Activity; date: string; at: string | null }[] = []
+  const weeks = weekPeriods(xml), resourceCals = resourceCalendars(xml)
+  /** Not-started manual tasks held at their date, and split tasks imported over their whole span. */
+  const manual: Activity[] = [], undatedManual: string[] = [], splits: string[] = []
+  /** Durations as MS Project has them, where the imported one differs (a percentage lag is a share of this one) */
+  const workMinutes = new Map<string, number>()
 
   for (const block of taskBlocks) {
     const own = stripBlocks(block, ['PredecessorLink', 'ExtendedAttribute', 'Baseline', 'TimephasedData'])
@@ -392,6 +398,14 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       ex.add({ severity: 'loss', entity: 'constraint', field: 'Task.ConstraintType', disposition: 'dropped', example: `${name} (${cCode})`, message: 'Unrecognized constraint type was ignored' })
     }
 
+    // A manually scheduled task stays where the scheduler put it, whatever its links say. Started and finished
+    // ones have actual dates; the others are held by a Start On or After constraint at that date.
+    const isManual = tagText(own, 'Manual') === '1' && !isSummary && status === 'not_started'
+    const heldAt = isManual ? isoDatePrefix(tagText(own, 'ManualStart')) || isoDatePrefix(tagText(own, 'Start')) : null
+    const holds = isManual && !constraintType && !!heldAt
+    if (holds) { constraintType = 'SNET'; constraintDate = heldAt }
+    if (isManual && !constraintType) undatedManual.push(name)
+
     let code = ''
     let loe = false
     for (const ea of allBlocks(block, 'ExtendedAttribute')) {
@@ -426,6 +440,20 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     }
 
     const isMilestone = tagText(own, 'Milestone') === '1'
+    let split: { minutes: number } | null = null
+    // A split task: more working time from start to finish than its duration. Its span keeps its dates and its successors'.
+    if (!isSummary && !isMilestone && !loe && !elapsedDuration && status === 'not_started' && duration > 0 && calendarId && calMap.has(calendarId)) {
+      const uids = [calendarId, ...(tagText(own, 'IgnoreResourceCalendar') === '1' ? [] : resourceCals.get(uid) ?? [])].filter(c => calMap.has(c))
+      const span = splitSpanDays(tagText(own, 'Start'), tagText(own, 'Finish'), mspDurationHours(tagText(own, 'Duration'), hpd), uids.map(c => ({ cal: calMap.get(c)!, week: weeks.get(c) })))
+      if (span && span.days > duration && !(remTxt && days(remTxt) !== duration)) {
+        if (span.clear) {
+          splits.push(`${name} (${duration} work days over ${span.days})`)
+          workMinutes.set(uid, minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)) ?? 0)
+          duration = span.days
+          split = span
+        } else ex.add({ severity: 'warning', entity: 'activity', field: 'Task.Finish', disposition: 'converted', example: `${name} (${duration} work days, ${span.days} from start to finish)`, message: 'The task finishes about a day later in MS Project than its duration gives (a short split, or a day off not in the file); the duration was kept' })
+      }
+    }
     // Start vs finish milestone (P6 TT_Mile / TT_FinMile) from its time of day: at or before the
     // calendar's first working time, or as work resumes after a break = start milestone; at or after its
     // last, or as work breaks off = finish milestone.
@@ -445,10 +473,10 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       name,
       wbs: isSummary ? ownWbs : parentWbs || ownWbs,
       duration,
-      remainingDuration: remTxt ? (elapsedDuration ? Math.min(duration, Math.round((mspDurationHours(remTxt, 24) / 24 * 5) / 7)) : days(remTxt)) : status === 'complete' ? 0 : duration,
+      remainingDuration: split ? duration : remTxt ? (elapsedDuration ? Math.min(duration, Math.round((mspDurationHours(remTxt, 24) / 24 * 5) / 7)) : days(remTxt)) : status === 'complete' ? 0 : duration,
       // An elapsed duration is approximated in work days above, so it has no exact minutes.
-      durationMinutes: elapsedDuration ? null : minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)),
-      remainingMinutes: elapsedDuration ? null : remTxt ? minutesOf(mspDurationHours(remTxt, hpd)) : status === 'complete' ? 0 : minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)),
+      durationMinutes: split ? split.minutes : elapsedDuration ? null : minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)),
+      remainingMinutes: split ? split.minutes : elapsedDuration ? null : remTxt ? minutesOf(mspDurationHours(remTxt, hpd)) : status === 'complete' ? 0 : minutesOf(mspDurationHours(tagText(own, 'Duration'), hpd)),
       percentComplete: pct,
       earlyStart: isoDatePrefix(tagText(own, 'EarlyStart')) || isoDatePrefix(tagText(own, 'Start')),
       earlyFinish: isoDatePrefix(tagText(own, 'EarlyFinish')) || isoDatePrefix(tagText(own, 'Finish')),
@@ -469,7 +497,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       calendarId,
       constraintType,
       constraintDate: constraintType ? constraintDate : null,
-      constraintAt: constraintType ? isoAt(tagText(own, 'ConstraintDate')) : null,
+      constraintAt: holds ? isoAt(tagText(own, 'ManualStart')) || isoAt(tagText(own, 'Start')) : constraintType ? isoAt(tagText(own, 'ConstraintDate')) : null,
       wbsId: isSummary ? (wbsNodes.at(-1)?.id === uid ? uid : null) : level > 0 ? [...summaryUidStack].reverse().find(Boolean) ?? null : null,
       sourceId: uid,
     })
@@ -478,6 +506,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       lateStart: isoAt(tagText(own, 'LateStart')), lateFinish: isoAt(tagText(own, 'LateFinish')), totalFloat: tf,
     }
     activities.push(a)
+    if (holds) manual.push(a)
     if (deadline && !isSummary) deadlines.push({ a, date: deadline, at: isoAt(tagText(own, 'Deadline')) })
     byUid.set(uid, a)
     hpdByUid.set(uid, hpd)
@@ -488,7 +517,12 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   // inserted or deleted. Say so: comparing two updates then matches by row, not by task.
   if (idKeyed > 0) ex.add({ severity: 'warning', entity: 'activity', field: 'Task.ID', disposition: 'defaulted', count: idKeyed, message: 'Tasks without a code of their own are identified by their MS Project row number. When rows are renumbered between updates, RunF9 keeps each task on its earlier ID using the Unique ID in the file' })
   if (inactive > 0) warnings.push(`${inactive} inactive task${inactive === 1 ? ' was' : 's were'} left out (MS Project does not schedule inactive tasks)`)
+  if (splits.length) {
+    warnings.push(`${splits.length} split task${splits.length === 1 ? ' was' : 's were'} imported as one task over the whole span, so ${splits.length === 1 ? 'its dates and its' : 'their dates and their'} successors hold: ${splits.slice(0, 5).join(', ')}${splits.length > 5 ? ', …' : ''}`)
+    ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Split tasks', disposition: 'converted', count: splits.length, examples: splits, message: 'The task has more working time between its start and finish than its duration (a split, or time off not in the file). It was imported with the whole span as its duration' })
+  }
   const relationships: Relationship[] = []
+  const convertedLags: string[] = []
   let summaryLinks = 0
   for (const { succUid, block } of pendingLinks) {
     const predUid = tagText(block, 'PredecessorUID')
@@ -503,19 +537,17 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     const type = MSP_LINK_TYPES[tagText(block, 'Type')] ?? 'FS'
     const lagRaw = parseFloat(tagText(block, 'LinkLag') || '0') || 0
     const fmt = tagText(block, 'LagFormat')
-    let lag: number
-    let exactLag: Pick<Relationship, 'lagMinutes' | 'lagCalendar'> = {}
-    if (fmt === '19' || fmt === '20') {
-      // percentage lag: LinkLag is percent × 10 of the predecessor duration
-      lag = round2((lagRaw / 1000) * pred.duration)
-      ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LagFormat (percent)', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Percentage lag converted to work days of the predecessor duration' })
-    } else if (ELAPSED_FORMATS.has(fmt)) {
-      // elapsed units: LinkLag is in tenths of minutes of wall-clock time, counted around the clock
-      lag = round2(lagRaw / 600 / 24)
-      exactLag = { lagMinutes: Math.round(lagRaw / 10), lagCalendar: '24h' }
-    } else {
-      lag = round2(lagRaw / (600 * (hpdByUid.get(succUid) ?? defaultHpd)))
-      exactLag = { lagMinutes: Math.round(lagRaw / 10) }
+    /** The lag after `p`: elapsed lags run around the clock, percentage lags are a share of the predecessor's duration. */
+    const lagAfter = (p: Activity): Pick<Relationship, 'lag' | 'lagMinutes' | 'lagCalendar'> => {
+      const predHpd = (p.calendarId ? calMap.get(p.calendarId)?.hoursPerDay : undefined) ?? defaultHpd
+      const c = lagRaw ? exactLag(lagRaw, fmt, ELAPSED_FORMATS.has(fmt), workMinutes.get(p.sourceId ?? '') ?? p.durationMinutes ?? Math.round(p.duration * predHpd * 60), predHpd) : null
+      if (!c) return { lag: round2(lagRaw / (600 * (hpdByUid.get(succUid) ?? defaultHpd))), lagMinutes: Math.round(lagRaw / 10) }
+      if (c.percent) {
+        const link = `${p.activityId} -> ${succ.activityId}: ${c.percent}`
+        convertedLags.push(link)
+        ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink.LagFormat (percent)', disposition: 'converted', example: link, message: 'Percentage lag converted to a fixed lag, that share of the predecessor\'s duration' })
+      }
+      return { lag: c.lag, lagMinutes: c.minutes, ...(c.elapsed ? { lagCalendar: '24h' as const } : {}) }
     }
     // A link on a summary task applies to the work under it (summaries themselves are not scheduled).
     const leaves = (uid: string, a: Activity) => (a.activityType === 'summary' ? (workUnder.get(uid) ?? []).map(u => byUid.get(u)).filter((x): x is Activity => !!x && x.activityType !== 'summary') : [a])
@@ -529,8 +561,32 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       summaryLinks++
       ex.add({ severity: 'warning', entity: 'relationship', field: 'PredecessorLink (summary task)', disposition: 'converted', example: `${pred.activityId} -> ${succ.activityId}`, message: 'Link on a summary task applied to each work task under it' })
     }
-    for (const p of preds) for (const q of succs) if (p !== q) relationships.push({ id: uuid(), scheduleId, predecessorId: p.id, successorId: q.id, type, lag, ...exactLag })
+    for (const p of preds) {
+      const lag = lagAfter(p)
+      for (const q of succs) if (p !== q) relationships.push({ id: uuid(), scheduleId, predecessorId: p.id, successorId: q.id, type, ...lag })
+    }
   }
+  if (convertedLags.length) warnings.push(`${convertedLags.length} percentage lag${convertedLags.length === 1 ? ' was' : 's were'} converted to a fixed lag: ${convertedLags.slice(0, 5).join('; ')}${convertedLags.length > 5 ? '; …' : ''}`)
+  if (manual.length) {
+    // MS Project lets a manual task start before its links allow. A start constraint cannot do that, so say which.
+    const byId = new Map(activities.map(a => [a.id, a]))
+    const held = new Set(manual.map(a => a.id))
+    const early = new Set<string>()
+    for (const r of relationships) {
+      if (!held.has(r.successorId) || r.lag < 0) continue
+      const p = byId.get(r.predecessorId)!, q = byId.get(r.successorId)!
+      const bound = r.type === 'FS' ? p.actualFinish ?? p.earlyFinish : r.type === 'SS' ? p.actualStart ?? p.earlyStart : null
+      if (bound && q.constraintDate && bound > q.constraintDate) early.add(q.activityId)
+    }
+    const names = (list: string[]) => `${list.slice(0, 5).join(', ')}${list.length > 5 ? ', …' : ''}`
+    warnings.push(`${manual.length} manually scheduled task${manual.length === 1 ? ' was' : 's were'} given a Start On or After constraint at the date set in MS Project: ${names(manual.map(a => a.name))}`)
+    ex.add({ severity: 'warning', entity: 'constraint', field: 'Task.Manual', disposition: 'converted', count: manual.length, examples: manual.map(a => `${a.activityId} ${a.name}`), message: 'Manually scheduled task: held at its date by a Start On or After constraint' })
+    if (early.size) {
+      warnings.push(`${early.size} of them start${early.size === 1 ? 's' : ''} before ${early.size === 1 ? 'its' : 'their'} logic allows in MS Project (${names([...early])}). RunF9 follows the logic, so ${early.size === 1 ? 'it moves' : 'they move'} later.`)
+      ex.add({ severity: 'warning', entity: 'activity', field: 'Task.Manual (before its logic)', disposition: 'converted', count: early.size, examples: [...early], message: 'The task starts before its predecessors allow, which MS Project permits for manual tasks; RunF9 follows the logic' })
+    }
+  }
+  if (undatedManual.length) ex.add({ severity: 'warning', entity: 'activity', field: 'Task.Manual (no date)', disposition: 'dropped', count: undatedManual.length, examples: undatedManual, message: 'Manually scheduled task without a date: it is scheduled from its logic' })
   if (summaryLinks > 0) warnings.push(`${summaryLinks} link${summaryLinks === 1 ? '' : 's'} on summary tasks ${summaryLinks === 1 ? 'was' : 'were'} applied to the work tasks under them`)
 
   // Deadlines: an end activity's (nothing follows it) is the project's required finish (RunF9's own
