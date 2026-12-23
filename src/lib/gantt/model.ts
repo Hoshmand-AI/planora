@@ -25,7 +25,7 @@ export interface WbsNode { id: string; code: string; name: string; parentId: str
 
 export type Progress = 'not_started' | 'in_progress' | 'complete'
 /** Progress comes from recorded actuals only, never from planned dates relative to today. */
-export const progressOf = (a: Pick<GanttActivity, 'actualStart' | 'actualFinish'>): Progress => (a.actualFinish ? 'complete' : a.actualStart ? 'in_progress' : 'not_started')
+export const progressOf = (a: Pick<GanttActivity, 'actualStart' | 'actualFinish'> & { status?: string }): Progress => (a.actualFinish || a.status === 'complete' ? 'complete' : a.actualStart ? 'in_progress' : 'not_started')
 export const startOf = (a: GanttActivity) => a.actualStart || a.earlyStart
 export const finishOf = (a: GanttActivity) => a.actualFinish || a.earlyFinish || a.actualStart || a.earlyStart
 export const isMilestone = (a: GanttActivity) => a.activityType === 'milestone' || a.duration === 0
@@ -52,6 +52,13 @@ export const FILTERS: { id: Filter; label: string; test: (a: GanttActivity) => b
   { id: 'near', label: 'Near-critical', test: a => !a.isCritical && progressOf(a) !== 'complete' && a.totalFloat != null && a.totalFloat <= NEAR_FLOAT },
   { id: 'active', label: 'In progress', test: a => progressOf(a) === 'in_progress' },
 ]
+
+/**
+ * The activities a DCMA check shows: those it names, and for the checks on relationships (leads, lags, types) both ends of
+ * every link found, or the link could not be seen. The list of links is cut in very long schedules; the check's own is not.
+ */
+export const checkCodes = (offenders: readonly string[], links?: readonly { from: string; to: string }[]): string[] =>
+  [...new Set([...offenders, ...(links ?? []).flatMap(l => [l.from, l.to])])]
 
 /* ─── Date window ─────────────────────────────── */
 

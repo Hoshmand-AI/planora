@@ -19,7 +19,7 @@ const PILL: Record<Status, string> = {
 const FORECAST = '#4A82D6', TARGET = '#5C5C5C', DATA_DATE = '#2B63C1'
 
 const day = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86_400_000
-const plural = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
+const plural = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'day' : 'days'}`
 
 export function FinishHero({ status, position: p, projectStart, dataDate, reason, note, withEdits, action }: {
   status: Status

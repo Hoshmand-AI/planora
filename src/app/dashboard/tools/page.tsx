@@ -29,7 +29,7 @@ export default function ToolsPage() {
         canEdit={can('schedule.write')} editsCount={Number((metrics as Record<string, unknown> | null)?.editsCount ?? 0)}
         version={selectedSchedule.version} classification={selectedSchedule.classification ?? null}
         origin={selectedSchedule.uploadOrigin ?? null} historyOverride={selectedSchedule.historyOverride ?? false}
-        dataDate={selectedSchedule.dataDate?.slice(0, 10) ?? null} dataDateOpen={!selectedSchedule.dataDate || !!selectedSchedule.dataDateEntered}
+        dataDate={selectedSchedule.dataDate?.slice(0, 10) ?? null} options={selectedSchedule.options ?? null} sourceType={selectedSchedule.sourceType} dataDateOpen={!selectedSchedule.dataDate || !!selectedSchedule.dataDateEntered}
         onCompared={() => { if (!isSampleKey(selectedSchedule.projectKey)) void postJson('/api/help', { action: 'compare_seen' }) }}
         onChanged={() => { refreshSchedules(); refreshMetrics() }} />
     </div>

@@ -50,7 +50,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
   /** The file is a P6 export that was cut off: it can still be imported, with what is missing said first */
   const [cutOff, setCutOff] = useState(false)
   const [questions, setQuestions] = useState<Questions | null>(null)
-  const [done, setDone] = useState<{ scheduleId: string; version: string; summary: Summary | null } | null>(null)
+  const [done, setDone] = useState<{ scheduleId: string; version: string; summary: Summary | null; /** The file is the one of an upload RunF9 already has: nothing was imported */ duplicate?: string } | null>(null)
   const pending = useRef<{ form: FormData; sha256: string | null; before: string[] | null; fileName: string } | null>(null)
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
@@ -70,12 +70,12 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
       setError('The connection was lost, so RunF9 cannot tell whether the upload finished. It may still be saving: look at your projects in a minute. Sending the same file again will not add it twice.')
       return
     }
-    const d = r.data as { error?: string; code?: string; needsAnswer?: boolean; questions?: Questions; schedule?: { id: string; version: string }; summary?: Summary }
+    const d = r.data as { error?: string; code?: string; needsAnswer?: boolean; questions?: Questions; schedule?: { id: string; version: string }; summary?: Summary; duplicate?: boolean; warning?: string }
     if (r.status >= 400 || (!d.needsAnswer && !d.schedule)) { setError(d.error || 'The upload did not finish, and nothing was saved. Try again.'); setCutOff(d.code === 'xer_cut_off'); return }
     if (d.needsAnswer) { setQuestions(d.questions ?? {}); return }
     await onUploaded(d.schedule!.id, open.current)
     setQuestions(null)
-    setDone({ scheduleId: d.schedule!.id, version: d.schedule!.version, summary: d.summary ?? null })
+    setDone({ scheduleId: d.schedule!.id, version: d.schedule!.version, summary: d.duplicate ? null : d.summary ?? null, ...(d.duplicate ? { duplicate: d.warning ?? 'RunF9 already has this file, so no new update was created.' } : {}) })
   }
   const attempt = async (work: () => Promise<void>) => {
     setError(''); setCutOff(false); setPhase({ step: 'preparing' })
@@ -123,13 +123,13 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
   const s = done?.summary
   return (
     <>
+      {/* Mobile drag handle */}
+      <div className="md:hidden w-10 h-1 bg-warm-300 rounded-full mx-auto mb-4 -mt-2" />
+
       <div className="flex items-center justify-between mb-5">
-        <h2 id="upload-dialog-h" className="text-heading font-semibold text-ink">{questions && !done ? 'Before it is imported' : target ? 'Upload a schedule update' : 'Upload a schedule'}</h2>
+        <h2 id="upload-dialog-h" className="text-heading font-semibold text-ink">{done ? (done.duplicate ? 'RunF9 already has this file' : 'Schedule imported') : questions ? 'Before it is imported' : target ? 'Upload a schedule update' : 'Upload a schedule'}</h2>
         <button type="button" onClick={onClose} aria-label="Close" className="text-warm-600 hover:text-ink"><X size={18} /></button>
       </div>
-
-      {/* Mobile drag handle */}
-      <div className="md:hidden w-10 h-1 bg-warm-300 rounded-full mx-auto mb-5 -mt-1" />
 
       {error && <div role="alert" className="bg-status-at-risk-bg border-l-2 border-status-at-risk text-status-at-risk text-body px-3 py-2 rounded-md mb-4">{error}</div>}
       {cutOff && !busy && (
@@ -149,7 +149,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
               {s.marking && <div className="font-medium text-ink">{s.marking.note}</div>}
               {s.warnings.slice(0, 4).map((w, i) => <div key={i} className="text-warm-500">· {w}</div>)}
             </div>
-          ) : <p role="status" className="text-body text-warm-700">The connection dropped, but the upload finished. It is open behind this window.</p>}
+          ) : <p role="status" className="text-body text-warm-700">{done.duplicate ? `${done.duplicate} It is open behind this window.` : 'The connection dropped, but the upload finished. It is open behind this window.'}</p>}
           {s?.importExceptions && (
             <div className="bg-warm-100 border border-warm-200 rounded-lg p-4 max-h-[40vh] overflow-y-auto">
               <ImportExceptions report={s.importExceptions} />

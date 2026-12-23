@@ -3,6 +3,7 @@ import type { Plan, Schedule } from '@/lib/db'
 import type { Answer, AnswerValue } from './types'
 import { generateSchedule } from './generator'
 import { DC_SAMPLE_KEY } from './sample-key'
+import { recoveryPlan } from './recovery'
 import { buildPortfolio, latestUpdates, planRow, scheduleRow } from './portfolio'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 
@@ -41,6 +42,17 @@ describe('portfolio', () => {
     expect(r.gapDays).toBeGreaterThan(0)
     expect(r.alerts.map(x => x.code)).toEqual(expect.arrayContaining(['late', 'review_none', 'unpublished']))
     expect(r.alerts.find(x => x.code === 'late')!.text).toMatch(/06\/30\/2028/)
+  })
+  it('points to recovery options only when the plan has them, not for a date entered on the Overview alone', () => {
+    const a = { ...answers(), 'project.required_finish': k('2028-06-30') }
+    const own = planRow(plan({ answers: a, generated: generateSchedule({ answers: a, today: '2026-09-30' }) }), TODAY)
+    expect(own.alerts.find(x => x.code === 'late')!.text).toMatch(/Recovery options are on the plan\.$/)
+    const g = generateSchedule({ answers: answers(), today: '2026-09-30' })
+    const entered = planRow(plan({ generated: g, scheduleId: 's1' }), TODAY, {}, sched({ sourceType: 'generated', planId: 'p1', requiredFinish: '2027-01-01' }))
+    expect(recoveryPlan(g, answers(), null)).toBeNull()
+    const late = entered.alerts.find(x => x.code === 'late')!.text
+    expect(late).toContain('after the required 01/01/2027.')
+    expect(late).not.toMatch(/recovery/i)
   })
   it('reads Postgres-style timestamps for staleness', () => {
     const fresh = planRow(plan({ updatedAt: 'Sun Oct 04 2026 07:00:00 GMT+0000 (Coordinated Universal Time)' }), TODAY)

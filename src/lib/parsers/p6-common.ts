@@ -157,6 +157,26 @@ export function outsideLinks(ctx: { ignored: boolean; lagCalendar: LagCalendar; 
     else say('unknown', 'Nothing in the file says when that work ends, so the work after them may show too early.')
   }
 }
+/**
+ * Relationships to work outside the imported project: they are not followed. The external late finish the file
+ * gives still limits float before them; without one float may be larger than in P6, and the upload says so.
+ */
+export function outgoingLinks(ctx: { ignored: boolean; notes: ImportNotes; ex: ExceptionCollector; field: string; disposition: 'dropped' | 'preserved_in_raw' }): (links: { from: Activity; to: string }[]) => void {
+  const { notes, ex, ignored } = ctx
+  return links => {
+    if (!links.length) return
+    ex.add({ severity: 'warning', entity: 'relationship', field: ctx.field, disposition: ctx.disposition, count: links.length, examples: links.map(l => `${l.from.activityId} -> ${l.to}`),
+      message: ignored ? "Relationships to other projects are left out, as the file's scheduling options say" : 'Relationships to work in other projects are not followed; the activity\'s external late finish is used when the file gives one' })
+    for (const { from, to } of links) {
+      // Finished work has no float to overstate.
+      if (from.status === 'complete') continue
+      const id = `${from.activityId} → ${to}`
+      if (ignored) notes.add('content', 'outgoing-ignored', id, (n, eg) => `${plural(n, 'relationship')} to other projects ${n === 1 ? 'is' : 'are'} left out, as the file's scheduling options say (${eg}).`)
+      else if (from.externalLateFinish) notes.add('dates', 'outgoing-file', id, (n, eg) => `${plural(n, 'relationship leads', 'relationships lead')} to work in other projects (${eg}). The work before them is limited by the external late finish in the file.`)
+      else notes.add('dates', 'outgoing-open', id, (n, eg) => `${plural(n, 'relationship leads', 'relationships lead')} to work in other projects (${eg}). ${n === 1 ? 'It is' : 'They are'} not followed and the file gives no external late finish, so float before ${n === 1 ? 'it' : 'them'} can be larger than in P6.`)
+    }
+  }
+}
 export const outsideLinkNote = (ignored: boolean) => (ignored ? "Relationships from other projects are left out, as the file's scheduling options say" : 'Relationship from an activity outside the imported project; the date it gives is used instead of the link')
 
 /* ─── constraints ───────────────────────────────────────── */
@@ -231,4 +251,4 @@ export class ImportNotes {
     }))
   }
 }
-export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`

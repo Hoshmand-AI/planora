@@ -1,9 +1,13 @@
 // The Gantt chart's data: the WBS tree, roll-ups, search, windows, sorting, columns, address and virtual rows.
 import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { GanttChart } from '@/components/gantt/GanttChart'
+import { RowMeta } from '@/components/gantt/RowMeta'
 import type { Activity } from '@/lib/db'
 import { lookaheadRows } from '@/lib/export/analysis-xlsx'
-import { cleanColumns, comparator, COLUMN, finishVariance, layoutColumns, MIN_CHART } from './columns'
-import { activitiesByCode, buildGroups, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
+import { cleanColumns, comparator, COLUMN, days2, finishVariance, layoutColumns, MIN_CHART } from './columns'
+import { activitiesByCode, buildGroups, checkCodes, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
 import { DEFAULT_VIEW, ganttHref, readView, writeView } from './view'
 
 const act = (id: string, o: Partial<GanttActivity> = {}): GanttActivity => ({
@@ -175,5 +179,46 @@ describe('activities without a row', () => {
     const task = act('LOE1')
     expect(activitiesByCode([task, loe]).get('loe1')).toBe(task)
     expect(activitiesByCode([loe, task]).get('loe1')).toBe(task)
+  })
+})
+
+describe('what a check shows on the chart', () => {
+  // Health lists links; the chart got one activity of each, so the link it was opened for could not be seen.
+  it('has both ends of every link, once each, and what the check names beyond the listed links', () => {
+    expect(checkCodes(['B', 'Z'], [{ from: 'A', to: 'B' }, { from: 'B', to: 'C' }])).toEqual(['B', 'Z', 'A', 'C'])
+    expect(checkCodes(['B', 'B'])).toEqual(['B'])
+  })
+})
+
+describe('part-day values', () => {
+  it('days read to two decimals, as in the details, without noise', () => {
+    const text = (id: 'float' | 'dur', over: Partial<GanttActivity>) => COLUMN.get(id)!.text(act('A', over), () => '')
+    expect(text('float', { totalFloat: 1.38 })).toBe('1.38d')
+    expect(text('float', { totalFloat: 8.91 - 12.79 })).toBe('-3.88d')
+    expect(text('float', { totalFloat: 3 })).toBe('3d')
+    expect(days2(-0.001)).toBe(0)
+  })
+  it('the float under a name never shrinks; the ID and dates do', () => {
+    const html = renderToStaticMarkup(createElement(RowMeta, { id: 'ACT-00020', dot: '', dates: '01/05/2026 to 01/20/2026', float: 1049.75 }))
+    expect(html).toMatch(/<span data-float="true" class="flex-shrink-0 "> · float 1049\.75d<\/span>/)
+    expect(html).toMatch(/class="min-w-0 overflow-hidden text-ellipsis"[^>]*>ACT-00020</)
+  })
+  it('day columns hold a four-digit float with two decimals (60 px at the chart’s text size)', () => {
+    for (const id of ['float', 'dur', 'rem', 'free'] as const) expect(COLUMN.get(id)!.width - 4).toBeGreaterThanOrEqual(58)
+    expect(COLUMN.get('float')!.width - 4).toBeGreaterThanOrEqual(60)
+  })
+})
+
+describe('group rows', () => {
+  it('large counts have a thousands separator', () => {
+    const wbs = [{ id: 'g', code: 'G', name: 'Area', parentId: null, seq: 0 }]
+    const acts = Array.from({ length: 1000 }, (_, i) => act(`A${i}`, { wbsId: 'g', isCritical: true }))
+    const html = (match: (a: GanttActivity) => boolean) => renderToStaticMarkup(createElement(GanttChart, {
+      rows: [{ kind: 'group', key: 'g', group: buildGroups(acts, { by: 'wbs', nodes: wbs, keep: match, compare })[0], open: false }], span: null, dataDate: null, zoom: 1, columns: [], onDropped: () => {}, sort: null, onSort: () => {},
+      selected: null, onSelect: () => {}, onToggle: () => {}, marks: new Map(), links: [], calendar: () => '', heading: '', empty: '', detail: null,
+    }))
+    expect(html(all)).toMatch(/> 1,000</)
+    expect(html(all)).toMatch(/1,000 critical/)
+    expect(html(a => a.activityId === 'A1')).toMatch(/1 of 1,000/)
   })
 })

@@ -5,7 +5,7 @@ import type { AuthContext } from '@/lib/auth'
 import { checkInputs } from '@/lib/analysis/input-checks'
 import { analyzableFromDb } from '@/lib/planning/service'
 import { DC_SAMPLE_KEY, isSampleKey } from '@/lib/planning/sample-key'
-import { firstSteps, type HelpState, type Step } from '@/lib/help-state'
+import { exportStep, firstSteps, type HelpState, type Step } from '@/lib/help-state'
 import { hasSentFeedback } from './feedback'
 
 export async function loadHelpState(userId: string): Promise<{ state: HelpState; joinedAt: string | null }> {
@@ -34,13 +34,15 @@ export async function loadFirstSteps(auth: Pick<AuthContext, 'orgId' | 'userId'>
   if (!first || (first.id !== s.id && !(s.projectKey && first.project_key === s.projectKey && (first.workspace_id ?? null) === (s.workspaceId ?? null)))) return null
 
   const series = s.projectKey ? await getScheduleSeries(auth.orgId, s.projectKey, s.workspaceId ?? null) : [s]
+  const back = exportStep(s.sourceType)
   const [activities, links, answers, exported, feedback] = await Promise.all([
     getActivities(s.id), getRelationships(s.id), getDataQuestionResponses(s.id),
-    query(`SELECT 1 FROM audit_events WHERE org_id=$1 AND actor_id=$2 AND action='schedule.export' AND target_id = ANY($3::text[]) AND detail->>'format' IN ('xer', 'xlsx-p6') LIMIT 1`, [auth.orgId, auth.userId, series.map(x => x.id)]),
+    query(`SELECT 1 FROM audit_events WHERE org_id=$1 AND actor_id=$2 AND action='schedule.export' AND target_id = ANY($3::text[]) AND ($4::text[] IS NULL OR detail->>'format' = ANY($4::text[])) LIMIT 1`, [auth.orgId, auth.userId, series.map(x => x.id), back.formats]),
     hasSentFeedback(auth.orgId, auth.userId),
   ])
   const answered = new Set(answers.map(a => a.questionId))
   const steps = firstSteps({
+    exportTo: back.to,
     questionsLeft: checkInputs(analyzableFromDb(s, activities, links)).filter(q => !answered.has(q.id)).length,
     checksSeen: !!state.checksSeen || answers.some(a => a.questionId.startsWith('dcma:')),
     uploads: series.length, compared: !!state.compareSeen, exported: (exported.rowCount ?? 0) > 0, feedback,

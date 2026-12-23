@@ -12,7 +12,7 @@ import { GanttChart, type GanttHandle, type Mark } from '@/components/gantt/Gant
 import { GanttToolbar, type Scope } from '@/components/gantt/GanttToolbar'
 import { useGanttView } from '@/components/gantt/useGanttView'
 import { cleanColumns, comparator, DEFAULT_COLUMNS, type ColumnId, type SortKey } from '@/lib/gantt/columns'
-import { activitiesByCode, at, buildGroups, DAY, depthOf, FILTERS, finishOf, flatten, hasRow, inWindow, pathTo, progressOf, searchTest, startOf, wbsPaths, windowOf, type Filter, type GanttActivity, type GanttLink, type Group, type Row, type WbsNode } from '@/lib/gantt/model'
+import { activitiesByCode, at, buildGroups, checkCodes, DAY, depthOf, FILTERS, finishOf, flatten, hasRow, inWindow, pathTo, progressOf, searchTest, startOf, wbsPaths, windowOf, type Filter, type GanttActivity, type GanttLink, type Group, type Row, type WbsNode } from '@/lib/gantt/model'
 import { drivingChain } from '@/lib/planning/driving'
 import { expandSchedule } from '@/lib/schedule-compact'
 
@@ -75,7 +75,7 @@ function Timeline() {
     setCheck(undefined)
     fetch(`/api/schedules/${sid}/quality`).then(r => (r.ok ? r.json() : null)).then(d => {
       const c = d?.dcma?.checks?.find((x: { id: number }) => x.id === view.check)
-      if (live) setCheck(c ? { id: c.id, name: c.name, codes: c.offenders } : null)
+      if (live) setCheck(c ? { id: c.id, name: c.name, codes: checkCodes(c.offenders, d.offendingLinks?.[c.id]) } : null)
     }).catch(() => { if (live) setCheck(null) })
     return () => { live = false }
   }, [sid, view.check])
@@ -138,8 +138,8 @@ function Timeline() {
     if (windowDates) return { lo: at(windowDates.from), hi: at(windowDates.to) + DAY }
     let lo = Infinity, hi = -Infinity
     for (const a of work) for (const d of [startOf(a), finishOf(a)]) if (d) { const t = at(d); if (t < lo) lo = t; if (t > hi) hi = t }
-    // Room on the right, so the finish milestone and its label sit inside the chart and not against its edge.
-    return hi >= lo ? { lo, hi: hi + DAY + (hi - lo) * 0.04 } : null
+    // Room at both ends, so the first and the last milestone sit inside the chart and are not cut by its edge.
+    return hi >= lo ? { lo: lo - (hi - lo) * 0.02, hi: hi + DAY + (hi - lo) * 0.04 } : null
   }, [work, windowDates])
   const drawn = useMemo(() => (chain ? chain.links as GanttLink[] : current ? [...(into.get(current.id) ?? []), ...(from.get(current.id) ?? [])] : []), [chain, current, into, from])
 
@@ -173,13 +173,14 @@ function Timeline() {
     requestAnimationFrame(() => chart.current?.show(p.id, p.focus))
     // `asked` is not read: it says that something asked for a row, even one already in the list.
   }, [rows, groups, data, open, asked])
-  // An activity named in the address is brought into view once, when the schedule arrives.
+  // An activity named in the address is brought into view once, when the schedule arrives. The window, filter and search in
+  // the address stay as they are, so a link and a reload show what was on screen: the details open even when they hide its row.
   const arrived = useRef<string | null>(null)
   useEffect(() => {
     if (!data || arrived.current === data.id) return
     arrived.current = data.id
-    if (current) goTo(current.id)
-  }, [data, current, goTo])
+    if (current) seek(current.id)
+  }, [data, current, seek])
   const close = useCallback(() => {
     if (current) seek(current.id, true)
     set({ activity: '' })

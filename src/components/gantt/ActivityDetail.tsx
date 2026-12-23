@@ -8,10 +8,10 @@ import { useState } from 'react'
 import { Route, X } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
 import { finishOf, kindOf, progressOf, startOf, type GanttActivity, type GanttLink } from '@/lib/gantt/model'
-import { finishVariance } from '@/lib/gantt/columns'
+import { days2, finishVariance } from '@/lib/gantt/columns'
 
 const SHOWN = 30
-const n = (v: number, one: string) => `${v} ${one}${Math.abs(v) === 1 ? '' : 's'}`
+const n = (v: number, one: string) => `${days2(v)} ${one}${Math.abs(v) === 1 ? '' : 's'}`
 
 export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing, headingRef, onTrace, onOpen, onClose }: {
   a: GanttActivity
@@ -35,7 +35,7 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
     ['Start', `${fmtDate(startOf(a))}${a.actualStart ? ' (actual)' : ''}`],
     ['Finish', `${fmtDate(finishOf(a))}${a.actualFinish ? ' (actual)' : ''}`],
     ...(open && (a.lateStart || a.lateFinish) ? [['Late dates', `${fmtDate(a.lateStart)} to ${fmtDate(a.lateFinish)}`] as [string, string]] : []),
-    ['Duration', `${n(a.duration, 'work day')}${prog === 'in_progress' ? `, ${a.remainingDuration} left` : ''}`],
+    ['Duration', `${n(a.duration, 'work day')}${prog === 'in_progress' ? `, ${days2(a.remainingDuration)} left` : ''}`],
     ...(open ? [['Total float', a.totalFloat == null ? '—' : n(a.totalFloat, 'work day')], ['Free float', a.freeFloat == null ? '—' : n(a.freeFloat, 'work day')]] as [string, string][] : []),
     ...(calendar ? [['Calendar', calendar] as [string, string]] : []),
     ...(a.baselineFinish ? [['Baseline finish', `${fmtDate(a.baselineFinish)}${moved ? ` (${n(Math.abs(moved), 'day')} ${moved > 0 ? 'later' : 'earlier'} now)` : ''}`] as [string, string]] : []),
@@ -78,10 +78,10 @@ function Links({ title, links, end, byId, onOpen }: { title: string; links: Gant
           return (
             <li key={i}>
               <button type="button" data-compact onClick={() => onOpen(x.id)} className="flex min-h-[34px] w-full items-baseline gap-2 rounded px-1 py-1 text-left text-body hover:bg-warm-50">
-                <span className="w-[52px] flex-shrink-0 tabular-nums text-warm-600">{l.type}{l.lag ? ` ${l.lag > 0 ? '+' : ''}${l.lag}${l.lagCalendar === '24h' ? 'ed' : 'd'}` : ''}</span>
+                <span className="min-w-[68px] flex-shrink-0 whitespace-nowrap tabular-nums text-warm-600">{l.type}{l.lag ? ` ${l.lag > 0 ? '+' : ''}${days2(l.lag)}${l.lagCalendar === '24h' ? 'ed' : 'd'}` : ''}</span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-ink"><span className="tabular-nums text-warm-600">{x.activityId}</span> {x.name}</span>
-                  <span className="block text-caption tabular-nums text-warm-600">{kindOf(x) ? `${kindOf(x)}, ` : ''}{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? `, float ${x.totalFloat}d` : ''}{!l.driving && l.gap ? `, ${l.gap}d before it drives` : ''}</span>
+                  <span className="block text-caption tabular-nums text-warm-600">{kindOf(x) ? `${kindOf(x)}, ` : ''}{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? <>, <span className="whitespace-nowrap">float {days2(x.totalFloat)}d</span></> : ''}{!l.driving && l.gap ? <>, <span className="whitespace-nowrap">{days2(l.gap)}d before it drives</span></> : ''}</span>
                 </span>
                 {l.driving && <span className="flex-shrink-0 rounded-full bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">Driving</span>}
               </button>

@@ -50,7 +50,7 @@ const openItems = (r: PortfolioRow) => r.alerts.filter(a => a.severity !== 'info
 /** Project ID and Project are always the first two columns; the rest are in the reader's order. */
 const COLS: Record<Col, { label: string; num?: boolean }> = {
   projectId: { label: 'Project ID' }, name: { label: 'Project' }, status: { label: 'Status' }, open: { label: 'Open items' },
-  finish: { label: 'Forecast finish', num: true }, required: { label: 'Contract finish', num: true }, variance: { label: 'Variance', num: true },
+  finish: { label: 'Forecast finish', num: true }, required: { label: 'Required finish', num: true }, variance: { label: 'Variance', num: true },
   dataDate: { label: 'Data date', num: true }, start: { label: 'Start', num: true }, progress: { label: 'Complete', num: true }, uploads: { label: 'Uploads', num: true },
   addedBy: { label: 'Added by' }, addedAt: { label: 'Date added', num: true },
 }

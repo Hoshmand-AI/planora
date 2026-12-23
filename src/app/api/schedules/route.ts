@@ -124,7 +124,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
         // Whether the critical path could be determined at all, and why not (no logic, not calculated)
         criticalPath: criticalPathStatus({
           activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), calculated: !!data.cpm,
-          mustFinishBy: analysis.mustFinishBy, minFloat: analysis.minFloat,
+          mustFinishBy: analysis.mustFinishBy, minFloat: analysis.minFloat, criticalRule: schedule.options?.criticalRule,
         }),
         completedCount,
         inProgressCount: activities.filter(a => a.status === 'in_progress').length,

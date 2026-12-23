@@ -12,7 +12,7 @@ const REPORT_TYPES = [
   { id: 'executive_summary', icon: BarChart3,   title: 'Executive Schedule Summary',    desc: 'High-level narrative with status, variance, key findings, and recommendations.' },
   { id: 'critical_path',     icon: Activity,    title: 'Critical & Near-Critical Paths', desc: 'Driving activities, float consumption, path sequences, and near-critical analysis.' },
   { id: 'variance',          icon: FileText,    title: 'Baseline vs Current Variance',   desc: 'Milestone-by-milestone comparison with variance breakdown and cause categories.' },
-  { id: 'qa_qc',             icon: CheckCircle, title: 'Schedule QA/QC Audit',           desc: 'DCMA 14-point compliance check with logic issues and specific fixes.' },
+  { id: 'qa_qc',             icon: CheckCircle, title: 'Schedule QA/QC Audit',           desc: 'DCMA 14-point check with logic issues and specific fixes.' },
 ]
 
 type AiMode = 'cloud' | 'local' | 'offline'

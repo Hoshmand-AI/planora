@@ -18,14 +18,22 @@ export function hasUnread(updates: ProductUpdate[], state: HelpState, joinedAt: 
 }
 
 export type StepId = 'questions' | 'checks' | 'compare' | 'export' | 'feedback'
-export interface Step { id: StepId; done: boolean; note?: string; /** compare: there are two uploads to compare */ ready?: boolean }
+export interface Step { id: StepId; done: boolean; note?: string; /** compare: there are two uploads to compare */ ready?: boolean; /** export: the program the file came from (none for a spreadsheet or PDF) */ to?: 'P6' | 'Microsoft Project' }
 
-export function firstSteps(f: { questionsLeft: number; checksSeen: boolean; uploads: number; compared: boolean; exported: boolean; feedback: boolean }): Step[] {
+/** The program an upload came from, and the exports that take it back there; a spreadsheet or PDF can go to
+ * any, so every export counts (null; the original file is not logged as one). The monthly package holds the P6 file. */
+export function exportStep(source: string): { to?: Step['to']; formats: string[] | null } {
+  if (source === 'ms_xml') return { to: 'Microsoft Project', formats: ['xml'] }
+  if (source === 'p6_xer' || source === 'p6_xml') return { to: 'P6', formats: ['xer', 'xlsx-p6', 'xlsx-import', 'package'] }
+  return { formats: null }
+}
+
+export function firstSteps(f: { exportTo?: Step['to']; questionsLeft: number; checksSeen: boolean; uploads: number; compared: boolean; exported: boolean; feedback: boolean }): Step[] {
   return [
     { id: 'questions', done: f.questionsLeft === 0, ...(f.questionsLeft ? { note: `${f.questionsLeft} left` } : {}) },
     { id: 'checks', done: f.checksSeen },
     { id: 'compare', done: f.uploads >= 2 && f.compared, ready: f.uploads >= 2 },
-    { id: 'export', done: f.exported },
+    { id: 'export', done: f.exported, ...(f.exportTo ? { to: f.exportTo } : {}) },
     { id: 'feedback', done: f.feedback },
   ]
 }

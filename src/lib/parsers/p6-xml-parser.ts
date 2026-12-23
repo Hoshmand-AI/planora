@@ -16,7 +16,7 @@ import type { LagCalendar, ProgressMode, ScheduleOptions, WorkCalendar } from '@
 import type { EmbeddedBaseline } from '@/lib/analysis/baseline'
 import { randomUUID as uuid } from 'crypto'
 import { ParsedSchedule, ParseOptions, makeActivity, isoDatePrefix, round2 } from './types'
-import { calendarFrom, criticalRuleFrom, ImportNotes, isoAt, isoAtOrDay, lagCalendarFrom, lagCalendarOf, minutesOf, orderWbs, outsideLinkNote, outsideLinks, p6Constraint, plural, shiftHoursIfDifferent, SHIFT_HOURS_NOTE, spansOf, type Span } from './p6-common'
+import { calendarFrom, criticalRuleFrom, ImportNotes, isoAt, isoAtOrDay, lagCalendarFrom, lagCalendarOf, minutesOf, orderWbs, outgoingLinks, outsideLinkNote, outsideLinks, p6Constraint, plural, shiftHoursIfDifferent, SHIFT_HOURS_NOTE, spansOf, type Span } from './p6-common'
 import { ExceptionCollector, type ExceptionEntity, type ExceptionSeverity } from './exceptions'
 import { parseXmlTree, child, children, childText, XmlError, type XNode } from './xml-tree'
 import { p6XmlResourceData } from './resources'
@@ -397,7 +397,10 @@ export function parseP6Xml(content: string, scheduleId: string, opts: ParseOptio
   const elsewhere = new Map(projects.filter(p => p !== project).flatMap(p => children(p, 'Activity').map(a => [childText(a, 'ObjectId'), a] as const)))
   const allRels = [...children(root, 'Relationship'), ...projects.flatMap(p => children(p, 'Relationship'))]
   const outgoing = allRels.filter(r => byObjectId.has(childText(r, 'PredecessorActivityObjectId')) && !byObjectId.has(childText(r, 'SuccessorActivityObjectId')))
-  if (outgoing.length) ex.add({ severity: 'warning', entity: 'relationship', field: 'Relationship (to other projects)', disposition: 'dropped', count: outgoing.length, examples: outgoing.map(r => `${byObjectId.get(childText(r, 'PredecessorActivityObjectId'))!.activityId} -> ${childText(r, 'SuccessorActivityId') || childText(r, 'SuccessorActivityObjectId')}`), message: 'Relationships to work in other projects are not followed; the activity\'s external late finish is used when the file gives one' })
+  outgoingLinks({ ignored: ignoresOtherProjects, notes, ex, field: 'Relationship (to other projects)', disposition: 'dropped' })(outgoing.map(r => {
+    const to = childText(r, 'SuccessorActivityObjectId')
+    return { from: byObjectId.get(childText(r, 'PredecessorActivityObjectId'))!, to: childText(elsewhere.get(to), 'Id') || childText(r, 'SuccessorActivityId') || to }
+  }))
   const relNodes = [...children(project, 'Relationship'), ...children(root, 'Relationship')]
     .filter(r => byObjectId.has(childText(r, 'SuccessorActivityObjectId')))
   const relFields = new Map<string, number>()

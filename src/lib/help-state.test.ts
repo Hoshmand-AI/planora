@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { firstSteps, hasUnread, isProjectPath, updateKey, whereItGoes } from './help-state'
+import { exportStep, firstSteps, hasUnread, isProjectPath, updateKey, whereItGoes } from './help-state'
 
 const updates = [{ date: '2026-12-11', title: 'B' }, { date: '2026-12-11', title: 'A' }, { date: '2026-11-20', title: 'Old' }]
 
@@ -31,6 +31,19 @@ describe('first steps', () => {
     expect(at(1, true)).toMatchObject({ done: false, ready: false })
     expect(at(2, false)).toMatchObject({ done: false, ready: true })
     expect(at(2, true)).toMatchObject({ done: true })
+  })
+})
+
+describe('the export step fits the program the file came from', () => {
+  it('names it, and counts the format it reads', () => {
+    expect(exportStep('ms_xml')).toEqual({ to: 'Microsoft Project', formats: ['xml'] })
+    for (const s of ['p6_xer', 'p6_xml']) { expect(exportStep(s).to).toBe('P6'); expect(exportStep(s).formats).toEqual(expect.arrayContaining(['xer', 'xlsx-p6'])) }
+    // The monthly package holds the P6 file; a spreadsheet can go anywhere, so any export counts.
+    for (const s of ['p6_xer', 'p6_xml']) expect(exportStep(s).formats).toContain('package')
+    for (const s of ['csv', 'xlsx', 'pdf']) expect(exportStep(s)).toEqual({ formats: null })
+    const f = { questionsLeft: 0, checksSeen: true, uploads: 1, compared: false, exported: false, feedback: false }
+    expect(firstSteps({ ...f, exportTo: 'Microsoft Project' }).find(s => s.id === 'export')).toEqual({ id: 'export', done: false, to: 'Microsoft Project' })
+    expect(firstSteps(f).find(s => s.id === 'export')).toEqual({ id: 'export', done: false })
   })
 })
 

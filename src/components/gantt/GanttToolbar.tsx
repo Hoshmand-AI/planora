@@ -42,13 +42,13 @@ export function GanttToolbar({ searchRef, view, set, filters, counts, levels, co
           {filters.map(f => (
             <button key={f.id} type="button" aria-pressed={view.filter === f.id} onClick={() => set({ filter: f.id })} className={chip(view.filter === f.id)}>
               {/* A filter chip, not a tab: the one that is on carries a check. */}
-              {view.filter === f.id && <Check size={14} aria-hidden="true" />}{f.label} <span className={`tabular-nums font-medium ${view.filter === f.id ? 'text-accent-700' : 'text-warm-600'}`}>{counts[f.id] ?? 0}</span>
+              {view.filter === f.id && <Check size={14} aria-hidden="true" />}{f.label} <span className={`tabular-nums font-medium ${view.filter === f.id ? 'text-accent-700' : 'text-warm-600'}`}>{(counts[f.id] ?? 0).toLocaleString()}</span>
             </button>
           ))}
         </div>
         {/* The controls wrap as one, so a narrow window has two tidy rows and not one stray button. */}
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full md:ml-auto">
-        <label className="relative w-full sm:w-60">
+        <label className="relative w-full sm:w-60 md:max-lg:w-[272px]">
           <span className="sr-only">Find an activity or WBS</span>
           <Search size={15} aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-warm-500" />
           <input ref={searchRef} value={view.query} onChange={e => set({ query: e.target.value })} onKeyDown={e => { if (e.key === 'Escape' && view.query) { e.preventDefault(); set({ query: '' }) } }} placeholder="Find an activity or WBS"
@@ -120,7 +120,7 @@ export function GanttToolbar({ searchRef, view, set, filters, counts, levels, co
       {scope && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-body text-warm-700">
           <span className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-accent-500 bg-accent-100 py-1 pl-3 pr-1 font-semibold text-accent-700">
-            <span>{scope.label} <span className="font-medium tabular-nums">{scope.count}</span></span>
+            <span>{scope.label} <span className="font-medium tabular-nums">{scope.count.toLocaleString()}</span></span>
             <button type="button" data-compact onClick={scope.onClear} aria-label={`Clear: ${scope.label}`} className="grid h-7 w-7 place-items-center rounded-lg hover:bg-white"><X size={14} aria-hidden="true" /></button>
           </span>
         </div>

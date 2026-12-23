@@ -6,6 +6,7 @@ import type { Plan, Schedule } from '@/lib/db'
 import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
 import { planFinish } from './published'
+import { hasRecovery } from './recovery'
 import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
 import { fmtDates } from '@/lib/format'
 import { PLAN_SAMPLE_NAME, isSampleKey } from './sample-key'
@@ -103,8 +104,10 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
   if (!g) {
     alerts.push({ code: 'not_generated', severity: 'info', text: `Interview ${elic.readiness}% complete; no schedule generated yet.` })
   } else {
-    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.separate && pos.measured ? `${measuredName(pos.measured)} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
-    else if (pos?.lastAfterRequired) alerts.push({ code: 'last_late', severity: 'error', text: `The last activity${pos.lastActivity ? `, ${measuredName(pos.lastActivity)},` : ''} finishes ${us(pos.projectFinish!)}, ${pos.lastAfterRequired} ${pos.lastAfterRequired === 1 ? 'day' : 'days'} after the required ${us(required!)}. Recovery options are on the plan.` })
+    // A date entered on the Overview can be missed while the plan's own is not: the plan then has no recovery options to point to.
+    const ways = hasRecovery(g) ? ' Recovery options are on the plan.' : ''
+    if (gapDays != null && gapDays > 0) alerts.push({ code: 'late', severity: 'error', text: `${pos?.separate && pos.measured ? `${measuredName(pos.measured)} is forecast ${us(finish!)},` : `Forecast finish ${us(finish!)} is`} ${gapDays} ${gapDays === 1 ? 'day' : 'days'} after the required ${us(required!)}.${ways}` })
+    else if (pos?.lastAfterRequired) alerts.push({ code: 'last_late', severity: 'error', text: `The last activity${pos.lastActivity ? `, ${measuredName(pos.lastActivity)},` : ''} finishes ${us(pos.projectFinish!)}, ${pos.lastAfterRequired} ${pos.lastAfterRequired === 1 ? 'day' : 'days'} after the required ${us(required!)}.${ways}` })
     const late = scheduleDateChecks(g).filter(c => c.severity === 'error')
     if (late.length) alerts.push({ code: 'milestone_late', severity: 'error', text: `${late.length} milestone target${late.length > 1 ? 's are' : ' is'} forecast late.` })
     const near = Object.values(g.cpm?.times || {}).filter(t => t.totalFloat > 0 && t.totalFloat <= 5).length

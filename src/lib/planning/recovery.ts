@@ -72,10 +72,13 @@ function kindOf(a: GeneratedSchedule['activities'][number]): RecoveryPlan['drive
   return 'field'
 }
 
+/** True when recoveryPlan has something to recover: the plan's own required completion is missed. */
+export const hasRecovery = (g: Pick<GeneratedSchedule, 'mustFinishBy' | 'cpm'>): boolean => !!g.mustFinishBy && !!g.cpm?.projectFinish && g.cpm.projectFinish > g.mustFinishBy
+
 export function recoveryPlan(g: GeneratedSchedule, answers: Record<string, Answer>, history: FirmHistory | null): RecoveryPlan | null {
   const required = g.mustFinishBy
   const finish = g.cpm?.projectFinish
-  if (!required || !finish || finish <= required || !g.cpm) return null
+  if (!required || !finish || !g.cpm || !hasRecovery(g)) return null
   const t = g.cpm.times
   const byId = new Map(g.activities.map(a => [a.id, a]))
   const cp = finishPath(g.cpm).map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && a.type === 'task')

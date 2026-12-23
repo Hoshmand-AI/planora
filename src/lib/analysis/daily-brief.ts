@@ -176,7 +176,7 @@ const diff = (a: string, b: string) => Math.round((Date.parse(b + 'T00:00:00Z') 
 const us = (d: string | null) => (d ? `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : '—')
 const isWork = (a: Activity) => a.activityType === 'task' || a.activityType === 'milestone'
 const done = (a: Activity) => a.status === 'complete' || !!a.actualFinish
-const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+const plural = (n: number, one: string, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
 /** The previous working day for "yesterday": Friday when the brief is for a Monday or a Sunday. */
 export function previousWorkday(today: string): string {
