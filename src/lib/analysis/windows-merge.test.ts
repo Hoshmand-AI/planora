@@ -12,14 +12,14 @@ type Link = [string, string, Relationship['type']?, number?]
 const cal: WorkCalendar = { id: 'c5', name: 'Standard 5-Day', workDays: [1, 2, 3, 4, 5], hoursPerDay: 8, holidays: [] }
 const FIN = { activityId: 'F900', activityType: 'milestone' as const, duration: 0 }
 let n = 0
-function update(acts: Partial<Activity>[], links: Link[]): WindowUpdate {
+function update(acts: Partial<Activity>[], links: Link[], dataDate = '2027-02-01'): WindowUpdate {
   const id = `U${++n}`
   const activities = acts.map(f => makeActivity(id, { calendarId: 'c5', name: f.activityId, ...f }))
   const by = new Map(activities.map(a => [a.activityId, a.id]))
   const relationships: Relationship[] = links.map(([p, s, type = 'FS', lag = 0], i) => ({ id: `${id}r${i}`, scheduleId: id, predecessorId: by.get(p)!, successorId: by.get(s)!, type, lag }))
-  const done = completeSchedule({ activities, relationships, calendars: [cal], defaultCalendarId: 'c5', projectStart: '2027-02-01', projectFinish: null, dataDate: '2027-02-01' })
-  const analysis = analyzeSchedule({ activities: done.activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm, reportedFinish: null, mustFinishBy: null, dataDate: '2027-02-01' })
-  return { schedule: { id, name: 'T', version: id, dataDate: '2027-02-01', projectStart: '2027-02-01', calendars: [cal], defaultCalendarId: 'c5' }, activities: done.activities, relationships, analysis }
+  const done = completeSchedule({ activities, relationships, calendars: [cal], defaultCalendarId: 'c5', projectStart: '2027-02-01', projectFinish: null, dataDate })
+  const analysis = analyzeSchedule({ activities: done.activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm, reportedFinish: null, mustFinishBy: null, dataDate })
+  return { schedule: { id, name: 'T', version: id, dataDate, projectStart: '2027-02-01', calendars: [cal], defaultCalendarId: 'c5' }, activities: done.activities, relationships, analysis }
 }
 const shares = (e: WindowUpdate, l: WindowUpdate) => {
   const w = analyzeWindow(e, l)
@@ -86,8 +86,88 @@ describe('windows attribution at a merge', () => {
       // No activity is credited with a recovery unless its own duration fell.
       for (const d of w.drivers) if (d.days < 0) {
         const dur = (u: WindowUpdate) => u.activities.find(a => a.activityId === d.code)!.duration
-        expect(dur(l), `${k}:${d.code}:${d.days}`).toBeLessThanOrEqual(dur(e))
+        expect(dur(l), `${k}:${d.code}:${d.days}`).toBeLessThan(dur(e))
       }
     }
+  })
+})
+
+const rows = (e: WindowUpdate, l: WindowUpdate) => {
+  const { w } = shares(e, l)
+  expect(w.unattributed).toBe(0)
+  return [w.movement, ...w.drivers.map(d => [d.code, d.days, d.workDays])]
+}
+
+describe('windows attribution: changed lags and former drivers', () => {
+  /** A and D merge into C; the A -> C link carries a lag. */
+  const m = (a: number, d: number, c: number, lag = 0, dataDate?: string) =>
+    update([{ activityId: 'A', duration: a }, { activityId: 'D', duration: d }, { activityId: 'C', duration: c }, FIN], [['A', 'C', 'FS', lag], ['D', 'C'], ['C', 'F900']], dataDate)
+
+  it('a lag added at a merge belongs to the activity it leads to; the former driver did not recover', () => {
+    const { w } = shares(m(20, 25, 10), m(20, 25, 10, 15))
+    expect(rows(m(20, 25, 10), m(20, 25, 10, 15))).toEqual([14, ['C', 14, 10]])
+    expect(w.drivers[0].changes.map(x => x.detail)).toEqual(['predecessors lag A FS 0 → 15'])
+  })
+  it('the same with the data date a day later: the late start is its own part, still no recovery', () => {
+    expect(rows(m(20, 25, 10), m(20, 25, 10, 15, '2027-02-02'))).toEqual([17, ['A', 3, 1], ['C', 14, 10]])
+  })
+  it('the lag uses the float before the slip does', () => {
+    // 5 wd of float: 3 for the lag, 2 for A's six-day slip, so four of A's days move the finish.
+    expect(rows(m(20, 25, 10), m(26, 25, 10, 3))).toEqual([6, ['A', 6, 4]])
+  })
+  it('a former driver that got shorter earns nothing where the longer lag drives anyway', () => {
+    expect(rows(m(20, 25, 10), m(20, 10, 10, 15))).toEqual([14, ['C', 14, 10]])
+  })
+  it('a shorter lag on the driving link is a recovery of the activity it leads to', () => {
+    expect(rows(m(25, 5, 10, 10), m(25, 5, 10, 4))).toEqual([-8, ['C', -8, -6]])
+  })
+  it('both merge paths shorter: each is credited with its own part', () => {
+    expect(rows(m(20, 25, 10), m(18, 10, 10))).toEqual([-9, ['A', -2, -2], ['D', -7, -5]])
+  })
+  it('a former driver that got longer is never credited; the work before it that got shorter is', () => {
+    // P -> E drives C; P 20 -> 5 and E 13 -> 16. A then drives C.
+    const p = (pd: number, e: number) => update([{ activityId: 'P', duration: pd }, { activityId: 'E', duration: e }, { activityId: 'A', duration: 23 }, { activityId: 'C', duration: 10 }, FIN],
+      [['P', 'E'], ['E', 'C'], ['A', 'C'], ['C', 'F900']])
+    expect(rows(p(20, 13), p(5, 16))).toEqual([-14, ['P', -14, -10]])
+  })
+})
+
+describe('windows attribution on SS and SS + FF links', () => {
+  /** A -SS+5-> B -> finish: only A's start drives B. */
+  const ss = (a: number, b: number) => update([{ activityId: 'A', duration: a }, { activityId: 'B', duration: b }, FIN], [['A', 'B', 'SS', 5], ['B', 'F900']])
+  it('A longer, B longer: only B moves the finish', () => { expect(rows(ss(10, 30), ss(20, 35))).toEqual([7, ['B', 7, 5]]) })
+  it('A shorter, B longer: A recovers nothing', () => { expect(rows(ss(20, 30), ss(10, 35))).toEqual([7, ['B', 7, 5]]) })
+  it('A longer, B shorter: only B recovers', () => { expect(rows(ss(10, 30), ss(10, 28))).toEqual([-2, ['B', -2, -2]]); expect(rows(ss(10, 30), ss(20, 28))).toEqual([-2, ['B', -2, -2]]) })
+  it('SS + FF: A past the float of the finish tie, in work days that match the calendar days', () => {
+    // B: start 5 + 20 = work day 25; the finish tie 30 + 5 = 35. Ten work days, 14 calendar days.
+    const f = (a: number) => update([{ activityId: 'A', duration: a }, { activityId: 'B', duration: 20 }, FIN], [['A', 'B', 'SS', 5], ['A', 'B', 'FF', 5], ['B', 'F900']])
+    expect(rows(f(10), f(30))).toEqual([14, ['A', 14, 10]])
+  })
+  it('names only activities that changed, with work days within the calendar days, on random mixed-link networks', () => {
+    let seed = 11
+    const r = (a: number, b: number) => a + Math.floor((seed = (seed * 16807) % 2147483647) / 2147483647 * (b - a + 1))
+    const codes = ['A', 'B', 'C', 'D', 'E', 'G']
+    for (let k = 0; k < 150; k++) {
+      const links: Link[] = []
+      for (let i = 1; i < codes.length; i++) for (let j = 0; j < i; j++) if (!r(0, 2)) links.push([codes[j], codes[i], (['FS', 'FS', 'SS', 'FF'] as const)[r(0, 3)], r(0, 1) ? 0 : r(-3, 10)])
+      for (const c of codes) links.push([c, 'F900'])
+      const acts = codes.map(activityId => ({ activityId, duration: r(1, 25) }))
+      const later = acts.map(a => (r(0, 2) ? a : { ...a, duration: r(1, 25) }))
+      const moved = links.map(([p, s, t, lag]): Link => [p, s, t, s === 'F900' || r(0, 3) ? lag : r(-3, 12)])
+      const { w } = shares(update([...acts, FIN], links), update([...later, FIN], moved))
+      expect(w.unattributed).toBe(0)
+      for (const d of w.drivers) {
+        expect(d.changes, `${k}:${d.code}:${d.days}`).not.toHaveLength(0)
+        expect(Math.abs(d.workDays!)).toBeLessThanOrEqual(Math.abs(d.days))
+        expect(d.workDays! * d.days).toBeGreaterThanOrEqual(0)
+      }
+    }
+  })
+  it('says how much work was left when started work ran behind its forecast', () => {
+    const e = update([{ activityId: 'A', duration: 20 }, FIN], [['A', 'F900']])
+    const l = update([{ activityId: 'A', duration: 20, actualStart: '2027-02-01', status: 'in_progress', percentComplete: 10, remainingDuration: 18 }, FIN], [['A', 'F900']], '2027-02-08')
+    const { w } = shares(e, l)
+    expect(w.drivers).toEqual([expect.objectContaining({ code: 'A', days: 5, workDays: 3 })])
+    expect(w.drivers[0].changes.map(x => x.detail)).toEqual(['18 wd remaining at the data date 02/08/2027, forecast 15 wd'])
   })
 })

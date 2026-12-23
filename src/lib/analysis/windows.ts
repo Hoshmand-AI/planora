@@ -28,15 +28,15 @@
 // activity dates) is reported next to it, with the delay each overruled mandatory constraint on the
 // driving path hides ("12 wd hidden by MFO on A1190").
 //
-// Activity-level attribution: along the logic-driven driving path to the finish in the later
-// update, each activity is credited with the slip it adds to its driving predecessor's slip
-// (finish later − finish earlier, minus the same for its predecessor on the path); these telescope
-// to the finish movement. Where the path joins a merge it did not drive in the earlier update, the
-// relationship float the joining chain had there is used up first: only the slip beyond that float
-// moved the finish, and the days inside it are reported as absorbed, never credited to the next
-// activity as a recovery. When the merge itself moved earlier, the activity that used to drive it is
-// credited with that recovery. Each is named with its changes (added, duration, logic, constraint,
-// calendar, progress shortfall). Anything the path cannot explain is reported as unattributed.
+// Activity-level attribution (windows-path.ts): along the logic-driven driving path to the finish in the
+// later update, each activity is charged with the slip its predecessor on the path did not pass on to it
+// (its duration, its links and lags, its constraint, its calendar). A slip is read at the point that drives
+// the next activity (the start for SS/SF, the finish for FS/FF). Where the path joins a merge it did not
+// drive in the earlier update, the float it had there is used up first, by a longer lag before a slip: only
+// the days beyond it moved the finish, and the days inside it are reported as absorbed. When the merge
+// itself moved earlier, the work that used to drive it and got shorter is credited. The parts add up to the
+// slip of the finish. Each is named with its changes (added, duration, logic, constraint, calendar,
+// progress shortfall). Anything the path cannot explain is reported as unattributed.
 //
 // Activities are matched by activity ID and calendars by name, as in compare.ts. Pure: unit tested.
 
@@ -44,7 +44,8 @@ import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule, scheduledRemaining, type CompletionResult } from '@/lib/planning/complete-schedule'
-import { addCalendarDays, addWorkDays, defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
+import { countWorkDaysInclusive, defaultCalendar } from '@/lib/planning/calendar'
+import { attributePath, type PathLink, type PathNet } from '@/lib/analysis/windows-path'
 import { baselineExecution, roundIndex } from '@/lib/analysis/dcma'
 import { fmtDate } from '@/lib/format'
 
@@ -364,7 +365,7 @@ function hybrid(P: Pair, o: Mix, basis: Basis) {
   }
 }
 
-interface Step { res: CompletionResult; calendars: WorkCalendar[]; defaultCalendarId: string | null }
+interface Step { res: CompletionResult; projectStart: string | null; calendars: WorkCalendar[]; defaultCalendarId: string | null }
 
 function recalc(P: Pair, o: Mix, basis: Basis): Step {
   const h = hybrid(P, o, basis)
@@ -372,7 +373,7 @@ function recalc(P: Pair, o: Mix, basis: Basis): Step {
     activities: h.activities, relationships: h.relationships, calendars: h.calendars, defaultCalendarId: h.defaultCalendarId,
     projectStart: h.projectStart, projectFinish: null, dataDate: h.dataDate, progressMode: h.progressMode,
   })
-  return { res, calendars: h.calendars, defaultCalendarId: h.defaultCalendarId }
+  return { res, projectStart: h.projectStart, calendars: h.calendars, defaultCalendarId: h.defaultCalendarId }
 }
 
 function finishOf(res: CompletionResult, code: string | null): string | null {
@@ -426,6 +427,11 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
     else if (!l.actualFinish && l.status !== 'complete' && ff && ff.slice(0, 10) < dd.slice(0, 10)) out.push({ kind: 'progress', detail: `forecast to finish ${fmtDate(ff)} but still open at the data date ${fmtDate(dd)} (${l.remainingDuration} wd remaining)` })
     else if (l.actualFinish && ff && l.actualFinish.slice(0, 10) > ff.slice(0, 10)) out.push({ kind: 'progress', detail: `finished ${fmtDate(l.actualFinish)}, forecast ${fmtDate(ff)}` })
     else if (l.actualStart && !e.actualStart && fs && l.actualStart.slice(0, 10) > fs.slice(0, 10)) out.push({ kind: 'progress', detail: `started ${fmtDate(l.actualStart)}, forecast ${fmtDate(fs)}` })
+    else if (l.status === 'in_progress' && !l.actualFinish && ff && !out.length) {
+      const cal = (L.schedule.calendars || []).find(c => c.id === (l.calendarId || L.schedule.defaultCalendarId)) ?? defaultCalendar()
+      const left = countWorkDaysInclusive(dd, ff, cal), now = Math.round(l.remainingDuration)
+      if (left !== now) out.push({ kind: 'progress', detail: `${now} wd remaining at the data date ${fmtDate(dd)}, forecast ${left} wd` })
+    }
   }
   const bi = relsInto(E, P.eCode, code), ai = relsInto(L, P.lCode, code)
   const lg: string[] = []
@@ -446,115 +452,36 @@ const pathCodes = (res: CompletionResult, code: string | null): string[] => {
   return codes
 }
 
-/**
- * Each path activity's share of the finish movement (see the header). For path activity i:
- *   raw(i)   = finish later − finish earlier
- *   slack(i) = the relationship float its chain had in the earlier network to the gates it drives now,
- *              added up along the later path from i to the finish
- *   eff(i)   = raw(i) − slack(i), never below 0 while there is slack left (float only absorbs)
- * and its share is eff(i) − eff(i−1). The shares add up to the slip of the last path activity.
- */
+/** Each path activity's share of the finish movement (windows-path.ts), named with its changes. */
 function pathDrivers(P: Pair, path: string[], e0: Step, l1: Step, hiddenAt: Set<string>): WindowDriver[] {
-  const eBy = new Map(e0.res.activities.map(a => [a.activityId, a])), lBy = new Map(l1.res.activities.map(a => [a.activityId, a]))
+  const net = (step: Step, u: WindowUpdate, by: Map<string, Activity>, codeOf: Map<string, string>): PathNet => {
+    const acts = new Map(step.res.activities.map(a => [a.activityId, a]))
+    const into = new Map<string, PathLink[]>()
+    for (const r of u.relationships) {
+      const p = codeOf.get(r.predecessorId), s = codeOf.get(r.successorId)
+      if (!p || !s || !by.has(p) || !by.has(s)) continue
+      if (!into.has(s)) into.set(s, [])
+      const list = into.get(s)!
+      if (!list.some(l => l.p === p && l.type === r.type)) list.push({ p, s, type: r.type, lag: r.lag })
+    }
+    return {
+      // Work that does not lead to the measured finish is not in the step: its own update's dates then.
+      get: c => acts.get(c) ?? by.get(c),
+      into: c => into.get(c) ?? [],
+      calendar: a => (acts.get(a.activityId) === a ? step.calendars : u.schedule.calendars || []).find(c => c.id === (a.calendarId || (acts.get(a.activityId) === a ? step.defaultCalendarId : u.schedule.defaultCalendarId))) ?? step.calendars[0] ?? defaultCalendar(),
+      floor: [u.schedule.dataDate, step.projectStart].filter((x): x is string => !!x).map(x => x.slice(0, 10)).sort().pop() ?? null,
+      override: u.analysis.progressMode === 'override',
+    }
+  }
+  const before = net(e0, P.E, P.eBy, P.eCode), after = net(l1, P.L, P.lBy, P.lCode)
   const fin = (a: Activity | undefined) => (a ? a.actualFinish || a.earlyFinish : null)
-  const calIn = (u: Step, a: Activity | undefined) => u.calendars.find(c => c.id === (a?.calendarId || u.defaultCalendarId)) ?? u.calendars[0] ?? defaultCalendar()
-  const id = (c: string) => `c:${c}`
-  const shift = (date: string, cd: number) => (cd ? addCalendarDays(date.slice(0, 10), cd) : date)
-
-  // Finish in the earlier update (an activity added since stands on its path predecessor's) and in the later one.
-  const steps: { c: string; b: string; f: string }[] = []
-  for (const c of path) {
-    const f = fin(lBy.get(c))
-    if (!f) continue
-    steps.push({ c, b: fin(eBy.get(c)) ?? (steps.length ? steps[steps.length - 1].b : f), f })
-  }
-  const linkFloat = e0.res.cpm?.linkFloat ?? []
-  /** Calendar days step i's chain could slip in the earlier network before reaching step i+1's date there. */
-  const slackTo = (i: number): number => {
-    const a = steps[i], n = steps[i + 1]
-    const en = eBy.get(n.c), ea = eBy.get(a.c)
-    if (!en || en.actualFinish || (ea && (ea.actualFinish || ea.status === 'complete'))) return 0
-    const cal = calIn(e0, ea ?? lBy.get(a.c))
-    const had = linkFloat.filter(l => l.from === id(a.c) && l.to === id(n.c))
-    let wd: number
-    if (had.length) wd = Math.min(...had.map(l => l.freeFloat))
-    else {
-      // The link is new, or its predecessor is: the float it would have had to the date that ruled then.
-      const l = l1.res.cpm?.linkFloat?.find(x => x.from === id(a.c) && x.to === id(n.c))
-      const start = en.actualStart || en.earlyStart
-      if (!l || l.type !== 'FS' || !start) return 0
-      wd = workDaysBetween(a.b, start, cal) - (en.activityType === 'milestone' ? 0 : 1) - l.lag
-    }
-    wd = Math.floor(wd)
-    return wd > 0 ? Math.max(0, calDays(a.b, addWorkDays(a.b, wd, cal)) ?? 0) : 0
-  }
-  const slack = steps.map(() => 0), gate = steps.map(() => null as string | null)
-  for (let i = steps.length - 2; i >= 0; i--) {
-    const own = slackTo(i)
-    slack[i] = slack[i + 1] + own
-    gate[i] = own > 0 ? steps[i + 1].c : gate[i + 1]
-  }
-
-  const out: WindowDriver[] = []
-  const add = (c: string, days: number, workDays: number | null, absorbed: WindowDriver['absorbed'], from: number) => {
-    out.push({
-      code: c, name: P.lBy.get(c)?.name ?? P.eBy.get(c)?.name ?? c, days, workDays, before: fin(eBy.get(c)), after: fin(lBy.get(c)),
-      changes: driverChanges(P, c, eBy), hiddenBy: path.slice(Math.max(0, path.indexOf(steps[from].c))).find(x => hiddenAt.has(x)) ?? null,
-      ...(absorbed ? { absorbed } : {}),
-    })
-  }
-  const evidence = (c: string) => {
-    const l = P.lBy.get(c)
-    return !!l?.actualStart || driverChanges(P, c, eBy).some(x => (x.kind === 'duration' || x.kind === 'remaining' ? (x.delta ?? 0) < 0 : x.kind !== 'progress' && x.kind !== 'added'))
-  }
-  /** The activity that drove `to` in the earlier network, followed back to the one that actually got shorter. */
-  const recovered = (to: string, not: string): string | null => {
-    const drives = (t: string, except: string) => linkFloat.filter(l => l.to === id(t) && l.freeFloat <= 0 && l.from !== id(except)).map(l => l.from.slice(2))[0] ?? null
-    const first = drives(to, not)
-    const seen = new Set<string>()
-    for (let c = first; c && !seen.has(c); c = drives(c, '')) { if (!P.lBy.has(c) || evidence(c)) return c; seen.add(c) }
-    return first
-  }
-  let cd = 0, wdPrev: { b: string; f: string } | null = null, rawPrev = 0
-  steps.forEach((s, i) => {
-    const cal = calIn(l1, lBy.get(s.c))
-    const raw = calDays(s.b, s.f) ?? 0
-    const net = raw - slack[i]
-    // The merge this chain now drives was reached earlier than before: the activity that drove it recovered.
-    if (i > 0 && slack[i - 1] > 0 && slack[i] === 0) {
-      const p = steps[i - 1], rec = (calDays(p.b, p.f) ?? 0) - slack[i - 1]
-      if (rec < 0) {
-        const old = recovered(s.c, p.c)
-        if (old) {
-          const wd = workDaysBetween(shift(p.b, slack[i - 1]), p.f, calIn(l1, lBy.get(p.c)))
-          add(old, rec, wd, null, i)
-          cd = rec
-          wdPrev = { b: shift(p.b, slack[i - 1]), f: p.f }
-        }
-      }
-    }
-    const eff = slack[i] > 0 ? Math.max(0, net) : net
-    const eb = slack[i] > 0 && net < 0 ? s.f : shift(s.b, slack[i])
-    let days = eff - cd
-    let wd = workDaysBetween(eb, s.f, cal) - (wdPrev ? workDaysBetween(wdPrev.b, wdPrev.f, cal) : 0)
-    cd = eff
-    wdPrev = { b: eb, f: s.f }
-    const own = raw - rawPrev
-    rawPrev = raw
-    // A recovery needs a reason on the activity itself. Without one (the same work crossing one weekend
-    // fewer) the days belong to the slip that was passed on to it.
-    if (days < 0 && out.length && out[out.length - 1].days > 0 && !evidence(s.c)) {
-      const last = out[out.length - 1]
-      const take = Math.min(last.days, -days)
-      last.days -= take
-      days += take
-      if (!days) { if (!last.days) out.pop(); return }
-    }
-    if (!days) return
-    if (days > 0 && wd < 0) wd = 0
-    add(s.c, days, wd, own > days && days > 0 && gate[i] ? { days: own - days, to: gate[i]! } : null, i)
-  })
-  return out
+  const eBy = new Map(e0.res.activities.map(a => [a.activityId, a])), lBy = new Map(l1.res.activities.map(a => [a.activityId, a]))
+  return attributePath(path, before, after).map(({ code, days, workDays, absorbed, at }) => ({
+    code, name: P.lBy.get(code)?.name ?? P.eBy.get(code)?.name ?? code, days, workDays,
+    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: driverChanges(P, code, eBy),
+    hiddenBy: path.slice(Math.max(0, path.indexOf(at))).find(x => hiddenAt.has(x)) ?? null,
+    ...(absorbed ? { absorbed } : {}),
+  }))
 }
 
 /** One window: the earlier and later update of a consecutive pair. */
@@ -738,7 +665,7 @@ export function analyzeWindows(series: WindowUpdate[], opts: { includeReissues?:
   }
   if (updates.length < 2) notes.push('A windows analysis needs at least two updates of the project (with different data dates).')
   notes.push('Movement and attribution are in calendar days (+ = later) of the logic-driven finish (mandatory constraints cannot hide delay), from RunF9\'s recalculation of each step; the as-scheduled movement is shown next to it; float and hidden delay are in work days.')
-  notes.push('Attribution: progress first (half-step), then scope (added/deleted activities with the links that replace them), logic, durations, constraints and calendars, each credited with the average of its effect applied forward and in reverse order; the parts add up to the movement. Activity-level drivers telescope along the later driving path; a slip that first used up float at a merge is credited only with the days beyond that float.')
+  notes.push('Attribution: progress first (half-step), then scope (added/deleted activities with the links that replace them), logic, durations, constraints and calendars, each credited with the average of its effect applied forward and in reverse order; the parts add up to the movement. Activity-level drivers follow the later driving path, each slip measured at the start or finish that drives the next activity; a slip that first used up float at a merge is credited only with the days beyond that float.')
   return { finishCode, finishName: fm?.name ?? null, windows, trend: seriesTrend(updates, finishCode), series: periods, notes }
 }
 
