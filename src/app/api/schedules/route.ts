@@ -24,6 +24,7 @@ import { recalcWarning } from '@/lib/analysis/recalc-warning'
 import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 import { analyzableFromDb, basisFrom, basisLabel, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
+import { flagLinks } from '@/lib/planning/driving'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { PROJECT_TYPES, projectTypeError } from '@/lib/planning/types'
 import { fmtDate, fmtDay } from '@/lib/format'
@@ -82,8 +83,11 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     // Duration-weighted physical % complete of the work (src/lib/analysis/progress.ts)
     const percentComplete = schedulePercentComplete(activities)
 
+    // Each link with its free float and whether it drives, from the engine (never worked out from date gaps in the browser).
+    const logic = flagLinks(relationships, data.cpm?.linkFloat, { progressMode: analysis.progressMode, inProgress: new Set(activities.filter(a => a.actualStart && !a.actualFinish).map(a => a.id)) })
+
     return NextResponse.json({
-      schedule, activities, relationships, brief, analysis, edits, editedActivityIds,
+      schedule, activities, relationships: logic, brief, analysis, edits, editedActivityIds,
       basis, basisLabel: basisLabel(basis, editsApplied), scenarioActivityIds: data.scenarioActivityIds,
       metrics: {
         totalActivities: activities.length,

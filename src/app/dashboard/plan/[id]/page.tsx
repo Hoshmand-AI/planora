@@ -1,7 +1,7 @@
 'use client'
 
 import { askText } from '@/components/AskText'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import {
@@ -23,6 +23,8 @@ import type { EditImpact } from '@/lib/planning/overrides'
 import type { RecoveryPlan } from '@/lib/planning/recovery'
 import type { CheckGuidance } from '@/lib/analysis/dcma-guidance'
 import { fmtDate, fmtDates, fmtDateTime } from '@/lib/format'
+import { usePageTitle } from '@/components/usePageTitle'
+import { useUrlTab } from '@/components/useUrlTab'
 import { useApp } from '../../layout'
 import type { AdaptiveInterview } from '@/lib/planning/adaptive'
 import { SmartInterview } from '@/components/interview/SmartInterview'
@@ -56,10 +58,17 @@ const SOURCE_LABEL: Record<SourceRef['kind'], string> = {
   model: 'AI suggestion', override: 'Override', assumption: 'Assumption',
 }
 export default function PlanPage() {
+  // The open tab is in the address, and reading it on the client needs a boundary.
+  return <Suspense fallback={null}><Plan /></Suspense>
+}
+
+function Plan() {
   const { id } = useParams<{ id: string }>()
   const router = useRouter()
   const [view, setView] = useState<View | null>(null)
-  const [tab, setTab] = useState<Tab>('interview')
+  const [wanted, setTab, setDefaultTab] = useUrlTab<Tab>(['interview', 'schedule', 'evaluation', 'audit'], 'interview')
+  // Without a schedule only the interview and the audit log have anything to show.
+  const tab: Tab = view?.plan.generated || wanted === 'audit' ? wanted : 'interview'
   const opened = useRef(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -97,6 +106,7 @@ export default function PlanPage() {
     if (hasCpm) runSra()
   }, [planVersion, hasCpm, runSra])
   const { can, refreshSchedules, setSelectedSchedule } = useApp()
+  usePageTitle(view ? ['Plan', view.plan.name] : null)
   const stickyRef = useRef<HTMLDivElement>(null)
   const [stickyTop, setStickyTop] = useState(0)
   useEffect(() => {
@@ -112,9 +122,9 @@ export default function PlanPage() {
     const data = res ? await res.json().catch(() => ({})) : {}
     if (!res?.ok || !data.plan) { setError(data.error || (res ? 'Could not load plan.' : 'Network error. Check your connection and reload the page.')); return }
     // A plan that already has a schedule opens on it; a new one opens on the interview.
-    if (!opened.current) { opened.current = true; if (data.plan?.generated) setTab('schedule') }
+    if (!opened.current) { opened.current = true; if (data.plan?.generated) setDefaultTab('schedule') }
     setView(data)
-  }, [id])
+  }, [id, setDefaultTab])
   useEffect(() => { load() }, [load])
 
   const [pendingEdits, setPendingEdits] = useState<unknown[]>([])

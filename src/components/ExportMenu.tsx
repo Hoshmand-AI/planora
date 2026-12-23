@@ -1,0 +1,86 @@
+'use client'
+
+// Exporting an uploaded schedule: one list of formats, used by the project header and by Analysis tools. A schedule
+// marked CUI or classified is not offered the formats that cannot carry its marking (the server refuses them too).
+
+import { useState } from 'react'
+import { Download, Loader2 } from 'lucide-react'
+import { Popover } from './Popover'
+
+export type ExportBasis = 'submitted' | 'scenario'
+const FORMATS: { id: string; label: string; unmarkedOnly?: boolean }[] = [
+  { id: 'xer', label: 'Primavera P6 (.xer)' }, { id: 'xml', label: 'MS Project (.xml)' }, { id: 'xlsx-p6', label: 'Excel, P6 layout' }, { id: 'xlsx-import', label: 'Excel for import' },
+  { id: 'lookahead-xlsx', label: 'Excel, 3-week look-ahead' }, { id: 'csv', label: 'CSV', unmarkedOnly: true }, { id: 'ipmdar', label: 'IPMDAR schedule dataset (.zip)', unmarkedOnly: true },
+  { id: 'original', label: 'Original file as uploaded' },
+]
+export const isRestricted = (classification: string | null | undefined) => classification === 'cui' || classification === 'classified'
+export const exportFormats = (classification: string | null | undefined) => FORMATS.filter(f => !f.unmarkedOnly || !isRestricted(classification))
+export const exportUrl = (scheduleId: string, format: string, basis: ExportBasis) => `/api/schedules/${encodeURIComponent(scheduleId)}/export?${new URLSearchParams({ format, ...(basis === 'scenario' && format !== 'original' ? { basis } : {}) })}`
+
+/** Saves the file, or says why it could not be made: a plain link would replace the page with the error. */
+function useDownload() {
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const save = async (format: string, url: string) => {
+    if (busy) return
+    setBusy(format); setError('')
+    try {
+      const r = await fetch(url)
+      if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error || 'The file could not be made. Try again.'); return }
+      const name = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1] ?? 'schedule'
+      const href = URL.createObjectURL(await r.blob())
+      const a = document.createElement('a')
+      a.href = href; a.download = name; a.click()
+      setTimeout(() => URL.revokeObjectURL(href), 10_000)
+    } catch { setError('Could not reach RunF9. Check your connection and try again.') } finally { setBusy('') }
+  }
+  return { busy, error, save }
+}
+
+const basisNote = (basis: ExportBasis, edits: number) => basis === 'scenario'
+  ? `The what-if scenario with ${edits} RunF9 edit${edits === 1 ? '' : 's'}; the file says it is derived from the original.`
+  : `The schedule as submitted${edits ? ', without the edits made in RunF9' : ''}.`
+
+/** The formats as buttons, with what each export carries (Analysis tools). */
+export function ExportFormats({ scheduleId, classification, basis, editsCount }: { scheduleId: string; classification: string | null; basis: ExportBasis; editsCount: number }) {
+  const { busy, error, save } = useDownload()
+  return (
+    <>
+      <div className="flex flex-wrap gap-2 text-body">
+        {exportFormats(classification).map(f => (
+          <button key={f.id} type="button" disabled={!!busy} onClick={() => save(f.id, exportUrl(scheduleId, f.id, basis))} className="inline-flex items-center gap-1.5 rounded-lg border border-warm-300 px-3.5 py-1.5 text-ink hover:bg-warm-100 disabled:text-warm-600">{busy === f.id && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}{f.label}</button>
+        ))}
+      </div>
+      {error && <p role="alert" className="mt-2 text-body text-status-at-risk">{error}</p>}
+      <p className="text-caption text-warm-600 mt-2">Exports keep the file&apos;s activity IDs, WBS, progress and required finish. {basisNote(basis, editsCount)} The original file is stored with its SHA-256, recorded in the audit log.</p>
+      {isRestricted(classification)
+        ? <p className="text-caption text-warm-700 mt-1">This schedule is marked {classification === 'cui' ? 'CUI' : 'classified'}: every export carries the banner and designation markings, and CSV is not offered because it cannot carry them.</p>
+        : <p className="text-caption text-warm-600 mt-1">The IPMDAR dataset follows the DoD Schedule Performance Dataset format, version 1.0, and carries the UNCLASSIFIED marking only when this schedule&apos;s classification is set to Unclassified; otherwise the marking is left for you to fill. Run it through the government&apos;s validator and add your contract details before you submit it.</p>}
+    </>
+  )
+}
+
+/** The same formats behind one button in the project header. */
+export function ExportMenu({ scheduleId, classification, editsCount }: { scheduleId: string; classification: string | null; editsCount: number }) {
+  const { busy, error, save } = useDownload()
+  const [basis, setBasis] = useState<ExportBasis>('submitted')
+  const used: ExportBasis = editsCount ? basis : 'submitted'
+  return (
+    <Popover icon={<Download size={14} aria-hidden="true" />} label="Export" panelLabel="Export this schedule">
+      {editsCount > 0 && (
+        <fieldset className="mb-2 space-y-1 border-b border-warm-200 pb-2 text-body text-ink">
+          <legend className="sr-only">Which schedule</legend>
+          <label className="flex min-h-[32px] items-center gap-2"><input type="radio" name="export-basis" checked={used === 'submitted'} onChange={() => setBasis('submitted')} /> As submitted</label>
+          <label className="flex min-h-[32px] items-center gap-2"><input type="radio" name="export-basis" checked={used === 'scenario'} onChange={() => setBasis('scenario')} /> With {editsCount} RunF9 edit{editsCount === 1 ? '' : 's'}</label>
+        </fieldset>
+      )}
+      <ul className="-mx-2">
+        {exportFormats(classification).map(f => (
+          <li key={f.id}><button type="button" disabled={!!busy} onClick={() => save(f.id, exportUrl(scheduleId, f.id, used))} className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-2 text-left text-body font-medium text-ink hover:bg-warm-100 disabled:text-warm-600">{f.label}{busy === f.id && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}</button></li>
+        ))}
+      </ul>
+      {error && <p role="alert" className="mt-2 text-body text-status-at-risk">{error}</p>}
+      <p className="mt-2 text-caption text-warm-600">{basisNote(used, editsCount)}{isRestricted(classification) ? ` It is marked ${classification === 'cui' ? 'CUI' : 'classified'}, so CSV and IPMDAR are not offered.` : ''}</p>
+    </Popover>
+  )
+}

@@ -6,6 +6,8 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { Disclosure } from './Disclosure'
+import { ExportFormats } from './ExportMenu'
+import { FloatPaths } from './FloatPaths'
 import { FinishDistribution } from './FinishDistribution'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { EditsPanel, RecoveryPanel, RiskInputsPanel, type RiskInputsView } from './UploadedScheduleEdits'
@@ -113,8 +115,8 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
     } catch { setNotes(['The change was not saved: could not reach RunF9.']) }
     onChanged()
   }
-  const restricted = classification === 'cui' || classification === 'classified'
-  const exp = (format: string) => `/api/schedules/${scheduleId}/export?${new URLSearchParams({ format, ...(format !== 'original' ? bq : {}) }).toString()}`
+  const [openExport] = useState(() => typeof window !== 'undefined' && window.location.hash === '#export')
+  useEffect(() => { if (openExport) setTimeout(() => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100) }, [openExport])
   const others = series.filter(s => s.id !== scheduleId)
 
   return (
@@ -276,15 +278,12 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
         )}
       </Disclosure>
 
-      <Disclosure tone="card" title="Export and original file">
-        <div className="flex flex-wrap gap-2 text-body">
-          {[['xer', 'Primavera P6 (.xer)'], ['xml', 'MS Project (.xml)'], ['xlsx-p6', 'Excel, P6 layout'], ['xlsx-import', 'Excel for import'], ['lookahead-xlsx', 'Excel, 3-week look-ahead'], ...(restricted ? [] : [['csv', 'CSV'], ['ipmdar', 'IPMDAR schedule dataset (.zip)']]), ['original', 'Original file as uploaded']].map(([f, label]) => (
-            <a key={f} href={exp(f)} className="px-3.5 py-1.5 rounded-lg border border-warm-300 text-ink hover:bg-warm-100">{label}</a>
-          ))}
-        </div>
-        <p className="text-caption text-warm-600 mt-2">Exports keep the file&apos;s activity IDs, WBS, progress and required finish. {basis === 'scenario' ? `These exports are the what-if scenario with ${editsCount} RunF9 edit${editsCount === 1 ? '' : 's'}; their provenance says they are derived from the original file.` : 'These exports are the schedule as submitted (no RunF9 edits).'} The original file is stored with its SHA-256, recorded in the audit log.</p>
-        {!restricted && <p className="text-caption text-warm-600 mt-1">The IPMDAR dataset follows the DoD Schedule Performance Dataset format, version 1.0, and carries the UNCLASSIFIED marking only when this schedule&apos;s classification is set to Unclassified; otherwise the marking is left for you to fill. Run it through the government&apos;s validator and add your contract details before you submit it.</p>}
-        {restricted && <p className="text-caption text-warm-700 mt-1">This schedule is marked {classification === 'cui' ? 'CUI' : 'classified'}: every export carries the banner and designation markings, and CSV is not offered because it cannot carry them.</p>}
+      <Disclosure tone="card" title="Float paths" id="float-paths">
+        <FloatPaths scheduleId={scheduleId} basis={basis} rev={rev} />
+      </Disclosure>
+
+      <Disclosure tone="card" title="Export and original file" id="export" defaultOpen={openExport}>
+        <ExportFormats scheduleId={scheduleId} classification={classification} basis={basis} editsCount={editsCount} />
       </Disclosure>
 
       <Disclosure tone="card" title="How RunF9 schedules this file">

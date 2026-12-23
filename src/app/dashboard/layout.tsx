@@ -17,6 +17,7 @@ import {
   LayoutDashboard,
   CalendarRange,
   Activity,
+  Download,
   FolderOpen,
   Camera,
   Layers,
@@ -25,9 +26,11 @@ import { fmtDate } from '@/lib/format'
 import { siteCaptureEnabled } from '@/lib/site/capture'
 import { PROJECT_TYPES, PROJECT_TYPE_LABELS } from '@/lib/planning/types'
 import { Logo } from '@/components/Logo'
+import { useLayoutTitle } from '@/components/usePageTitle'
 import { WorkspaceSelect } from '@/components/WorkspaceSelect'
 import { PROVIDER_LABEL, type ProviderName } from '@/lib/llm/gateway'
 import { ImportExceptions } from '@/components/ImportExceptions'
+import { ExportMenu } from '@/components/ExportMenu'
 import { MoreMenu } from '@/components/MoreMenu'
 import { digitsFont } from '../fonts/digits'
 import { tooLargeMessage } from '@/lib/upload-limit'
@@ -289,6 +292,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [resend,           setResend]           = useState<{ busy: boolean; note: string; ok: boolean }>({ busy: false, note: '', ok: false })
   const can = useCallback((p: string) => permissions.includes(p), [permissions])
   const inProject = isProjectPage(pathname)
+  // The Gantt chart uses the whole width: its table and bars compete for it.
+  const pageWidth = pathname.startsWith('/dashboard/timeline') ? 'max-w-none' : 'max-w-6xl'
   // Ask AI is a chat: on screens tall enough, the page is exactly one screen high and only the conversation scrolls.
   const fillScreen = pathname.startsWith('/dashboard/ask')
   // Sidebar: a full 240px panel on desktops, a 72px icon rail on tablets (iPad portrait), and the user's
@@ -317,6 +322,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     setRailPref(next)
     try { localStorage.setItem('runf9.sidebar', next) } catch { /* storage blocked */ }
   }
+
+  useLayoutTitle([pageLabel(pathname), inProject ? selectedSchedule?.name : null])
 
   /* ── Auth ── */
   useEffect(() => {
@@ -643,7 +650,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           {/* ── Project header: one project's name and status (its pages are in the sidebar; on a phone they are tabs here) ── */}
           {inProject && (
             <div className="bg-white border-b border-warm-200 z-20">
-              <div className="relative max-w-6xl mx-auto px-5 md:px-8 pt-2 md:pt-5">
+              <div className={`relative ${pageWidth} mx-auto px-5 md:px-8 pt-2 md:pt-5`}>
                 {selectedSchedule ? (
                   <div className="flex items-center md:items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -677,6 +684,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                               ]} />
                             </div>
                           )}
+                          {selectedSchedule.sourceType !== 'generated' && <div className="hidden md:block"><ExportMenu key={selectedSchedule.id} scheduleId={selectedSchedule.id} classification={selectedSchedule.classification ?? null} editsCount={Number((metrics as Record<string, unknown> | null)?.editsCount ?? 0)} /></div>}
                           {/* On a phone, one tap from any page of the project starts a capture. */}
                           {captureOn && <button type="button" onClick={addCapture} aria-label="New site capture" className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-warm-300 bg-white text-ink"><Camera size={16} aria-hidden="true" /></button>}
                           <MoreMenu label="More actions for this project" items={[
@@ -688,6 +696,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                             ] : []),
                             ...(captureOn ? [{ label: 'New site capture', onSelect: addCapture, icon: <Camera size={15} aria-hidden="true" />, className: owns ? 'md:hidden' : '' }] : []),
                             ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Analysis tools', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}`), icon: <Wrench size={15} aria-hidden="true" /> }] : []),
+                            ...(selectedSchedule.sourceType !== 'generated' ? [{ label: 'Export', onSelect: () => router.push(`/dashboard/tools?schedule=${selectedSchedule.id}#export`), icon: <Download size={15} aria-hidden="true" />, className: 'md:hidden' }] : []),
                             { label: 'Account and settings', onSelect: () => setShowSettings(true), className: 'md:hidden' },
                             ...(owns ? [{ label: 'Delete this upload', onSelect: deleteUpload, icon: <Trash2 size={15} aria-hidden="true" />, danger: true }] : []),
                           ]} />
@@ -762,7 +771,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 Your projects could not be loaded. <button type="button" onClick={() => { refreshSchedules() }} className="underline font-medium">Try again</button>
               </p>
             )}
-            <div key={pathname} className={`max-w-6xl mx-auto page-enter ${fillScreen ? 'w-full flex-1 flex flex-col [@media(min-height:640px)]:min-h-0' : ''}`}>
+            <div key={pathname} className={`${pageWidth} mx-auto page-enter ${fillScreen ? 'w-full flex-1 flex flex-col [@media(min-height:640px)]:min-h-0' : ''}`}>
               {children}
               <AskTextHost />
             </div>

@@ -7,7 +7,7 @@
 import { useId, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 
-export function Disclosure({ title, meta, children, defaultOpen = false, tone = 'plain', id }: {
+export function Disclosure({ title, meta, children, defaultOpen = false, tone = 'plain', id, onOpen }: {
   title: React.ReactNode
   /** Small right-aligned hint, e.g. a count */
   meta?: React.ReactNode
@@ -15,12 +15,14 @@ export function Disclosure({ title, meta, children, defaultOpen = false, tone = 
   defaultOpen?: boolean
   tone?: 'plain' | 'card'
   id?: string
+  /** Called each time it opens, for content that is only worked out when someone looks */
+  onOpen?: () => void
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const pid = useId()
   return (
     <div id={id} className={tone === 'card' ? 'bg-white border border-warm-200 rounded-[14px]' : 'border-t border-warm-200'}>
-      <button type="button" aria-expanded={open} aria-controls={pid} onClick={() => setOpen(o => !o)}
+      <button type="button" aria-expanded={open} aria-controls={pid} onClick={() => { if (!open) onOpen?.(); setOpen(!open) }}
         className={`w-full flex items-center gap-2.5 text-left ${tone === 'card' ? 'px-5 py-4' : 'py-3.5'} group`}>
         <ChevronRight size={15} aria-hidden data-open={open} className="disclosure-chevron text-warm-400 group-hover:text-ink flex-shrink-0" />
         {/* The hint sits at the right while there is room, and drops under the title on a narrow screen instead of squeezing it. */}
