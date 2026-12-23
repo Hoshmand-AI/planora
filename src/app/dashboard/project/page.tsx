@@ -10,7 +10,8 @@ import type { CriticalPathStatus } from '@/lib/analysis/critical-status'
 import Link from 'next/link'
 import { EmptyState } from '@/components/EmptyState'
 import { ProjectBrief } from '@/components/ProjectBrief'
-import { DataCenterSampleButton } from '@/components/DataCenterSample'
+import { DataCenterSampleButton, SampleNotice } from '@/components/DataCenterSample'
+import { FirstSteps } from '@/components/FirstSteps'
 import type { DailyBrief } from '@/lib/analysis/daily-brief'
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
@@ -95,6 +96,8 @@ export default function ProjectPage() {
   return (
     <div className="max-w-6xl mx-auto px-5 md:px-8 py-6 space-y-6">
 
+      <SampleNotice />
+
       <div className="space-y-6">
 
       {/* The first answer: will we finish on time? Then four numbers that explain it. */}
@@ -153,6 +156,8 @@ export default function ProjectPage() {
           </Disclosure>
         )}
       </section>
+
+      <FirstSteps />
 
       {/* What needs attention, then the detail behind it in folded cards (one page, where Today and Overview used to be two). */}
       <ProjectBrief onHeadline={setHeadline} />

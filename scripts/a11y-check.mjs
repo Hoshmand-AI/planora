@@ -49,6 +49,8 @@ const PAGES = [
   ['Account & security', '/dashboard/account'], ['Organization', '/dashboard/org'], ['Organization: plan and data', '/dashboard/org?tab=plan'], ['Organization: security', '/dashboard/org?tab=security'], ['Organization: integrations', '/dashboard/org?tab=integrations'], ['Organization: audit log', '/dashboard/org?tab=audit'],
   ['Home (projects)', '/dashboard'], ['Quality', '/dashboard/quality'], ['Firm insights', '/dashboard/history'], ['Master schedule', '/dashboard/programs'],
   ['Time impact', '/dashboard/time-impact'],
+  ['Help guide', '/dashboard/help'],
+  ['Help and feedback', '/dashboard/help', async () => { await page.getByRole('button', { name: 'Ask us a question' }).click(); const d = page.getByRole('dialog', { name: 'Help and feedback' }); await d.waitFor(); await d.getByRole('button', { name: /What.s new/ }).click(); await page.waitForTimeout(300) }],
   ['Sample schedule & recovery', `/dashboard/plan/${sample.id}`, async () => { await page.getByText('days late').first().click(); await page.waitForSelector('#recovery') }],
   // Last, so the pages above keep their no-upload state: an uploaded schedule with a project document,
   // a search with a flagged passage and the candidate requirements.

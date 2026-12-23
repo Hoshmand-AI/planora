@@ -49,6 +49,8 @@ export const LIMITS = {
   apiPerUser: { limit: 600, windowSec: 60 },
   aiPerUser: { limit: 20, windowSec: 60 },
   uploadsPerOrg: { limit: 60, windowSec: 60 * 60 },
+  /** Messages sent from "Help and feedback", per member. */
+  feedbackPerUser: { limit: 10, windowSec: 60 * 60 },
   exportsPerUser: { limit: 60, windowSec: 60 * 60 },
   /** Consecutive failed passwords before the account is locked, and for how long. */
   lockoutAfter: 8,

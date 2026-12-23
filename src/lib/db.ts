@@ -1,4 +1,5 @@
 import { Pool } from 'pg'
+import { DC_SAMPLE_KEY, isSampleKey } from '@/lib/planning/sample-key'
 import { MIGRATIONS, LATEST_MIGRATION, checksum } from './migrations'
 import type { Answer, GeneratedSchedule, Question, WorkCalendar } from '@/lib/planning/types'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
@@ -350,7 +351,8 @@ export async function getSchedules(orgId: string): Promise<Schedule[]> {
 /** Uploaded (not generated) schedules in the whole organization, for plan limits only — not workspace scoped. */
 export async function countUploadedSchedules(orgId: string): Promise<number> {
   await initSchema()
-  const res = await query(`SELECT COUNT(*)::int AS n FROM schedules WHERE org_id=$1 AND source_type <> 'generated'`, [orgId])
+  // RunF9's own sample does not use up an organization's uploads.
+  const res = await query(`SELECT COUNT(*)::int AS n FROM schedules WHERE org_id=$1 AND source_type <> 'generated' AND project_key IS DISTINCT FROM $2`, [orgId, DC_SAMPLE_KEY])
   return Number(res.rows[0]?.n ?? 0)
 }
 
@@ -708,7 +710,8 @@ async function orgHistorySelection(orgId: string, excludeScheduleId?: string): P
     FROM schedules s LEFT JOIN activities a ON a.schedule_id = s.id
     WHERE s.org_id = $1 AND ($2::text IS NULL OR s.id <> $2) AND s.source_type <> 'generated'${ws.and}
     GROUP BY s.id`, [orgId, excludeScheduleId ?? null, ...ws.params])
-  const selection = selectHistorySchedules(cand.rows.map(r => ({
+  // The sample project is invented: it never teaches firm history, whatever its settings say.
+  const selection = selectHistorySchedules(cand.rows.filter(r => !isSampleKey(r.project_key)).map(r => ({
     id: r.id, name: r.name, version: r.version, projectKey: r.project_key ?? null, dataDate: r.data_date ?? null, uploadedAt: String(r.uploaded_at),
     inHistory: r.in_history !== false, historyOverride: r.history_override === true, runf9Export: r.planora_export === true,
     uploadOrigin: r.upload_origin === 'own' || r.upload_origin === 'third_party' ? r.upload_origin : null,
@@ -1001,7 +1004,10 @@ export async function exportOrganization(orgId: string) {
   // Program master schedules: the programs, their projects (milestone mapping and owner forecasts) and what other parties owe.
   const { exportPrograms } = await import('@/lib/server/programs')
   const programs = await exportPrograms(orgId)
-  return { format: 'runf9-org-export', formatVersion: 1, exportedAt: new Date().toISOString(), organization: exportableOrg(org), members, plans, schedules: scheduleData, standardsRuns, projectDocuments, projectRegister, siteCaptures, sitePlans, programs, retrievalLog, auditEvents: audit }
+  // Feedback members sent to the RunF9 team.
+  const { exportFeedback } = await import('@/lib/server/feedback')
+  const feedback = await exportFeedback(orgId)
+  return { format: 'runf9-org-export', formatVersion: 1, exportedAt: new Date().toISOString(), organization: exportableOrg(org), members, plans, schedules: scheduleData, standardsRuns, projectDocuments, projectRegister, siteCaptures, sitePlans, programs, feedback, retrievalLog, auditEvents: audit }
 }
 
 /**
@@ -1031,6 +1037,7 @@ export async function deleteOrganization(orgId: string, actor: { id: string; ema
     await q('DELETE FROM program_projects WHERE org_id=$1', [orgId])
     await q('DELETE FROM programs WHERE org_id=$1', [orgId])
     await q('DELETE FROM brief_subscriptions WHERE org_id=$1', [orgId])
+    await q('DELETE FROM feedback WHERE org_id=$1', [orgId])
     await q('DELETE FROM retrieval_log WHERE org_id=$1', [orgId])
     await q('DELETE FROM schedules WHERE org_id=$1', [orgId])
     await q('DELETE FROM plans WHERE org_id=$1', [orgId])
@@ -1081,6 +1088,7 @@ export async function deleteAccountData(userId: string, orgId: string): Promise<
     await q("UPDATE programs SET created_by=$2, created_by_name='Former member' WHERE created_by=$1 AND org_id=$3", [userId, heir, orgId])
     await q("UPDATE program_items SET created_by=$2, created_by_name='Former member' WHERE created_by=$1 AND org_id=$3", [userId, heir, orgId])
     await q('DELETE FROM brief_subscriptions WHERE user_id=$1 AND org_id=$2', [userId, orgId])
+    await q("UPDATE feedback SET user_id=NULL, user_name='Former member', user_email=NULL WHERE user_id=$1 AND org_id=$2", [userId, orgId])
     await q('UPDATE project_documents SET reviewed_by=$2 WHERE reviewed_by=$1 AND org_id=$3', [userId, heir, orgId])
     await q('UPDATE document_requirement_reviews SET user_id=$2 WHERE user_id=$1 AND org_id=$3', [userId, heir, orgId])
     await q('UPDATE retrieval_log SET user_id=NULL WHERE user_id=$1 AND org_id=$2', [userId, orgId])

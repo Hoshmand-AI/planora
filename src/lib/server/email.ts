@@ -37,6 +37,8 @@ export function fromHeader(env: string | undefined = process.env.EMAIL_FROM): st
 }
 const FROM = () => fromHeader()
 const REPLY_TO = () => process.env.EMAIL_REPLY_TO || 'support@hoshmand.ai'
+/** Where feedback goes: RUNF9_SUPPORT_EMAIL, else the address replies go to. */
+export const supportAddress = (env: Record<string, string | undefined> = process.env) => (env.RUNF9_SUPPORT_EMAIL || env.EMAIL_REPLY_TO || 'support@hoshmand.ai').trim()
 
 export async function sendEmail(m: Email): Promise<{ sent: boolean; provider: string | null }> {
   const provider = emailProvider()

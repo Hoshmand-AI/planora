@@ -20,6 +20,7 @@ import {
   FolderOpen,
   Camera,
   Layers,
+  LifeBuoy,
 } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
 import { siteCaptureEnabled } from '@/lib/site/capture'
@@ -29,6 +30,9 @@ import { WorkspaceSelect } from '@/components/WorkspaceSelect'
 import { PROVIDER_LABEL, type ProviderName } from '@/lib/llm/gateway'
 import { ImportExceptions } from '@/components/ImportExceptions'
 import { MoreMenu } from '@/components/MoreMenu'
+import { SampleTag } from '@/components/DataCenterSample'
+import { HelpPanel, NewDot, useHelp } from '@/components/HelpPanel'
+import { isSampleKey } from '@/lib/planning/sample-key'
 import { digitsFont } from '../fonts/digits'
 import { tooLargeMessage } from '@/lib/upload-limit'
 import type { ExceptionReport } from '@/lib/parsers/exceptions'
@@ -45,6 +49,8 @@ interface Schedule {
   classification?: string | null
   uploadOrigin?: string | null
   historyOverride?: boolean
+  /** Update series key (the file's project ID) */
+  projectKey?: string | null
 }
 
 interface AppContextType {
@@ -122,6 +128,7 @@ const pageLabel = (pathname: string) => {
   if (pathname.startsWith('/dashboard/history')) return 'Firm insights'
   if (pathname.startsWith('/dashboard/org')) return 'Organization'
   if (pathname.startsWith('/dashboard/platform')) return 'Platform'
+  if (pathname.startsWith('/dashboard/help')) return 'Help'
   return 'Projects'
 }
 const tabPaths = (t: (typeof PROJECT_TABS)[number]) => [t.href, ...(t.views ?? []).map(v => v.href)]
@@ -275,6 +282,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [showScheduleList, setShowScheduleList] = useState(false)
   const [projectFilter,    setProjectFilter]    = useState('')
   const [showSettings,     setShowSettings]     = useState(false)
+  const [showHelp,         setShowHelp]         = useState(false)
+  const helpDialog = usePresence(showHelp)
   const uploadDialog = usePresence(showUpload), listDialog = usePresence(showScheduleList), settingsDialog = usePresence(showSettings)
   const [uploading,        setUploading]        = useState(false)
   const [uploadError,      setUploadError]      = useState('')
@@ -289,6 +298,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [resend,           setResend]           = useState<{ busy: boolean; note: string; ok: boolean }>({ busy: false, note: '', ok: false })
   const can = useCallback((p: string) => permissions.includes(p), [permissions])
   const inProject = isProjectPage(pathname)
+  const openHelpDialog = useCallback(() => { setShowSettings(false); setShowHelp(true) }, [])
+  const help = useHelp(!!user && !mfaSetupRequired, pathname, inProject ? selectedSchedule?.projectKey : null, openHelpDialog)
   // Ask AI is a chat: on screens tall enough, the page is exactly one screen high and only the conversation scrolls.
   const fillScreen = pathname.startsWith('/dashboard/ask')
   // Sidebar: a full 240px panel on desktops, a 72px icon rail on tablets (iPad portrait), and the user's
@@ -593,6 +604,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span>{aiLabel(llm)}{llm.airgapped ? ' · air-gapped' : ''}</span>
               </span>
             )}
+            <button type="button" onClick={openHelpDialog} title={sidebarOpen ? undefined : 'Help and feedback'} className={sideItem(false, sidebarOpen)}>
+              <LifeBuoy size={sidebarOpen ? 17 : 19} aria-hidden="true" className="flex-shrink-0" />
+              <span className={sidebarOpen ? 'flex flex-1 items-center justify-between gap-2' : 'absolute right-2 top-1 [&>span:first-child]:sr-only'}><span>Help and feedback</span>{help.data?.unread && <NewDot />}</span>
+            </button>
             {/* The accessible name includes the visible name and firm (WCAG 2.5.3 label in name). */}
             <button type="button" onClick={() => setShowSettings(true)}
               className={`flex items-center gap-3 py-2 rounded-lg text-left hover:bg-warm-100 transition-colors ${sidebarOpen ? 'px-2.5' : 'justify-center px-0'}`}>
@@ -651,6 +666,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <div className="flex items-center gap-x-3 gap-y-1.5 md:flex-wrap">
                         <Link href="/dashboard" aria-label="All projects" className="md:hidden flex-shrink-0 -ml-2 inline-flex items-center justify-center w-9 h-11 text-ink"><ChevronDown size={20} className="rotate-90" aria-hidden="true" /></Link>
                         <h1 className="page-title min-w-0 max-w-full truncate" title={selectedSchedule.name}>{selectedSchedule.name}</h1>
+                        {isSampleKey(selectedSchedule.projectKey) && <SampleTag />}
                         {(() => {
                           const st = STATUS_PILL[selectedSchedule.analysis?.status ?? '']
                           return st ? <span className={`flex-shrink-0 inline-flex items-center gap-1.5 text-caption font-semibold px-2.5 py-1 rounded-full ${st.cls}`}><span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} aria-hidden="true" />{st.label}</span> : null
@@ -939,6 +955,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </Dialog>
         )}
 
+        {/* ── Help and feedback ── */}
+        {helpDialog.mounted && (
+          <Dialog closing={helpDialog.closing} labelledBy="help-dialog-h" onClose={() => setShowHelp(false)} className="bg-white border border-warm-200 rounded-t-xl md:rounded-[14px] w-full md:max-w-md p-6 shadow-xl max-h-[90vh] overflow-auto">
+              <div className="md:hidden w-10 h-1 bg-warm-300 rounded-full mx-auto mb-5" />
+              <div className="flex items-center justify-between mb-4">
+                <h2 id="help-dialog-h" className="text-heading font-semibold text-ink">Help and feedback</h2>
+                <button onClick={() => setShowHelp(false)} aria-label="Close" className="text-warm-600 hover:text-ink"><X size={18} /></button>
+              </div>
+              <HelpPanel data={help.data} page={pathname} pageName={pageLabel(pathname)} onReadUpdates={help.readUpdates} onClose={() => setShowHelp(false)} />
+          </Dialog>
+        )}
+
         {/* ── Settings Modal ────────────────────────────────────── */}
         {/* Who is signed in, where to go, and how AI is handled: plain lines, not boxes inside a box. */}
         {settingsDialog.mounted && (
@@ -971,6 +999,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       </Link>
                     </li>
                   ))}
+                  <li>
+                    <button type="button" onClick={openHelpDialog} className="group flex w-full items-center gap-3 py-3 text-left text-subhead font-medium text-ink">
+                      <LifeBuoy size={16} aria-hidden="true" className="flex-shrink-0 text-warm-600" />
+                      <span className="flex flex-1 items-center gap-2"><span className="group-hover:underline">Help and feedback</span>{help.data?.unread && <NewDot />}</span>
+                      <ChevronRight size={16} aria-hidden="true" className="flex-shrink-0 text-warm-600" />
+                    </button>
+                  </li>
                 </ul>
                 {llm && (
                   <div>

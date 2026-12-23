@@ -1072,6 +1072,36 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS program_items_program_idx ON program_items(org_id, program_id, created_at);
     `,
   },
+  {
+    id: 34, name: 'feedback_and_help_state',
+    sql: `
+    -- What members tell the RunF9 team from "Help and feedback". Belongs to the member's organization (exported
+    -- and deleted with it) and is read by platform operators. restricted: left on a project marked CUI or
+    -- classified, or its text carries a marking; its text and project name are then never emailed.
+    CREATE TABLE IF NOT EXISTS feedback (
+      id TEXT PRIMARY KEY,
+      org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id TEXT,
+      user_name TEXT,
+      user_email TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('problem', 'idea', 'question')),
+      message TEXT NOT NULL,
+      page TEXT,
+      schedule_id TEXT,
+      schedule_name TEXT,
+      restricted BOOLEAN NOT NULL DEFAULT FALSE,
+      emailed BOOLEAN NOT NULL DEFAULT FALSE,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+      closed_by TEXT,
+      closed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS feedback_org_idx ON feedback(org_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS feedback_status_idx ON feedback(status, created_at DESC);
+    -- Small things a member has seen or put away (the newest update read, the first-steps card). No project data.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS help_state JSONB NOT NULL DEFAULT '{}'::jsonb;
+    `,
+  },
 ]
 
 export function checksum(m: Migration): string {
