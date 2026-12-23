@@ -5,6 +5,7 @@
 import type { ScheduleComparison } from '@/lib/analysis/compare'
 import { compareSchedules, type CompareSide } from '@/lib/analysis/compare'
 import { analyzeWindow, type WindowRow, type WindowUpdate } from '@/lib/analysis/windows'
+import { finishPosition } from '@/lib/analysis/finish-position'
 import type { loadScheduleData } from './service'
 
 export type LoadedUpdate = NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>
@@ -15,6 +16,7 @@ export const compareSide = (d: LoadedUpdate): CompareSide => ({
   // File to file: a change of the file's own target dates (re-baselined in P6) still shows.
   activities: d.fileActivities, relationships: d.relationships, longestPath: d.analysis.longestPathSet ?? d.analysis.longestPath,
   finishMilestone: d.analysis.finishMilestone ? { code: d.analysis.finishMilestone.code, forecastFinish: d.analysis.finishMilestone.forecastFinish } : null,
+  finish: finishPosition(d.analysis),
   calendars: d.schedule.calendars, defaultCalendarId: d.schedule.defaultCalendarId, violations: d.analysis.violations ?? [],
   logicLongestPath: d.cpm?.logicLongestPath ?? [], logicFinish: d.cpm?.logicFinish ?? null, options: d.schedule.options ?? null,
 })

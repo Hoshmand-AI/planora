@@ -13,6 +13,7 @@ import { describeCalendarChange } from '@/lib/analysis/compare'
 import type { WindowsAnalysis } from '@/lib/analysis/windows'
 import { windowDriverRows, windowsTableRows, WINDOWS_COLUMNS } from '@/lib/analysis/windows'
 import { fmtDate, fmtDates } from '@/lib/format'
+import { finishLabel } from '@/lib/analysis/finish-position'
 import { EVM_PRINCIPLE_NOTE, percentTypeLabel, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
 import type { ScheduleOptions } from '@/lib/planning/types'
 import { constraintText } from '@/lib/planning/uploaded-edits'
@@ -76,6 +77,9 @@ function markWorkbook(wb: ExcelJS.Workbook, m: ExportMarking | null | undefined)
 
 /* ─── Update comparison ──────────────────────────────── */
 
+/** Each finish with its activity: the date the movement below is measured on, then the last activity's. */
+const finishText = (s: ScheduleComparison['before']) => (s.finishes?.length ? s.finishes.map(f => `${finishLabel(f).replace(/^\w/, x => x.toLowerCase())} ${fmtDate(f.date)}`).join(', ') : `forecast finish ${fmtDate(s.forecastFinish)}`)
+
 export const COMPARISON_SHEETS = ['Summary', 'Added', 'Deleted', 'Durations', 'Dates', 'Constraints', 'Calendars', 'Logic', 'Actuals rewritten', 'Float erosion', 'Driving path', 'Other changes'] as const
 
 /**
@@ -91,8 +95,8 @@ export async function exportComparisonXlsx(c: ScheduleComparison, prov: Provenan
   const ddCols: AnalysisColumn[] = [{ header: `Data date ${c.before.version}`, key: 'beforeDataDate', date: true }, { header: `Data date ${c.after.version}`, key: 'afterDataDate', date: true }]
 
   addAnalysisSheet(wb, 'Summary', [{ header: 'Item', key: 'k', width: 40 }, { header: 'Value', key: 'v', width: 110 }], [
-    { k: 'Earlier update', v: `${c.before.version} — data date ${fmtDate(c.before.dataDate)}, forecast finish ${fmtDate(c.before.forecastFinish)}` },
-    { k: 'Later update', v: `${c.after.version} — data date ${fmtDate(c.after.dataDate)}, forecast finish ${fmtDate(c.after.forecastFinish)}` },
+    { k: 'Earlier update', v: `${c.before.version} — data date ${fmtDate(c.before.dataDate)}, ${finishText(c.before)}` },
+    { k: 'Later update', v: `${c.after.version} — data date ${fmtDate(c.after.dataDate)}, ${finishText(c.after)}` },
     { k: `Finish movement (calendar days)${c.finishActivity ? `, on ${c.finishActivity}` : ''}`, v: c.finishMovement ?? '—' },
     ...(c.finishBasis.after ? [{ k: 'Constrained vs logic-driven finish (later)', v: `${c.finishBasis.after.type} ${fmtDate(c.finishBasis.after.constrainedFinish)} vs logic ${fmtDate(c.finishBasis.after.logicFinish)} (${c.finishBasis.after.days} wd)` }] : []),
     ...(c.windowAttribution ? [{ k: 'Logic-driven finish movement, windows attribution (cd)', v: c.windowAttribution.movement ?? '—' }, { k: 'Finish movement as scheduled, windows attribution (cd)', v: c.windowAttribution.asScheduledMovement ?? '—' }] : []),

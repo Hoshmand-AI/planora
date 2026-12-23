@@ -61,21 +61,22 @@ describe('a plan and its published schedule', () => {
     const g = gen(required)
     const { pos, stored, analysis, schedule } = overview(g)
     const row = buildPortfolio([plan(g)], [schedule], TODAY).rows[0]
-    expect(row).toMatchObject({ kind: 'plan', finish: pos.forecast, required: required ?? null, gapDays: pos.daysLate, finishOf: `${pos.measured!.name} (${pos.measured!.code})`, projectFinish: pos.projectFinish })
+    expect(row).toMatchObject({ kind: 'plan', finish: pos.lead!.date, required: required ?? null, gapDays: pos.daysLate, finishOf: `${pos.lead!.activity!.name} (${pos.lead!.activity!.code})`, otherFinish: pos.beside!.date })
+    // The date answered in the interview is the project's: the last activity must meet it.
+    expect(pos.lead!.last).toBe(!!required)
     const { measured, ...rest } = planFinish(g, schedule)!
     expect({ ...rest, code: measured!.code }).toEqual({ ...pos, measured: undefined, code: pos.measured!.code })
     // Stored at publish as it is read back, and as late on one screen as on the other.
     expect(finishPosition(stored)).toEqual(pos)
     expect(row.status === 'at_risk').toBe(analysis.status === 'at_risk')
   })
-  it('the late alert names the milestone, or the last activity when only that is late', () => {
-    const late = planRow(plan(gen(shift(base.forecast!, -20))), TODAY)
+  it('the late alert names the last activity, which the required date of the plan applies to, or the milestone a date was typed for', () => {
+    // These expected the closeout after the milestone to be left out of the count (20 days, and a separate alert).
+    const late = planRow(plan(gen(shift(base.projectFinish!, -20))), TODAY)
     expect(late.gapDays).toBe(20)
-    expect(late.alerts.find(a => a.code === 'late')!.text).toMatch(/^Substantial completion \(A\d+\) is forecast .*, 20 days after the required/i)
-    const closeout = planRow(plan(gen(shift(base.forecast!, 5))), TODAY)
-    expect(closeout.alerts.map(a => a.code)).toContain('last_late')
-    expect(closeout.alerts.map(a => a.code)).not.toContain('late')
-    expect(closeout.alerts.find(a => a.code === 'last_late')!.text).toMatch(/^The last activity, .* finishes /)
+    expect(late.alerts.find(a => a.code === 'late')!.text).toMatch(/^The last activity \(.*\) is forecast .*, 20 days after the required/)
+    const typed = planRow(plan(free), TODAY, {}, overview(free, { requiredFinish: shift(base.forecast!, -20) }).schedule)
+    expect(typed.alerts.find(a => a.code === 'late')!.text).toMatch(/^Substantial completion \(A\d+\) is forecast .*, 20 days after the required/i)
   })
   it('a milestone and a required date set on the Overview hold for the plan until its own answer changes', () => {
     const entered = shift(base.forecast!, -7)

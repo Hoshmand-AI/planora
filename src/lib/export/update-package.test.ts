@@ -61,7 +61,7 @@ describe('update narrative and cover', () => {
     expect(md).toContain('### Summary'); expect(md).toContain('#### Detail'); expect(md).toContain('Path text')
   })
   it('the cover lists the source hash, the data date and every file', () => {
-    const md = packageCover({ project: 'Tower B', version: 'Update 4', dataDate: '2026-03-16', forecastFinish: null, previous: null, prov, files: [{ name: 'a.pdf', what: 'x', sha256: 'ff' }], notes: ['No comparison.'] })
+    const md = packageCover({ project: 'Tower B', version: 'Update 4', dataDate: '2026-03-16', finish: null, previous: null, prov, files: [{ name: 'a.pdf', what: 'x', sha256: 'ff' }], notes: ['No comparison.'] })
     expect(md).toContain('| Data date | 03/16/2026 |'); expect(md).toContain('| Source SHA-256 | abc123 |'); expect(md).toContain('| a.pdf | x | ff |')
   })
 })

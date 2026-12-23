@@ -223,7 +223,7 @@ export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the
         <h3 className="text-subhead font-semibold text-ink pt-1">What moves the finish</h3>
         <div className="rounded-[14px] border border-warm-200 bg-white divide-y divide-warm-200">
           <Card id="driving" open={isOpen('driving')} onToggle={() => toggle('driving')} meta={b.driving.today ? b.driving.today.code : 'No driving path'} icon={<Route size={15} />} title="What is driving the project" sub="The open activities that set the finish date, in order">
-          {b.driving.today ? <p className="text-body text-ink"><strong>Driving today:</strong> {b.driving.today.code} {b.driving.today.name}{b.driving.today.date ? `, finish ${fmtDate(b.driving.today.date)}` : ''}</p> : <p className="text-body text-warm-600">No driving path: the schedule has no logic RunF9 can calculate.</p>}
+          {b.driving.today ? <p className="text-body text-ink"><strong>{b.staleNote && b.dataDate ? `Driving at the data date ${fmtDate(b.dataDate)}:` : 'Driving today:'}</strong> {b.driving.today.code} {b.driving.today.name}{b.driving.today.date ? `, finish ${fmtDate(b.driving.today.date)}` : ''}</p> : <p className="text-body text-warm-600">No driving path: the schedule has no logic RunF9 can calculate.</p>}
           {b.driving.path.length > 1 && <ol className="list-decimal pl-5 text-body text-warm-700 space-y-0.5">{b.driving.path.map(r => <li key={r.id}>{r.code} {r.name}{r.date ? ` · ${fmtDate(r.date)}` : ''}</li>)}</ol>}
           <Link href={`/dashboard/timeline?schedule=${encodeURIComponent(sid!)}${b.driving.today ? `&a=${encodeURIComponent(b.driving.today.code)}` : ''}`} className="text-body font-medium text-accent-600 hover:underline">Open on the Gantt chart</Link>
         </Card>
@@ -339,7 +339,7 @@ export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the
             <Register sid={sid!} items={items} canWrite={canWrite} activities={data.activities} onChanged={load} today={b.asOf} />
           </Card>
           {has.changed && <Card id="changed" open={isOpen('changed')} onToggle={() => toggle('changed')} meta={changedMeta(b.changed)} icon={<GitBranch size={15} />} title="What changed" sub="Changes made in RunF9 in the last 7 days, and since the previous update">
-        {b.changed.finishMovedDays != null && <p className="text-body text-ink">With all RunF9 edits, the finish is <strong>{Math.abs(b.changed.finishMovedDays)} day{Math.abs(b.changed.finishMovedDays) === 1 ? '' : 's'} {b.changed.finishMovedDays > 0 ? 'later' : 'earlier'}</strong> than the schedule as submitted{b.headline.measured ? ` (measured on ${b.headline.measured.name})` : ''}.</p>}
+        {b.changed.finishMovedDays != null && <p className="text-body text-ink">With all RunF9 edits, {b.changed.finishOf ? `${b.changed.finishOf} finishes` : 'the finish is'} <strong>{Math.abs(b.changed.finishMovedDays)} day{Math.abs(b.changed.finishMovedDays) === 1 ? '' : 's'} {b.changed.finishMovedDays > 0 ? 'later' : 'earlier'}</strong> than in the schedule as submitted.</p>}
         {b.changed.edits.length === 0 ? <p className="text-body text-warm-600">No changes were made in RunF9 in the last 7 days.</p> : (
           <ul className="space-y-1.5">{b.changed.edits.map((c, i) => (
             <li key={i} className="rounded-lg border-l-2 border-accent-500 bg-accent-100 px-3 py-2 text-body text-warm-700">

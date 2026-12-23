@@ -15,7 +15,7 @@ import { defaultCalendar } from '@/lib/planning/calendar'
 import { compileMinuteCalendar, timedInstant } from '@/lib/planning/minute-calendar'
 import { finishLimitOf } from '@/lib/planning/contract-target'
 import { fmtDate } from '@/lib/format'
-import { pickFinishCandidate } from '@/lib/analysis/finish-milestone'
+import { pickFinishCandidate, type FinishLink } from '@/lib/analysis/finish-milestone'
 import { baselineExecution, DEFAULT_DCMA_RULES, fmtIndex, roundIndex } from '@/lib/analysis/dcma'
 import { applyBaseline, summarizeBaseline, type BaselineSummary, type ResolvedBaseline } from '@/lib/analysis/baseline'
 
@@ -194,13 +194,14 @@ const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !
  * list), else an end activity, preferring finish-constrained milestones. Interim milestones (dry-in,
  * topping out, NTP...) never beat a completion milestone.
  */
-export function pickFinishMilestone(activities: Activity[], hasSuccessor: Set<string>, finishOf: (a: Activity) => string | null, designated?: string | null): Activity | null {
+export function pickFinishMilestone(activities: Activity[], links: FinishLink[], finishOf: (a: Activity) => string | null, designated?: string | null): Activity | null {
+  const hasSuccessor = new Set(links.map(l => l.from))
   return pickFinishCandidate(
     activities.filter(isWork).map(a => ({
       id: a.id, code: a.activityId, name: a.name, isMilestone: a.activityType === 'milestone', milestoneKind: a.milestoneKind ?? null,
       constraintType: a.constraintType ?? null, constraint2Type: a.constraint2Type ?? null, hasSuccessor: hasSuccessor.has(a.id), finish: finishOf(a), a,
     })),
-    designated,
+    designated, links,
   )?.pick.a ?? null
 }
 
@@ -295,7 +296,6 @@ export function analyzeSchedule(input: {
   const fromBaseline = rb?.source === 'baseline_upload' || rb?.source === 'p6_embedded'
   const work = activities.filter(isWork)
   const open = work.filter(isOpen)
-  const hasSucc = new Set(input.links.map(l => l.from))
   const violationById = new Map((cpm?.violations ?? []).map(v => [v.id, v]))
   // Forecast per activity: what logic says, even where a mandatory constraint on it or upstream of
   // it pins the displayed date earlier (cpm.logicTimes); a constraint that holds work later stands.
@@ -317,14 +317,16 @@ export function analyzeSchedule(input: {
   }
   const finishes = work.map(forecastOf).filter((d): d is string => !!d).sort()
   const forecastFinish = cpm?.logicFinish && finishes.length ? [cpm.logicFinish, finishes[finishes.length - 1]].sort()[1] : (finishes[finishes.length - 1] ?? null)
-  // The activity that finishes last: the completion milestone on a tie, else a milestone, so the date is named by what it means.
-  const lastDay = finishes[finishes.length - 1]?.slice(0, 10)
-  const last = lastDay ? work.filter(a => forecastOf(a)?.slice(0, 10) === lastDay).sort((x, y) => Number(y.activityType === 'milestone') - Number(x.activityType === 'milestone'))[0] : undefined
   const scheduledFinish = cpm?.projectFinish ?? work.map(a => (isOpen(a) ? a.earlyFinish : a.actualFinish || a.earlyFinish)).filter((d): d is string => !!d).sort().pop() ?? null
   const logicFinish = cpm?.logicFinish ?? forecastFinish
   const forecastBasis: 'scheduled' | 'logic' = forecastFinish && scheduledFinish && forecastFinish > scheduledFinish && (cpm?.violations.length ?? 0) > 0 ? 'logic' : 'scheduled'
 
-  const fm = pickFinishMilestone(work, hasSucc, forecastOf, input.finishMilestoneId)
+  const fm = pickFinishMilestone(work, input.links, forecastOf, input.finishMilestoneId)
+  // The activity that finishes last. On a tie: the completion milestone, else a milestone, else the end of the network,
+  // so the date is named by what it means (Final Completion, not the punch list that ends the same day).
+  const lastDay = finishes[finishes.length - 1]?.slice(0, 10), leads = new Set(input.links.map(l => l.from))
+  const rank = (a: Activity) => Number(a.id === fm?.id) * 4 + Number(a.activityType === 'milestone') * 2 + Number(!leads.has(a.id))
+  const last = lastDay ? work.filter(a => forecastOf(a)?.slice(0, 10) === lastDay).sort((x, y) => rank(y) - rank(x))[0] : undefined
   let finishMilestone: FinishMilestone | null = null
   if (fm) {
     const f = forecastOf(fm)
@@ -415,7 +417,7 @@ export function analyzeSchedule(input: {
     : null
   if (startConstraint) drivingConstraints.unshift(startConstraint)
   const endAct = trace.path.length ? byId.get(trace.path[trace.path.length - 1]) : undefined
-  const openEnd = endAct && isOpen(endAct) && endAct.activityType !== 'milestone' && !hasSucc.has(endAct.id) && endAct.id !== finishMilestone?.id
+  const openEnd = endAct && isOpen(endAct) && endAct.activityType !== 'milestone' && !leads.has(endAct.id) && endAct.id !== finishMilestone?.id
     ? { id: endAct.id, code: endAct.activityId } : null
   const drivingPath: NonNullable<ScheduleAnalysis['drivingPath']> = { basis: trace.basis, ids: trace.path, constraints: drivingConstraints, openEnd }
 
@@ -449,17 +451,25 @@ export function analyzeSchedule(input: {
     const moved = finishMilestone?.finished && measured !== 'Forecast finish' ? 'finished' : 'is'
     if (varianceDays != null && varianceDays > 14) bump('at_risk', `${measured} ${moved} ${varianceDays} calendar days behind baseline.`)
     else if (varianceDays != null && varianceDays > 0) bump('attention', `${measured} ${moved} ${varianceDays} calendar day${varianceDays === 1 ? '' : 's'} behind baseline.`)
-    // Required completion is compared with the contract (finish) milestone, so a required date equal
-    // to Substantial Completion is met even when a punch list and Final Completion follow it.
-    const completion = finishMilestone?.forecastFinish ?? forecastFinish
+    // A date entered in RunF9 is the contract milestone's: a punch list and Final Completion may follow it. The file's
+    // Must Finish By is the project's, as in P6 (the whole network's late finish): the last activity must meet it.
+    const own = !!input.enteredRequired && !!finishMilestone?.forecastFinish
+    const completion = own ? finishMilestone!.forecastFinish : forecastFinish
     const required = input.enteredRequired ?? input.mustFinishBy
     if (required && completion && day(completion) > day(required)) {
-      const ms = finishMilestone?.forecastFinish ? `${finishMilestone.code} ${finishMilestone.name}` : null
-      const by = `the required finish ${fmtDate(required)}${input.enteredRequired ? ' entered in RunF9' : ''}`
-      const over = calDays(required, completion)
-      bump('at_risk', !ms ? `Forecast finish ${fmtDate(completion)} is after ${by}.`
-        : finishMilestone!.finished ? `${ms} finished ${fmtDate(completion)}, ${over} calendar day${over === 1 ? '' : 's'} after ${by}.`
-          : `${ms} is forecast for ${fmtDate(completion)}, after ${by}.`)
+      const apart = !own && !!last && last.id !== fm?.id
+      const ms = own ? `${finishMilestone!.code} ${finishMilestone!.name}` : last ? `${last.activityId} ${last.name}${apart ? ', the last activity,' : ''}` : null
+      const by = `the required finish ${fmtDate(required)}${input.enteredRequired ? ' entered in RunF9' : ' (Must Finish By)'}`
+      const over = `${calDays(required, completion)} calendar day${calDays(required, completion) === 1 ? '' : 's'} after ${by}.`
+      bump('at_risk', !ms ? `Forecast finish ${fmtDate(completion)} is ${over}`
+        : !apart && finishMilestone?.finished ? `${ms} finished ${fmtDate(completion)}, ${over}`
+          : `${ms} is forecast for ${fmtDate(completion)}, ${own ? `after ${by}.` : over}`)
+    }
+    // A date typed for the milestone does not replace the project's own: work after the milestone still has to meet it.
+    const must = input.mustFinishBy
+    if (own && must && forecastFinish && last && day(completion!) !== day(forecastFinish) && day(forecastFinish) > day(must)) {
+      const n = calDays(must, forecastFinish)
+      bump('at_risk', `${last.activityId} ${last.name}, the last activity, is forecast for ${fmtDate(forecastFinish)}, ${n} calendar day${n === 1 ? '' : 's'} after the required finish ${fmtDate(must)} (Must Finish By).`)
     }
     if (input.today && forecastFinish && day(forecastFinish) < day(input.today)) {
       // Named when it is not the milestone's date, so it is not read as a second forecast for the milestone.

@@ -2,7 +2,7 @@
 // few days, and which activities moved because of the edits (the schedule with the edits against the
 // file as submitted). The Schedule tab and the Daily Brief highlight these while the changes are recent.
 
-import { finishPosition } from '@/lib/analysis/finish-position'
+import { finishMove } from '@/lib/analysis/finish-position'
 import { loadScheduleData } from '@/lib/planning/service'
 import type { ScheduleEditChange } from '@/lib/planning/uploaded-edits'
 
@@ -17,8 +17,9 @@ export interface ChangeImpact {
   /** Open activities whose dates differ from the schedule as submitted, largest move first */
   moved: { id: string; code: string; name: string; startDays: number; finishDays: number }[]
   movedCount: number
-  /** Finish of the contract milestone (finish-position.ts) with the edits against the finish as submitted (calendar days; + is later) */
+  /** How far the edits move the finish the schedule as submitted is held against (finishMove; calendar days, + is later), and whose it is when there are two */
   finishMovedDays: number | null
+  finishOf: string | null
 }
 
 const day = (v: string | null | undefined) => (v ? v.slice(0, 10) : null)
@@ -28,7 +29,7 @@ const touched = (c: ScheduleEditChange): string[] => ('activityId' in c ? [c.act
 export async function loadChangeImpact(scheduleId: string, orgId: string, now = Date.now()): Promise<ChangeImpact | null> {
   const data = await loadScheduleData(scheduleId, orgId, { basis: 'scenario' })
   if (!data) return null
-  const empty: ChangeImpact = { windowDays: HIGHLIGHT_DAYS, changed: [], moved: [], movedCount: 0, finishMovedDays: null }
+  const empty: ChangeImpact = { windowDays: HIGHLIGHT_DAYS, changed: [], moved: [], movedCount: 0, finishMovedDays: null, finishOf: null }
   const since = now - HIGHLIGHT_DAYS * 86_400_000
   const recent = data.edits.filter(e => e.status === 'applied' && Date.parse(e.at) >= since).reverse()
   if (!recent.length) return empty
@@ -53,6 +54,6 @@ export async function loadChangeImpact(scheduleId: string, orgId: string, now = 
     if (startDays || finishDays) moved.push({ id: a.id, code: a.activityId, name: a.name, startDays, finishDays })
   }
   moved.sort((x, y) => Math.abs(y.finishDays) - Math.abs(x.finishDays) || Math.abs(y.startDays) - Math.abs(x.startDays))
-  const f0 = finishPosition(submitted.analysis).forecast, f1 = finishPosition(data.analysis).forecast
-  return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.slice(0, MAX_MOVED), movedCount: moved.length, finishMovedDays: f0 && f1 ? diff(f0, f1) : null }
+  const move = finishMove(submitted.analysis, data.analysis, data.activities)
+  return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.slice(0, MAX_MOVED), movedCount: moved.length, finishMovedDays: move?.days ?? null, finishOf: move?.who ?? null }
 }

@@ -35,7 +35,7 @@ export default function ProjectPage() {
     window.addEventListener('hashchange', go)
     return () => window.removeEventListener('hashchange', go)
   }, [router])
-  // The daily brief's headline: the same milestone's forecast with the edits made in RunF9, when there are any.
+  // The daily brief's headline: the same finish with the edits made in RunF9, when there are any.
   const [headline, setHeadline] = useState<DailyBrief['headline'] | null | undefined>(undefined)
   useEffect(() => { setHeadline(undefined) }, [selectedSchedule?.id])
   // Bumped when the contract milestone or the required date changes, so the brief below is read again.
@@ -122,7 +122,7 @@ export default function ProjectPage() {
         {!!mx.reread && <RereadNotice scheduleId={selectedSchedule.id} reread={mx.reread as { note: string; again: boolean; accept: boolean }} canEdit={can('schedule.write')} onDone={reloadNumbers} />}
         <FinishHero status={status} position={position}
           projectStart={(mx.projectStart as string) || null} dataDate={selectedSchedule.dataDate ?? null}
-          withEdits={Number(mx.editsCount ?? 0) > 0 ? headline?.forecast : null}
+          withEdits={Number(mx.editsCount ?? 0) > 0 ? headline?.withEdits : null}
           reason={!m ? (metricsError ? 'The numbers for this schedule could not be loaded.' : 'Reading this schedule…') : statusReasons[0] ? null
             : status === 'no_baseline' && !position?.required ? (isBaselineUpload
               ? 'This upload is the baseline. Upload a status update of the same project and RunF9 measures variance against it.'

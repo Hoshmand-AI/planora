@@ -11,6 +11,9 @@ import { fmtDate, fmtDates, fmtDay } from '@/lib/format'
 import { postJson } from './ui'
 import { PlainEnglishEdit, type EditPreview } from './PlainEnglishEdit'
 
+/** Whose date a forecast is, when the milestone and the last activity finish on different days. */
+const ofWhom = (d: { forecastFinishOf?: unknown } | Record<string, unknown>) => (d.forecastFinishOf ? ` for ${d.forecastFinishOf}` : '')
+
 interface EditRow {
   id: string; label: string; before: string; after: string; reason: string; by: string; byName?: string | null; at: string
   status: 'applied' | 'skipped'; note?: string; source?: 'manual' | 'recovery' | 'leveling' | 'instruction'
@@ -18,7 +21,7 @@ interface EditRow {
 interface ActivityChoice { id: string; code: string; name: string; type: string; status: string; remaining: number; constraint: string | null }
 interface EditsData {
   edits: EditRow[]; reverted: { id: string; reason: string; at: string; revertedAt: string | null; revertReason: string | null }[]
-  forecastFinish: string | null; minFloat: number | null; editable: boolean
+  forecastFinish: string | null; forecastFinishOf?: string | null; minFloat: number | null; editable: boolean
   activities: ActivityChoice[]; relationships: { predecessorId: string; successorId: string; type: string; lag: number }[]
 }
 type Change = Record<string, unknown>
@@ -119,14 +122,14 @@ export function EditsPanel({ scheduleId, canEdit, onChanged, refreshKey }: { sch
     const r = await postJson(`/api/schedules/${scheduleId}/edits`, { changes: pending, reason: why, source: 'instruction' })
     if (!r.ok) return { error: String(r.data.error || 'The change was not applied.') }
     setData(r.data as unknown as EditsData); setLastAdded((r.data.added as string[]) || []); onChanged()
-    return { done: `Applied ${pending.length} edit${pending.length === 1 ? '' : 's'} to the "With RunF9 edits" scenario. Forecast finish ${fmtDate(String(r.data.forecastFinish ?? ''))}.` }
+    return { done: `Applied ${pending.length} edit${pending.length === 1 ? '' : 's'} to the "With RunF9 edits" scenario. Forecast finish ${fmtDate(String(r.data.forecastFinish ?? ''))}${ofWhom(r.data)}.` }
   }
   const undoText = async () => {
     const r = await fetch(`/api/schedules/${scheduleId}/edits?${new URLSearchParams({ editIds: lastAdded.join(','), reason: 'Undone right after applying the plain-English change' })}`, { method: 'DELETE' })
     const d = await r.json().catch(() => ({}))
     if (!r.ok) return { error: String(d.error || 'Could not undo the change.') }
     setData(d); setLastAdded([]); onChanged()
-    return { done: `Undone (${(d.reverted as string[] | undefined)?.length ?? 0} edit${(d.reverted as string[] | undefined)?.length === 1 ? '' : 's'} reverted, kept in the audit log). Forecast finish ${fmtDate(String(d.forecastFinish ?? ''))}.` }
+    return { done: `Undone (${(d.reverted as string[] | undefined)?.length ?? 0} edit${(d.reverted as string[] | undefined)?.length === 1 ? '' : 's'} reverted, kept in the audit log). Forecast finish ${fmtDate(String(d.forecastFinish ?? ''))}${ofWhom(d)}.` }
   }
 
   if (!data) return <p className="text-body text-warm-600">{err || 'Loading…'}</p>
@@ -135,7 +138,7 @@ export function EditsPanel({ scheduleId, canEdit, onChanged, refreshKey }: { sch
     <div className="space-y-4 text-body text-warm-700">
       <p className="text-warm-600">Edits change RunF9&apos;s copy of this schedule only; the uploaded file is kept unchanged. Each edit is recalculated with the full network, recorded with its reason in the audit log, and included in exports and reports.</p>
       {applied.length === 0 ? <p>No edits yet.</p> : (
-        <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Edits made in RunF9"><table className="w-full text-body [&_th]:text-caption"><caption className="text-left font-semibold text-ink mb-1">{applied.length} edit{applied.length === 1 ? '' : 's'} made in RunF9 · forecast finish {fmtDate(data.forecastFinish)}</caption>
+        <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Edits made in RunF9"><table className="w-full text-body [&_th]:text-caption"><caption className="text-left font-semibold text-ink mb-1">{applied.length} edit{applied.length === 1 ? '' : 's'} made in RunF9 · forecast finish {fmtDate(data.forecastFinish)}{ofWhom(data)}</caption>
           <thead><tr><th className={th}>Change</th><th className={th}>Before</th><th className={th}>After</th><th className={th}>Reason</th><th className={th}>By</th>{canEdit && data.editable && <th className={th}><span className="sr-only">Revert</span></th>}</tr></thead>
           <tbody>{applied.map(e => (
             <tr key={e.id} className={e.status === 'skipped' ? 'text-warm-500' : ''}>
@@ -210,7 +213,7 @@ export function RecoveryPanel({ scheduleId, canEdit, onApplied, refreshKey, basi
     const r = await postJson(`/api/schedules/${scheduleId}/edits`, { changes: o.changes, reason: reasons[o.id] ?? o.reason, source: 'recovery', optionId: o.id })
     setBusy('')
     if (!r.ok) { setMsg(r.data.error || 'The option was not applied.'); return }
-    setMsg(`Applied to the "With RunF9 edits" scenario: ${o.title}. Scenario forecast finish ${fmtDate(String(r.data.forecastFinish ?? ''))}; the schedule as submitted is unchanged.`)
+    setMsg(`Applied to the "With RunF9 edits" scenario: ${o.title}. Scenario forecast finish ${fmtDate(String(r.data.forecastFinish ?? ''))}${ofWhom(r.data)}; the schedule as submitted is unchanged.`)
     onApplied()
   }
 
@@ -224,7 +227,7 @@ export function RecoveryPanel({ scheduleId, canEdit, onApplied, refreshKey, basi
         <ul className="space-y-3">{data.options.map(o => (
           <li key={o.id} className="border border-warm-200 rounded-lg p-3 bg-warm-50">
             <p className="font-semibold text-ink">{o.title}</p>
-            <p className="mt-0.5">{data.milestone ? data.milestone.code : 'Finish'} {fmtDate(o.newFinish)} ({o.daysSaved > 0 ? `${o.daysSaved} calendar days earlier` : o.daysSaved < 0 ? `${-o.daysSaved} days later` : 'no change'}){o.minFloatBefore != null && o.minFloatAfter != null ? ` · lowest float ${o.minFloatBefore} → ${o.minFloatAfter} work days` : ''}{o.meetsDate != null ? (o.meetsDate ? ' · meets the required date' : ' · still after the required date') : ''}.</p>
+            <p className="mt-0.5">{data.milestone ? data.milestone.code : 'Finish'} {fmtDate(o.newFinish)} ({o.daysSaved > 0 ? `${o.daysSaved} calendar days earlier` : o.daysSaved < 0 ? `${-o.daysSaved} days later` : 'no change'}){o.minFloatBefore != null && o.minFloatAfter != null ? ` · lowest float ${o.minFloatBefore} → ${o.minFloatAfter} work days` : ''}{o.meetsDate != null ? (o.meetsDate ? ' · meets the required date' : o.newFinish <= (data.required ?? '') ? ' · on or before the required date, but some work still has negative float' : ' · still after the required date') : ''}.</p>
             <p className="text-warm-600 mt-1">{o.description} <span className="text-warm-700">Trade-off:</span> {o.tradeoff}</p>
             {canEdit && data.editable && (
               <div className="flex flex-wrap gap-2 items-end mt-2">

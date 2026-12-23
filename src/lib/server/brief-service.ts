@@ -6,7 +6,7 @@ import { getScheduleSeries } from '@/lib/db'
 import { compareSchedules, orderSeries } from '@/lib/analysis/compare'
 import { buildDailyBrief, missingScope, type BriefChange, type BriefWhatIf, type DailyBrief, type SiteObservation } from '@/lib/analysis/daily-brief'
 import { extractSignals, SIGNAL_DOC_TYPES } from '@/lib/analysis/correspondence'
-import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
+import { finishMove, finishPosition, finishWho, missedBy } from '@/lib/analysis/finish-position'
 import { projectWatch, type BriefAlert, type ProjectWatch, type WatchChunk } from '@/lib/analysis/project-watch'
 import { compareSide } from '@/lib/planning/compare-service'
 import { loadScheduleData, networkOf } from '@/lib/planning/service'
@@ -47,7 +47,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const base = data.cpm ? evaluateNetwork(net, []) : null
   // The one source of the forecast, the required date and the days between them (also the Overview, Projects and reports).
   const pos = finishPosition(data.analysis)
-  const theFinish = pos.separate && pos.measured ? measuredName(pos.measured) : 'the finish'
+  const theFinish = pos.beside && pos.lead ? finishWho(pos.lead) : 'the finish'
   const byCode = new Map(data.activities.map(a => [a.activityId.toLowerCase(), a]))
   const byId = new Map(data.activities.map(a => [a.id, a]))
   const openTask = (a: (typeof data.activities)[number] | undefined) => !!a && a.activityType === 'task' && a.status !== 'complete' && !a.actualFinish
@@ -170,11 +170,10 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const brief = buildDailyBrief({
     today, dataDate: s.dataDate, activities: data.activities, relationships: data.relationships,
     forecastFinish: data.analysis.forecastFinish,
-    required: pos.required ? { date: pos.required.date, source: pos.required.source, milestone: pos.measured } : null,
-    milestoneForecast: pos.forecast, measured: pos.measured,
-    projectFinish: pos.separate ? { date: pos.projectFinish!, activity: pos.lastActivity, after: pos.lastAfterRequired } : null,
+    required: pos.required ? { date: pos.required.date, source: pos.required.source, milestone: pos.lead?.activity ?? null } : null,
+    milestoneForecast: pos.lead?.date ?? null, measured: pos.lead?.activity ?? null, measuredLast: pos.lead?.last, beside: pos.beside, projectMissed: pos.projectMissed,
     drivingPathIds: data.analysis.drivingPath?.ids?.length ? data.analysis.drivingPath.ids : base?.longestPath ?? [],
-    register, signals, changes, submittedFinish: data.editsApplied && data.submittedAnalysis ? finishPosition(data.submittedAnalysis).forecast : null,
+    register, signals, changes, finishMove: data.editsApplied && data.submittedAnalysis ? finishMove(data.submittedAnalysis, data.analysis, data.activities) : null,
     whatIfs, logic, missingScope: missingScope(data.activities, s.projectType, s.name), sinceLastUpdate, observations, tzOffsetMinutes: o.tzOffsetMinutes ?? 0,
   })
   // The project's documents read against the schedule: contract clauses, drawings and specifications, field reports.
@@ -189,15 +188,18 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   const alerts: BriefAlert[] = []
   const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`
   // The short line names the milestone or the activity, so the list does not repeat the count shown beside it.
+  const asOf = brief.staleDays ? ` (data date ${us(brief.dataDate)})` : ''
   const late = (rows: typeof brief.overdue.shouldHaveFinished, count: number, verb: string): string | undefined => {
     const r = rows[0]
     if (!r) return undefined
     const first = `${r.code} ${r.name} should have ${verb}${r.date ? ` ${r.date}` : ''}${r.daysLate ? `, ${n(r.daysLate, 'day')} late` : ''}`
-    return count > 1 ? `${first}; ${n(count - 1, 'more activity', 'more activities')} also late.` : `${first}.`
+    return count > 1 ? `${first}; ${n(count - 1, 'more activity', 'more activities')} also late${asOf}.` : `${first}${asOf}.`
   }
   // Late work with float to spare is worth watching, not acting on today: only late work that is critical, or has used
   // up its float, is an "Act". This is what ranks the list.
   const urgent = (rows: typeof brief.overdue.shouldHaveFinished): 'act' | 'watch' => rows.some(r => r.critical || (r.float ?? 0) <= (r.daysLate ?? 0)) ? 'act' : 'watch'
+  // An old file is no evidence of what is late today: its age is the first thing to act on, in place of the late work.
+  if (brief.staleNote) alerts.push({ level: 'act', section: 'deadline', text: brief.staleNote })
   // A milestone achieved late is a fact to keep in view; there is nothing left to do about its date today.
   if (brief.headline.status === 'behind' && brief.headline.finished) alerts.push({ level: 'watch', section: 'deadline', text: `${brief.headline.milestone ?? 'The project'} finished ${n(brief.headline.daysBehind!, 'day')} after the required date.`,
     short: `${brief.headline.milestone ?? 'The project'} finished ${brief.headline.forecast}, required ${brief.headline.required}.` })
@@ -209,8 +211,12 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
         ? `${brief.headline.milestone ?? 'The project finish'} was required ${brief.headline.required} and is not finished: ${n(brief.headline.daysBehind!, 'day')} overdue.`
         : `${brief.headline.milestone ?? 'The project finish'} is forecast ${brief.headline.forecast}, required ${brief.headline.required}.`
       : undefined })
-  if (brief.overdue.finishCount) alerts.push({ level: urgent(brief.overdue.shouldHaveFinished), section: 'overdue', text: `${n(brief.overdue.finishCount, 'activity', 'activities')} should have finished by now with no actual finish.`, short: late(brief.overdue.shouldHaveFinished, brief.overdue.finishCount, 'finished') })
-  if (brief.overdue.startCount) alerts.push({ level: urgent(brief.overdue.shouldHaveStarted), section: 'overdue', text: `${n(brief.overdue.startCount, 'activity', 'activities')} should have started by now with no actual start.`, short: late(brief.overdue.shouldHaveStarted, brief.overdue.startCount, 'started') })
+  // The milestone's own date says nothing of the project's: a missed Must Finish By is its own alert.
+  const pm = pos.projectMissed
+  if (pm) alerts.push({ level: pm.finish.finished ? 'watch' : 'act', section: 'deadline', text: `The project ${pm.finish.finished ? 'finished' : 'is forecast to finish'} ${missedBy(pm)}.`,
+    short: `${pm.finish.activity ? `${pm.finish.activity.code} ${pm.finish.activity.name}` : 'The last activity'} ${pm.finish.finished ? 'finished' : 'is forecast'} ${pm.finish.date}, ${pm.source} ${pm.date}.` })
+  if (brief.overdue.finishCount && !brief.staleNote) alerts.push({ level: urgent(brief.overdue.shouldHaveFinished), section: 'overdue', text: `${n(brief.overdue.finishCount, 'activity', 'activities')} should have finished by now with no actual finish${asOf}.`, short: late(brief.overdue.shouldHaveFinished, brief.overdue.finishCount, 'finished') })
+  if (brief.overdue.startCount && !brief.staleNote) alerts.push({ level: urgent(brief.overdue.shouldHaveStarted), section: 'overdue', text: `${n(brief.overdue.startCount, 'activity', 'activities')} should have started by now with no actual start${asOf}.`, short: late(brief.overdue.shouldHaveStarted, brief.overdue.startCount, 'started') })
   // The attention list shows one line per item: the fact and its number. The full sentence stays in `text`.
   const usd = (v: number) => '$' + Math.round(v).toLocaleString('en-US')
   const contractShort = (c: (typeof watch.contract)[number]): string | undefined =>
@@ -229,10 +235,10 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   if (overdueItems.length) alerts.push({ level: 'act', section: 'register', text: `${n(overdueItems.length, 'register item')} past due: ${overdueItems.slice(0, 2).map(r => r.title).join('; ')}.` })
   const newDelays = signals.filter(x => x.kind === 'delay')
   if (newDelays.length) alerts.push({ level: 'watch', section: 'signals', text: `${n(newDelays.length, 'delay')} reported in emails, minutes or field reports${newDelays[0].activity ? `, including ${newDelays[0].activity.code} ${newDelays[0].activity.name}` : ''}.` })
-  if (brief.today.starting.length || brief.today.finishing.length) alerts.push({ level: 'watch', section: 'today', text: `Today: ${n(brief.today.starting.length, 'start')} and ${n(brief.today.finishing.length, 'finish', 'finishes')} are scheduled${[...brief.today.starting, ...brief.today.finishing].some(r => r.critical) ? ', some on the critical path' : ''}.` })
+  if (!brief.staleNote && (brief.today.starting.length || brief.today.finishing.length)) alerts.push({ level: 'watch', section: 'today', text: `Today: ${n(brief.today.starting.length, 'start')} and ${n(brief.today.finishing.length, 'finish', 'finishes')} are scheduled${[...brief.today.starting, ...brief.today.finishing].some(r => r.critical) ? ', some on the critical path' : ''}.` })
   if (brief.lookahead.becomingCritical.length) alerts.push({ level: 'watch', section: 'lookahead', text: `${n(brief.lookahead.becomingCritical.length, 'activity is', 'activities are')} within ${10} work days of becoming critical.` })
   if (watch.notInSchedule.length) alerts.push({ level: 'watch', section: 'documents', text: `The project documents name ${n(watch.notInSchedule.length, 'kind')} of work that no activity covers: ${watch.notInSchedule.slice(0, 3).map(x => x.label).join('; ')}.` })
-  if (brief.staleDays != null && brief.staleDays > 10) alerts.push({ level: 'watch', section: 'deadline', text: `Progress is ${brief.staleDays} days old. Record progress or upload an update.` })
+  if (!brief.staleNote && brief.staleDays != null && brief.staleDays > 10) alerts.push({ level: 'watch', section: 'deadline', text: `Progress is ${brief.staleDays} days old. Record progress or upload an update.` })
 
   // What to act on comes first; within each level the order above (deadline, late work, contract, field) stands.
   alerts.sort((a, b) => (a.level === 'act' ? 0 : 1) - (b.level === 'act' ? 0 : 1))

@@ -22,6 +22,7 @@ import { buildCpmInput, isMinutePrecise, lengthened, normalizeConstraintType } f
 import { workMinutesPerDay } from '@/lib/planning/minute-calendar'
 import { countWorkDaysInclusive, defaultCalendar, isValidDate, toDayNumber, workDaysBetween } from '@/lib/planning/calendar'
 import { pickFinishCandidate } from '@/lib/analysis/finish-milestone'
+import { finishLimitOf } from '@/lib/planning/contract-target'
 import { fmtDate } from '@/lib/format'
 
 export const HIGH_FLOAT_DAYS = 44
@@ -570,22 +571,26 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
         id: a.id, code: a.code, name: a.name, isMilestone: a.type === 'milestone', milestoneKind: a.milestoneKind ?? null,
         constraintType: normalizeConstraintType(a.constraint?.type) ?? null, constraint2Type: normalizeConstraintType(a.constraint2?.type) ?? null, hasSuccessor: hasSucc.has(a.id), finish: a.actualFinish ?? efOf(a), a,
       })),
-      s.finishMilestoneId,
+      s.finishMilestoneId, links,
     )
     const fm = picked?.pick.a ?? null
     const scheduled = fm ? efOf(fm) : null
     const logicLater = fm ? res?.logicTimes?.[fm.id]?.earlyFinish ?? res?.violations.find((v) => v.id === fm.id)?.logicFinish ?? null : null
     const forecast = logicLater && (!scheduled || logicLater > scheduled) ? logicLater : scheduled
     const fmCal = (fm?.calendarId && calById.get(fm.calendarId)) || defaultCal
-    const ct = normalizeConstraintType(fm?.constraint?.type)
-    const contract = !!fm && !!ct && (ct === 'MFO' || ct === 'FO' || ct === 'FNLT') && isValidDate(fm.constraint?.date)
+    // Its own finish date, the second constraint's when that is the one (the same reading as contract-target.ts).
+    const limit = fm ? finishLimitOf({
+      constraintType: normalizeConstraintType(fm.constraint?.type) ?? null, constraintDate: isValidDate(fm.constraint?.date) ? fm.constraint!.date! : null,
+      constraint2Type: normalizeConstraintType(fm.constraint2?.type) ?? null, constraint2Date: isValidDate(fm.constraint2?.date) ? fm.constraint2!.date! : null,
+    }) : null
     const entered = !!fm && isValidDate(s.enteredRequired)
     const target = entered
       ? { date: s.enteredRequired!, basis: `the required finish ${fmtDate(s.enteredRequired)} entered in RunF9` }
-      : contract
-      ? { date: fm!.constraint!.date!, basis: `its ${ct} constraint date ${fmtDate(fm!.constraint!.date)}` }
+      : limit
+      ? { date: limit.date, basis: `its ${limit.type} constraint date ${fmtDate(limit.date)}` }
       : isValidDate(s.mustFinishBy)
-        ? { date: s.mustFinishBy, basis: `the required finish ${fmtDate(s.mustFinishBy)}` }
+        // The project's date: it reaches this milestone through the work that follows it, so the float is not the gap to it.
+        ? { date: s.mustFinishBy, basis: fm && hasSucc.has(fm.id) ? `the project's required finish ${fmtDate(s.mustFinishBy)} (Must Finish By), after the work that follows it` : `the required finish ${fmtDate(s.mustFinishBy)}` }
         : fm && isValidDate(fm.baselineFinish)
           ? { date: fm.baselineFinish, basis: `its baseline finish ${fmtDate(fm.baselineFinish)}` }
           : null
