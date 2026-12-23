@@ -412,11 +412,16 @@ export async function createSchedule(s: Schedule, q?: Exec): Promise<Schedule> {
   return s
 }
 
-/** Store RunF9's analysis (and the numbers lists show) after a recalculation. */
-export async function updateScheduleAnalysis(id: string, orgId: string, a: { analysis: ScheduleAnalysis; projectFinish: string | null; varianceDays: number | null; criticalCount: number }): Promise<void> {
+/**
+ * Store RunF9's analysis (and the numbers lists show) after a recalculation. `read`: the schedule it was calculated from;
+ * when its file was read again or its data date or progress mode changed meanwhile, nothing is stored.
+ */
+export async function updateScheduleAnalysis(id: string, orgId: string, a: { analysis: ScheduleAnalysis; projectFinish: string | null; varianceDays: number | null; criticalCount: number }, read?: Pick<Schedule, 'analysis' | 'dataDate'>): Promise<void> {
   await initSchema()
-  await query('UPDATE schedules SET analysis=$3, project_finish=$4, variance_days=$5, critical_count=$6 WHERE id=$1 AND org_id=$2',
-    [id, orgId, JSON.stringify(a.analysis), a.projectFinish, a.varianceDays, a.criticalCount])
+  await query(`UPDATE schedules SET analysis=$3, project_finish=$4, variance_days=$5, critical_count=$6 WHERE id=$1 AND org_id=$2
+    ${read ? `AND data_date IS NOT DISTINCT FROM $7 AND concat_ws('/', COALESCE(analysis->>'engine', ''), COALESCE(analysis->'reread'->>'at', ''), COALESCE(analysis->>'progressMode', '')) = $8` : ''}`,
+  [id, orgId, JSON.stringify(a.analysis), a.projectFinish, a.varianceDays, a.criticalCount,
+    ...(read ? [read.dataDate, [read.analysis?.engine ?? '', read.analysis?.reread?.at ?? '', read.analysis?.progressMode ?? ''].join('/')] : [])])
 }
 
 /** Designate (or clear, with null) the earlier upload this schedule's variance, BEI and reports measure against. */
@@ -468,16 +473,23 @@ export async function updateScheduleMeta(id: string, orgId: string, m: { classif
   await (q ?? query)(`UPDATE schedules SET ${sets.join(', ')} WHERE id=$1 AND org_id=$2`, vals)
 }
 
-/** Set (or clear, with null) the data date of an upload whose file has none. */
+/** Set (or clear, with null) the data date of an upload whose file has none. Its stored dates are out of date until it is calculated again (engine 0, see reread.ts). */
 export async function setScheduleDataDate(id: string, orgId: string, dataDate: string | null): Promise<void> {
   await initSchema()
-  await query('UPDATE schedules SET data_date=$3, data_date_entered=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, dataDate])
+  await query(`UPDATE schedules SET data_date=$3, data_date_entered=TRUE,
+    analysis=CASE WHEN (analysis->>'engine')::int > 1 THEN jsonb_set(analysis, '{engine}', '0') ELSE analysis END WHERE id=$1 AND org_id=$2`, [id, orgId, dataDate])
 }
 
 /** Relabel an upload (its version label, e.g. "Update 3" or "Baseline"). */
 export async function setScheduleVersion(id: string, orgId: string, version: string): Promise<void> {
   await initSchema()
   await query('UPDATE schedules SET version=$3, version_typed=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, version])
+}
+
+/** Say that nobody chose this upload's label (RunF9 gave it): a P6 baseline embedded in a file then comes before it. */
+export async function setScheduleVersionAutomatic(id: string, orgId: string): Promise<void> {
+  await initSchema()
+  await query('UPDATE schedules SET version_typed=FALSE WHERE id=$1 AND org_id=$2', [id, orgId])
 }
 
 /**
@@ -666,13 +678,13 @@ export async function getActivities(scheduleId: string): Promise<Activity[]> {
 
 /** Values sent per statement. Postgres accepts 65,535; stay well under. */
 const BULK_PARAMS = 20_000
-async function bulkInsert(table: string, columns: string[], rows: unknown[][], q: Exec = query) {
+async function bulkInsert(table: string, columns: string[], rows: unknown[][], q: Exec = query, onConflict = 'DO NOTHING') {
   const chunk = Math.max(1, Math.floor(BULK_PARAMS / columns.length))
   for (let i = 0; i < rows.length; i += chunk) {
     const slice = rows.slice(i, i + chunk)
     const params: unknown[] = []
     const values = slice.map(r => `(${r.map(v => { params.push(v); return `$${params.length}` }).join(',')})`)
-    await q(`INSERT INTO ${table} (${columns.join(',')}) VALUES ${values.join(',')} ON CONFLICT (id) DO NOTHING`, params)
+    await q(`INSERT INTO ${table} (${columns.join(',')}) VALUES ${values.join(',')} ON CONFLICT (id) ${onConflict}`, params)
   }
 }
 
@@ -689,13 +701,28 @@ export async function setActivityCategory(orgId: string, scheduleId: string, act
   return { name: String(r.name ?? ''), previous: (r.category as string) ?? null }
 }
 
-export async function createActivities(activities: Activity[], q?: Exec): Promise<void> {
+const ACTIVITY_COLUMNS = ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind',
+  'duration_minutes', 'remaining_minutes', 'actual_start_at', 'actual_finish_at', 'constraint_at', 'constraint2_type', 'constraint2_date', 'constraint2_at', 'suspend_date', 'resume_date', 'external_early_start', 'external_late_finish', 'wbs_id']
+export async function createActivities(activities: Activity[], q?: Exec, onConflict?: string): Promise<void> {
   if (!q) await initSchema()
-  await bulkInsert('activities',
-    ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind',
-      'duration_minutes', 'remaining_minutes', 'actual_start_at', 'actual_finish_at', 'constraint_at', 'constraint2_type', 'constraint2_date', 'constraint2_at', 'suspend_date', 'resume_date', 'external_early_start', 'external_late_finish', 'wbs_id'],
+  await bulkInsert('activities', ACTIVITY_COLUMNS,
     activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null,
-      wholeOrNull(a.durationMinutes), wholeOrNull(a.remainingMinutes), a.actualStartAt ?? null, a.actualFinishAt ?? null, a.constraintAt ?? null, a.constraint2Type ?? null, a.constraint2Date ?? null, a.constraint2At ?? null, a.suspendDate ?? null, a.resumeDate ?? null, a.externalEarlyStart ?? null, a.externalLateFinish ?? null, a.wbsId ?? null]), q)
+      wholeOrNull(a.durationMinutes), wholeOrNull(a.remainingMinutes), a.actualStartAt ?? null, a.actualFinishAt ?? null, a.constraintAt ?? null, a.constraint2Type ?? null, a.constraint2Date ?? null, a.constraint2At ?? null, a.suspendDate ?? null, a.resumeDate ?? null, a.externalEarlyStart ?? null, a.externalLateFinish ?? null, a.wbsId ?? null]), q, onConflict)
+}
+
+/** The activities of an upload that was read again: rows with a known id are updated, new ones added, the others removed. */
+export async function replaceActivities(scheduleId: string, orgId: string, activities: Activity[], q: Exec): Promise<void> {
+  await q('DELETE FROM activities a USING schedules s WHERE s.id=a.schedule_id AND s.org_id=$3 AND a.schedule_id=$1 AND NOT (a.id = ANY($2::text[]))', [scheduleId, activities.map(a => a.id), orgId])
+  await createActivities(activities, q, `DO UPDATE SET ${ACTIVITY_COLUMNS.slice(2).map(c => `${c}=EXCLUDED.${c}`).join(', ')} WHERE activities.schedule_id=EXCLUDED.schedule_id`)
+}
+
+/** Stores the calculated dates and float of activities (what the master schedule and a series' baseline read) after their inputs changed. */
+export async function writeActivityDates(scheduleId: string, orgId: string, activities: Activity[], q: Exec): Promise<void> {
+  const col = <T,>(f: (a: Activity) => T) => activities.map(f)
+  await q(`UPDATE activities a SET early_start=n.es, early_finish=n.ef, late_start=n.ls, late_finish=n.lf, total_float=n.tf, free_float=n.ff, is_critical=n.c
+    FROM schedules s, unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::numeric[], $8::numeric[], $9::boolean[]) AS n(id, es, ef, ls, lf, tf, ff, c)
+    WHERE s.id=a.schedule_id AND s.org_id=$10 AND a.schedule_id=$1 AND a.id=n.id`,
+  [scheduleId, col(a => a.id), col(a => a.earlyStart), col(a => a.earlyFinish), col(a => a.lateStart), col(a => a.lateFinish), col(a => a.totalFloat), col(a => a.freeFloat), col(a => a.isCritical), orgId])
 }
 
 export interface Relationship {

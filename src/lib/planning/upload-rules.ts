@@ -92,7 +92,7 @@ const isEarlierLabel = (version: string) => version.startsWith(EARLIER_LABEL)
 
 /**
  * The label of an upload whose version was not typed: `first` for a project's first upload, then Update 1, 2…; an
- * upload dated before the project's newest one is an "Earlier update", never the next number.
+ * upload dated before the project's newest one is an "Earlier update", never the next number, and does not count as one.
  */
 export function automaticVersion(series: Pick<SeriesMember, 'version' | 'dataDate'>[], dataDate: string | null, first = 'Baseline'): string {
   if (!series.length) return first
@@ -100,7 +100,8 @@ export function automaticVersion(series: Pick<SeriesMember, 'version' | 'dataDat
   if (day && series.some(s => s.dataDate && s.dataDate.slice(0, 10) > day)) {
     return series.some(s => isEarlierLabel(s.version)) ? `${EARLIER_LABEL} (${fmtDate(day)})` : EARLIER_LABEL
   }
-  return `Update ${series.length}`
+  const numbered = series.map(s => Number(/^update (\d{1,4})$/i.exec(s.version.trim())?.[1] ?? 0))
+  return `Update ${Math.max(series.filter(s => !isEarlierLabel(s.version)).length, ...numbered.map(n => n + 1))}`
 }
 
 /**

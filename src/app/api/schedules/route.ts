@@ -9,13 +9,12 @@ import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
-import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
-import { applyBaseline, assessFileTargets, resolveBaseline, type BaselineMeta } from '@/lib/analysis/baseline'
+import { createSchedule, getSchedules, getScheduleById, getScheduleSeries, getActivities, createActivities, createRelationships, deleteSchedule, updateScheduleProfile, saveScheduleFile, findScheduleFilesBySha, setScheduleInHistory, setScheduleFinishMilestone, updateScheduleAnalysis, updateScheduleMeta, setScheduleVersion, setScheduleVersionAutomatic, isRunF9ExportSha, countUploadedSchedules, setScheduleBaseline, setScheduleBaselineMeta, setScheduleImportExceptions, saveScheduleWbs, getScheduleWbs, setScheduleDataDate, findSchedulesBySha, withTransaction, type Schedule, setScheduleRequiredFinish } from '@/lib/db'
+import { applyBaseline, resolveBaseline } from '@/lib/analysis/baseline'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { parseScheduleFile, XerCutOffError } from '@/lib/parsers'
 import { NO_DATA_DATE_ALERT } from '@/lib/parsers/excel-parser'
 import { addDaysIso } from '@/lib/parsers/types'
-import { shiftHoursIfDifferent } from '@/lib/parsers/p6-common'
 import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from '@/lib/storage/upload-source'
 import { MAX_SCHEDULE_BYTES } from '@/lib/upload-limit'
 import { isDay, missingDataDate, NO_DATA_DATE_WARNING } from '@/lib/planning/data-date'
@@ -23,21 +22,21 @@ import { lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/l
 import { chooseSeries, refusalFor, type SeriesQuestion } from '@/lib/server/upload-series'
 import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
-import { classifySchedule, normalizeCalendar } from '@/lib/semantic/taxonomy'
+import { readParsed } from '@/lib/server/schedule-reading'
+import { ensureCurrent, needsReading, rereadSchedule } from '@/lib/server/reread'
+import { orderSeries } from '@/lib/analysis/compare'
 import { checkInputs } from '@/lib/analysis/input-checks'
 import { finishPosition, headerFinishNote, headerFinishWarning } from '@/lib/analysis/finish-position'
 import { carryContractTarget } from '@/lib/server/contract-carry'
 import { nearTermOutlook } from '@/lib/analysis/near-term'
-import { recalcWarning } from '@/lib/analysis/recalc-warning'
+import { recalcWarning, rereadNote } from '@/lib/analysis/recalc-warning'
 import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
 import { analyzableFromDb, basisFrom, basisLabel, FIRST_UPLOAD_LABEL, isBaselineVersion, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
 import { flagLinks } from '@/lib/planning/driving'
-import { completeSchedule } from '@/lib/planning/complete-schedule'
-import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
 import { PROJECT_TYPES, projectTypeError } from '@/lib/planning/types'
 import { fmtDate, fmtDay } from '@/lib/format'
-import { automaticVersion, decideHistory, inheritSeriesProfile, progressModeWarning, resolveProgressMode, seriesDataDateWarning } from '@/lib/planning/upload-rules'
+import { automaticVersion, decideHistory, inheritSeriesProfile, progressModeWarning, seriesDataDateWarning } from '@/lib/planning/upload-rules'
 
 const CLASSIFICATIONS = ['unclassified', 'cui', 'classified'] as const
 type ScheduleClassification = typeof CLASSIFICATIONS[number]
@@ -133,6 +132,10 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
         varianceDays: analysis.varianceDays,
         varianceBasis: analysis.varianceBasis,
         baseline: analysis.baseline?.header ?? null,
+        // An upload from an earlier version could be measured against two baselines: the Overview asks which.
+        baselineChoice: data.baselineChoice,
+        // Calculated from the rows an earlier version stored, because its original file was not used: what to know, and whether trying again can help.
+        reread: rereadNote(analysis, schedule.sourceType) ? { note: rereadNote(analysis, schedule.sourceType), again: analysis.reread?.from === 'stored' && ['unreachable', 'unreadable', 'fewer', 'other_schedule', 'in_use'].includes(analysis.reread.reason) } : null,
         forecastFinish: analysis.forecastFinish,
         forecastBasis: analysis.forecastBasis ?? 'scheduled',
         scheduledFinish: analysis.scheduledFinish ?? null,
@@ -176,9 +179,10 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
   // The list carries the headline analysis only (no driving-path ids or recalculation samples) and
   // the import exception counts, not the full report (GET ?id= returns it).
   const schedules = (await getSchedules(ctx.orgId)).map(s => ({ ...s, importExceptions: undefined, importExceptionSummary: s.importExceptions ? summarizeExceptions(s.importExceptions) : null }))
-    .map(s => s.analysis
-      ? { ...s, analysis: { ...s.analysis, longestPath: [], longestPathSet: undefined, logicDates: undefined, drivingPath: undefined, recalc: s.analysis.recalc ? { ...s.analysis.recalc, samples: [] } : null } }
-      : s)
+    // Stored by an earlier version: its dates and status are not shown until it is brought up to date (POST /api/schedules/refresh).
+    .map(s => needsReading(s) ? { ...s, updating: true, projectFinish: null, varianceDays: null, criticalCount: 0, analysis: s.analysis ? { progressMode: s.analysis.progressMode, fileProgressMode: s.analysis.fileProgressMode ?? null } : null } : s.analysis
+      ? { ...s, updating: false, analysis: { ...s.analysis, longestPath: [], longestPathSet: undefined, logicDates: undefined, drivingPath: undefined, recalc: s.analysis.recalc ? { ...s.analysis.recalc, samples: [] } : null } }
+      : { ...s, updating: false })
   return NextResponse.json({ schedules })
 })
 
@@ -307,21 +311,19 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // The newest reading of these bytes, when they were imported more than once.
     const earlier = [...series, ...unnamed].filter(s => same.includes(s.id))
     const prior = earlier.find(s => !!s.options) ?? earlier.find(s => s.id === same[0])
-    // The same bytes read differently now (an importer fix found logic or activities the earlier upload
-    // missed, e.g. a P6 Excel TASKPRED sheet): import it again instead of pointing at the stale upload.
-    const readsMore = !!prior && (prior.relationshipCount !== parsed.relationships.length || prior.activityCount !== parsed.activities.length)
-    /** Uploads from before RunF9 kept hours, calendar exceptions and second constraints are read again too. */
-    const readsHours = !!prior && !prior.options && !!parsed.options
-    const readsDifferently = readsMore || readsHours
-    const existing = readsDifferently ? undefined : prior
-    if (readsHours && !readsMore && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads its hours and working times, so it was imported again. Delete the earlier upload if it is no longer needed.`)
-    if (readsMore && prior) parsed.warnings.unshift(`This file is identical to ${prior.version} uploaded ${fmtDay(prior.uploadedAt)}, but RunF9 now reads ${parsed.activities.length} activities and ${parsed.relationships.length} relationships from it (${prior.activityCount} and ${prior.relationshipCount} then), so it was imported again. Delete the earlier upload if it is no longer needed.`)
+    let existing = prior
     if (existing) {
+      // The same bytes read differently now (they were stored by an earlier version, or an importer fix found logic or
+      // activities it missed): the upload is read again in place, so its label, roles, edits and records stay with it.
+      const readsMore = existing.relationshipCount !== parsed.relationships.length || existing.activityCount !== parsed.activities.length
+      const again = readsMore || needsReading(existing) ? await rereadSchedule(ctx.orgId, existing.id, { force: 'uploaded_again', file: { fileName: file.name, content: bytes }, projectId: projectIdInput }) : null
+      if (again) existing = await getScheduleById(existing.id, ctx.orgId) ?? existing
       const unset = isLessRestrictive(existing.classification, classificationInput) ? ` The ${MARK_NAME[classificationInput!]} marking you chose was not set on it. Set it ${WHERE_TO_MARK.upload}.` : ''
-      const warning = `This file is identical to ${existing.version} uploaded ${fmtDay(existing.uploadedAt)} (same SHA-256); no new update was created.${unset}`
+      const updated = again === 'file' ? ` RunF9 read it again and updated that upload: ${existing.activityCount} activities and ${existing.relationshipCount} relationships.` : again === 'stored' && existing.analysis ? ` ${rereadNote(existing.analysis, existing.sourceType)}` : ''
+      const warning = `This file is identical to ${existing.version} uploaded ${fmtDay(existing.uploadedAt)} (same SHA-256); no new update was created.${updated}${unset}`
       await audit({ action: 'schedule.upload_duplicate', targetType: 'schedule', targetId: existing.id, detail: { name: existing.name, version: existing.version, fileName: file.name, sha256 } })
       return NextResponse.json({
-        success: true, duplicate: true, duplicateOf: { id: existing.id, version: existing.version, uploadedAt: existing.uploadedAt }, warning, schedule: existing,
+        success: true, duplicate: true, reread: again === 'file', duplicateOf: { id: existing.id, version: existing.version, uploadedAt: existing.uploadedAt }, warning, schedule: existing,
         summary: {
           activitiesImported: existing.activityCount, relationshipsImported: existing.relationshipCount, calendarsImported: existing.calendars.length,
           criticalCount: existing.criticalCount, projectStart: existing.projectStart, projectFinish: existing.projectFinish, forecastFinish: existing.analysis?.forecastFinish ?? existing.projectFinish,
@@ -378,43 +380,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       : relative && isRestrictedClassification(classification) && isLessRestrictive(projectMarking, classification) ? `Marked ${ownName}. The whole project is now handled as ${ownName}, its earlier uploads included: nothing of it goes to a cloud AI model or out by email.`
       : null
 
-    // Semantic normalization: firms label activities and calendars differently; map them to shared meaning.
-    // Highway, bridge and airfield uploads are read with the road vocabulary (paving, signals, seeding, cure).
-    let classified = 0
-    const { results: classes } = classifySchedule(parsed.activities, projectType)
-    parsed.activities.forEach((a, i) => {
-      a.category = classes[i].category
-      if (classes[i].category !== 'other') classified++
-    })
-    const warnings = [...parsed.warnings]
-    for (const cal of parsed.calendars) {
-      // Named by the shift it works: its hours-per-day setting is only how days are shown.
-      const n = normalizeCalendar({ name: cal.name, workDays: cal.workDays, hoursPerDay: (parsed.options && shiftHoursIfDifferent(cal)) || cal.hoursPerDay })
-      cal.sourceName = cal.sourceName || cal.name
-      cal.canonical = n.canonical
-      if (n.conflict) warnings.push(`Calendar "${cal.name}": ${n.conflict}`)
-    }
-
-    // Progress mode: the scheduler's choice, else the file's own P6 setting (SCHEDOPTIONS).
-    const { mode: progressMode, warning: modeWarning } = resolveProgressMode(chosenMode, parsed.progressMode ?? null)
-    if (modeWarning) warnings.push(modeWarning)
-
-    // Baseline facts judged on the file's own dates, before RunF9 recalculates them: the P6 project
-    // baseline exported with the file, and whether its target dates are a baseline or just the planned
-    // dates of not-started work (src/lib/analysis/baseline.ts).
-    const baselineMeta: BaselineMeta = { embedded: parsed.embeddedBaseline ?? null, fileTargets: assessFileTargets(parsed.activities, null, parsed.sourceType) }
-
-    const options = scheduleOptionsFrom(parsed.options)
-    // Recalculate the network (never trust header dates or stored float) and analyze it.
-    const reportedFinish = parsed.projectFinish
-    const completed = completeSchedule({
-      activities: parsed.activities, relationships: parsed.relationships, calendars: parsed.calendars, defaultCalendarId: parsed.defaultCalendarId,
-      projectStart: parsed.projectStart, projectFinish: parsed.projectFinish, dataDate: parsed.dataDate,
-      mustFinishBy: parsed.mustFinishBy ?? null, progressMode, options, fileTimes: parsed.fileTimes ?? null,
-    })
-    parsed.activities = completed.activities
-    parsed.projectStart = completed.projectStart
-    if (completed.note) warnings.unshift(completed.note)
+    // Categories, calendars, progress mode, baseline facts and the recalculation; a kept original is read again the same way (reread.ts).
+    const { warnings, classified, progressMode, baselineMeta, options, reportedFinish, completed } = readParsed(parsed, { projectType, progressMode: chosenMode })
 
     // Label versions automatically when not given. A first upload that already has progress is not called Baseline.
     const progressed = parsed.activities.some(a => a.actualStart || a.actualFinish)
@@ -423,6 +390,12 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // The project's stored baseline, when one was chosen, applies to this upload too.
     const stored = (await getScheduleRoles(ctx.orgId, registerKey(unnamedBefore && joined ? joined : { id: scheduleId, projectKey, workspaceId }))).baselineScheduleId
     const baseUpload = pickSeriesBaseline({ id: scheduleId, version: versionLabel, dataDate: parsed.dataDate, baselineScheduleId: stored }, series)
+    // Measured against dates an earlier version stored: those are brought up to date first, then this upload starts again with them.
+    if (baseUpload && needsReading(baseUpload)) {
+      await ensureCurrent(ctx.orgId, baseUpload.id)
+      const now = await getScheduleById(baseUpload.id, ctx.orgId)
+      if (now && !needsReading(now)) continue
+    }
     const baseActivities = baseUpload ? await getActivities(baseUpload.id) : []
     const seriesBaseline = seriesBaselineFrom({ id: scheduleId, version: versionLabel, dataDate: parsed.dataDate, baselineScheduleId: stored }, series, () => baseActivities)
     const baseline = resolveBaseline({ activities: parsed.activities, seriesBaseline, meta: baselineMeta, sourceType: parsed.sourceType })
@@ -579,7 +552,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
  * { requiredFinish: YYYY-MM-DD, or null for the file's own }; relabel the upload
  * { version }; give the data date of a file that has none { dataDate: YYYY-MM-DD or null };
  * choose the earlier upload it is measured against { baselineScheduleId, or null for the upload
- * labelled Baseline }; or set its security classification { classification: unclassified | cui | classified }.
+ * labelled Baseline }; say whether a person chose its label { versionTyped: true | false } (a Baseline nobody chose comes
+ * after a P6 baseline in the file); or set its security classification { classification: unclassified | cui | classified }.
  * Every change is audited; `warnings` explains settings that will not behave as the caller may expect.
  */
 /** What a new marking on one upload means beside the other uploads of its project. */
@@ -591,7 +565,7 @@ async function otherMarkings(s: Schedule, orgId: string, set: ScheduleClassifica
   const n = others.filter(x => isLessRestrictive(x.classification, set)).length
   return n ? [`${n} other ${part}${n === 1 ? '' : 's'} of this project keep${n === 1 ? 's' : ''} a lower marking or none. The project as a whole is handled by the strictest one, but a file exported from ${n === 1 ? `that ${part}` : 'one of them'} alone is marked only when you mark it too.`] : []
 }
-const PATCH_FIELDS = new Set(['id', 'projectType', 'region', 'grossSqft', 'inHistory', 'historyOverride', 'origin', 'progressMode', 'finishMilestoneId', 'requiredFinish', 'version', 'dataDate', 'baselineScheduleId', 'classification'])
+const PATCH_FIELDS = new Set(['id', 'projectType', 'region', 'grossSqft', 'inHistory', 'historyOverride', 'origin', 'progressMode', 'finishMilestoneId', 'requiredFinish', 'version', 'dataDate', 'baselineScheduleId', 'classification', 'versionTyped'])
 export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
   const body = await jsonObject(req)
   const s = body.id ? await getScheduleById(String(body.id), ctx.orgId) : undefined
@@ -624,11 +598,14 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     if (s.dataDate && !s.dataDateEntered && s.dataDate.slice(0, 10) !== body.dataDate) return NextResponse.json({ error: `The file states its own data date, ${fmtDate(s.dataDate)}. Upload a file with the right one to change it.`, code: 'data_date_from_file' }, { status: 409 })
     if (s.sourceType === 'generated') return NextResponse.json({ error: 'This schedule was built in RunF9; change its plan instead.', code: 'edit_plan_instead' }, { status: 400 })
   }
+  if ('versionTyped' in body && typeof body.versionTyped !== 'boolean') return NextResponse.json({ error: 'versionTyped must be true or false.' }, { status: 400 })
   const warnings: string[] = []
 
   if ('dataDate' in body && (s.dataDate?.slice(0, 10) ?? null) !== body.dataDate) {
     await setScheduleDataDate(s.id, ctx.orgId, body.dataDate)
     await audit({ action: 'schedule.data_date', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before: s.dataDate ?? null, after: body.dataDate } })
+    // The file read again with the new date: activity dates (the master schedule and later updates read them) and the comparison with the file.
+    await rereadSchedule(ctx.orgId, s.id, { force: 'data_date' })
     if (s.projectKey && body.dataDate) {
       const order = seriesDataDateWarning((await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)).filter(x => x.id !== s.id), body.dataDate, s.version)
       if (order) warnings.push(order)
@@ -644,6 +621,10 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
       const series = await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)
       if (series.some(x => x.id !== s.id && x.version.trim().toLowerCase() === version!.toLowerCase())) warnings.push(`Another upload of this project is also labelled "${version}".`)
     }
+  }
+  if (version === null && typeof body.versionTyped === 'boolean' && body.versionTyped !== s.versionTyped) {
+    await (body.versionTyped ? setScheduleVersion(s.id, ctx.orgId, s.version) : setScheduleVersionAutomatic(s.id, ctx.orgId))
+    await audit({ action: 'schedule.baseline_choice', targetType: 'schedule', targetId: s.id, detail: { name: s.name, version: s.version, before: s.versionTyped ?? null, chosen: body.versionTyped } })
   }
   if ('classification' in body && body.classification !== (s.classification ?? null)) {
     await updateScheduleMeta(s.id, ctx.orgId, { classification: body.classification })
@@ -669,9 +650,10 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     }
   }
   if ((body.progressMode === 'retained' || body.progressMode === 'override') && s.analysis && s.analysis.progressMode !== body.progressMode) {
-    // Store the choice; the next read recalculates with it.
-    await updateScheduleAnalysis(s.id, ctx.orgId, { analysis: { ...s.analysis, progressMode: body.progressMode, forecastFinish: null }, projectFinish: s.projectFinish, varianceDays: s.varianceDays, criticalCount: s.criticalCount })
+    // Store the choice, then calculate with it.
+    await updateScheduleAnalysis(s.id, ctx.orgId, { analysis: { ...s.analysis, progressMode: body.progressMode, forecastFinish: null, ...((s.analysis.engine ?? 1) > 1 ? { engine: 0 } : {}) }, projectFinish: s.projectFinish, varianceDays: s.varianceDays, criticalCount: s.criticalCount })
     await audit({ action: 'schedule.progress_mode', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.analysis.progressMode, after: body.progressMode, fileProgressMode: s.analysis.fileProgressMode ?? null } })
+    await rereadSchedule(ctx.orgId, s.id, { force: 'progress_mode' })
     const w = progressModeWarning(body.progressMode, s.analysis.fileProgressMode)
     if (w) warnings.push(w)
   }
@@ -737,6 +719,11 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
     await updateScheduleProfile(s.id, ctx.orgId, profile)
     await audit({ action: 'schedule.tag', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: { projectType: s.projectType, region: s.region, grossSqft: s.grossSqft }, after: profile } })
   }
+  // What the project's newest upload is measured against may have changed: its stored headline is what the lists show.
+  if (s.projectKey && ('dataDate' in body || 'progressMode' in body || 'versionTyped' in body || version !== null)) {
+    const newest = orderSeries(await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)).at(-1)
+    if (newest && newest.id !== s.id) await loadScheduleData(newest.id, ctx.orgId)
+  }
   if ('finishMilestoneId' in body || 'requiredFinish' in body || 'baselineScheduleId' in body || 'dataDate' in body) {
     // Recalculate now so the stored headline (lists, portfolio) reflects the designated milestone.
     const data = await loadScheduleData(s.id, ctx.orgId)
@@ -753,12 +740,14 @@ export const DELETE = api({ permission: 'schedule.write' }, async (req, { auth: 
   const id = req.nextUrl.searchParams.get('id')
   const existing = id ? await getScheduleById(id, ctx.orgId) : undefined
   const marking = existing ? await projectClassification(existing.id, ctx.orgId) : null
+  const roles = existing ? await getScheduleRoles(ctx.orgId, registerKey(existing)) : null
   const kept = !id || !existing ? null : await withTransaction(async q => {
     const carried = await keepMarking(q, ctx.orgId, { schedules: [id] }, deploymentKind() === 'commercial_cloud')
     return await deleteSchedule(id, ctx.orgId, q) ? carried : null
   })
   if (!existing || !kept) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   await audit({ action: 'schedule.delete', targetType: 'schedule', targetId: existing.id, detail: { name: existing.name, version: existing.version, activities: existing.activityCount, marking, ...(kept.marking ? { markingKept: kept } : {}) } })
-  const warning = carriedMarkingNote(kept, existing.planId ? 'version' : 'upload')
+  const role = roles?.baselineScheduleId === id ? roles.comparisonScheduleId === id ? 'baseline and its comparison schedule' : 'baseline' : roles?.comparisonScheduleId === id ? 'comparison schedule' : null
+  const warning = [carriedMarkingNote(kept, existing.planId ? 'version' : 'upload'), role && `It was the project's ${role}, so the project has none now. Choose another upload under "Kept for this project".`].filter(Boolean).join(' ')
   return NextResponse.json({ success: true, ...(warning ? { warning } : {}) })
 })

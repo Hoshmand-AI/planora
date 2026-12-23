@@ -23,7 +23,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   const view = await loadMaster(auth.orgId, params.id, asOfParam || today())
   if (!view) throw new ApiError(404, 'Not found')
   const canEdit = can(auth.role, 'schedule.write')
-  return json({ program: view.program, master: view.master, lookAhead: lookAhead(view.master), projects: view.projects, marking: view.marking,
+  return json({ program: view.program, master: view.master, lookAhead: lookAhead(view.master), projects: view.projects, marking: view.marking, updating: view.updating,
     available: canEdit ? await availableProjects(auth.orgId, params.id) : [], canEdit })
 })
 

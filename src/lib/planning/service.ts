@@ -1,12 +1,12 @@
 import { getOrgHistory, type Activity, type Relationship, type Schedule } from '@/lib/db'
-import { applyBaseline, baselineFromUpload, resolveBaseline, type ResolvedBaseline } from '@/lib/analysis/baseline'
+import { applyBaseline, assessFileTargets, baselineFromUpload, resolveBaseline, type ResolvedBaseline } from '@/lib/analysis/baseline'
 import { finishPosition, HEADER_NOTE, headerFinishNote, headerFinishWarning } from '@/lib/analysis/finish-position'
 import { orderSeries } from '@/lib/analysis/compare'
-import type { ScheduleAnalysis, SeriesBaseline } from '@/lib/analysis/schedule-analysis'
 import { inFlight } from '@/lib/server/in-flight'
+import { errorFields, log } from '@/lib/server/log'
 import { missingDataDate, NO_DATA_DATE_WARNING } from './data-date'
 import { computeFirmHistory, type FirmHistory } from './history'
-import { importNotes, withoutStartedStarts } from '@/lib/analysis/recalc-warning'
+import { importNotes, NOT_CURRENT_NOTE, rereadNote, withoutStartedStarts } from '@/lib/analysis/recalc-warning'
 import type { AnalyzableSchedule, ProjectType } from './types'
 import { networkActivityOf, networkLinkOf } from './cpm-input'
 
@@ -115,8 +115,8 @@ export const pickSeriesBaseline = (current: SeriesMember, series: Schedule[]): S
  * Whether nobody chose this baseline upload. Uploads made before RunF9 recorded who wrote the label have no
  * answer: one that already contained actual dates was an update RunF9 labelled Baseline because it came first.
  */
-const isAutomatic = (upload: Schedule, reason: SeriesBaselineReason, activities: Activity[]): boolean =>
-  reason === 'first' || (reason === 'labelled' && (upload.versionTyped === false || (upload.versionTyped == null && activities.some(a => a.actualStart || a.actualFinish))))
+const isAutomatic = (upload: Schedule, reason: SeriesBaselineReason, progressed: boolean): boolean =>
+  reason === 'first' || (reason === 'labelled' && (upload.versionTyped === false || (upload.versionTyped == null && progressed)))
 
 /**
  * Pure: the series' Baseline upload for `current` (see chooseSeriesBaseline) resolved to per-activity
@@ -126,6 +126,8 @@ export function seriesBaselineFrom(
   current: SeriesMember,
   series: Schedule[],
   activitiesOf: (scheduleId: string) => Activity[],
+  /** For a caller that reads only some of its activities: whether the upload had progress, and it stays the baseline when none of them has a date */
+  partial?: { progressed: boolean },
 ): ResolvedBaseline | null {
   const chosen = chooseSeriesBaseline(current, series)
   if (!chosen) return null
@@ -133,7 +135,9 @@ export function seriesBaselineFrom(
   const ordered = orderSeries(series)
   const idx = ordered.findIndex(s => s.id === base.id)
   const activities = activitiesOf(base.id)
-  return baselineFromUpload(base, activities, { seriesIndex: idx >= 0 ? idx : null, designated: chosen.reason === 'designated', automatic: isAutomatic(base, chosen.reason, activities) })
+  const automatic = isAutomatic(base, chosen.reason, partial ? partial.progressed : activities.some(a => a.actualStart || a.actualFinish))
+  const resolved = baselineFromUpload(base, activities, { seriesIndex: idx >= 0 ? idx : null, designated: chosen.reason === 'designated', automatic, partial: !!partial })
+  return resolved && automatic && chosen.reason === 'labelled' && base.versionTyped == null ? { ...resolved, undecided: true } : resolved
 }
 
 /** Loads the series' Baseline upload (firm-scoped) for an upload; null when there is none. */
@@ -161,6 +165,9 @@ export async function loadSeriesBaseline(orgId: string, current: SeriesMember & 
  */
 export async function loadScheduleData(id: string, orgId: string, opts: { basis?: ScheduleBasis } = {}): Promise<ScheduleData | null> {
   const basis: ScheduleBasis = opts.basis === 'scenario' ? 'scenario' : 'submitted'
+  // An upload stored by an earlier version (or measured against one) is brought up to date before it is shown. Should
+  // that fail, it is still calculated from its stored rows, with a note that says so.
+  await import('@/lib/server/reread').then(m => m.ensureCurrent(orgId, id)).catch(e => log('warn', 'upload not brought up to date', { scheduleId: id, ...errorFields(e) }))
   const [{ scheduleReadState }, { currentWorkspaceAccess }] = await Promise.all([import('@/lib/db'), import('@/lib/server/workspace-scope')])
   const [state, access] = await Promise.all([scheduleReadState(id, orgId).catch(() => undefined), currentWorkspaceAccess()])
   if (!state) return readScheduleData(id, orgId, opts)
@@ -174,7 +181,8 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
 export type ScheduleData = NonNullable<Awaited<ReturnType<typeof readScheduleData>>>
 const sharedReads = inFlight<ScheduleData | null>()
 
-async function readScheduleData(id: string, orgId: string, opts: { basis?: ScheduleBasis } = {}) {
+/** `keep: false` leaves the stored headline as it is: the caller stores the result itself. Uploads are taken as stored (loadScheduleData brings them up to date first). */
+export async function readScheduleData(id: string, orgId: string, opts: { basis?: ScheduleBasis; keep?: boolean } = {}) {
   const basis: ScheduleBasis = opts.basis === 'scenario' ? 'scenario' : 'submitted'
   const { getScheduleById, getActivities, getRelationships, getScheduleEdits } = await import('@/lib/db')
   const { completeSchedule } = await import('./complete-schedule')
@@ -212,7 +220,7 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
     projectStart: schedule.projectStart, projectFinish: reportedFinish, dataDate: schedule.dataDate,
     mustFinishBy, progressMode: prior?.progressMode ?? 'retained', options: schedule.options ?? null,
   })
-  const { analyzeSchedule } = await import('@/lib/analysis/schedule-analysis')
+  const { ANALYSIS_ENGINE, analyzeSchedule, currentDifferences } = await import('@/lib/analysis/schedule-analysis')
   // Activities with the resolved baseline's dates (the file's own targets stay in fileActivities for exports).
   const fileActivities = done.activities
   const activities = applyBaseline(fileActivities, baseline)
@@ -224,7 +232,14 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
   })
   // After the first upload the stored dates are RunF9's own recalculation, so a fresh comparison
   // would compare RunF9 with itself; the upload-time comparison with the file stays authoritative.
-  if (prior) analysis.recalc = withoutStartedStarts(prior.recalc, new Set(importedActivities.filter(a => a.actualStart).map(a => a.activityId))) ?? analysis.recalc
+  if (prior) {
+    const kept = withoutStartedStarts(prior.recalc, new Set(importedActivities.filter(a => a.actualStart).map(a => a.activityId)))
+    // RunF9's side of it is what RunF9 calculates now, for the schedule as submitted.
+    analysis.recalc = (basis === 'submitted' ? currentDifferences(kept, fileActivities, done.cpm, schedule.calendars, schedule.defaultCalendarId) : kept) ?? analysis.recalc
+  }
+  // Which version stored the upload is not changed by reading it (src/lib/server/reread.ts does that).
+  analysis.engine = prior?.engine
+  if (prior?.reread) analysis.reread = prior.reread
   if (planRequired !== undefined) analysis.planRequired = planRequired
   const criticalCount = activities.filter(a => a.isCritical).length
   // An upload from before uploads were saved in one step can be missing activities or links: never keep a finish
@@ -233,18 +248,19 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
   const unfinished = !complete && !importedActivities.length ? 'This upload did not finish, so it has no activities. Delete it and upload the file again.' : null
   if (unfinished) analysis.statusReasons = [unfinished]
   // Only the as-submitted analysis is the schedule's stored headline (lists, portfolio, dashboard status).
-  if (basis === 'submitted' && complete && (!prior || prior.planRequired !== analysis.planRequired || prior.forecastFinish !== analysis.forecastFinish || prior.varianceDays !== analysis.varianceDays || prior.status !== analysis.status
+  if (opts.keep !== false && basis === 'submitted' && complete && (!prior || prior.planRequired !== analysis.planRequired || prior.forecastFinish !== analysis.forecastFinish || prior.varianceDays !== analysis.varianceDays || prior.status !== analysis.status
     || prior.finishMilestone?.code !== analysis.finishMilestone?.code || prior.varianceBasis !== analysis.varianceBasis || (prior.statusReasons ?? []).join('\n') !== analysis.statusReasons.join('\n')
     || prior.baseline?.header !== analysis.baseline?.header || (prior.enteredRequired ?? null) !== (analysis.enteredRequired ?? null) || prior.lastActivity?.code !== analysis.lastActivity?.code)) {
     const { updateScheduleAnalysis } = await import('@/lib/db')
-    await updateScheduleAnalysis(schedule.id, orgId, { analysis, projectFinish: analysis.forecastFinish, varianceDays: analysis.varianceDays, criticalCount }).catch(() => {})
+    await updateScheduleAnalysis(schedule.id, orgId, { analysis, projectFinish: analysis.forecastFinish, varianceDays: analysis.varianceDays, criticalCount }, schedule).catch(() => {})
   }
   // The finish in the note about the file's header moves with a data date, an edit of the milestone, or progress mode.
   const headerNote = headerFinishNote(finishPosition(analysis), analysis.reportedFinish)
   const stored = schedule.warnings.flatMap(w => (w === NO_DATA_DATE_WARNING ? [] : HEADER_NOTE.test(w) ? (headerNote ? [headerFinishWarning(headerNote)] : []) : [w]))
   const warnings = importNotes(stored, done.note, !!prior, analysis.recalc)
-  // Every P6 XML imported before minute precision lost its calendar holidays (they were read under the wrong tag name).
-  if (schedule.sourceType === 'p6_xml' && !schedule.options) warnings.unshift('This P6 XML was imported before RunF9 read calendar holidays from it, so its dates can be early. Upload the same file again to correct them.')
+  // Stored by an earlier version and not read again from its file: what the dates rest on.
+  const old = (analysis.engine ?? 1) < ANALYSIS_ENGINE ? NOT_CURRENT_NOTE : rereadNote(analysis, schedule.sourceType)
+  if (old) warnings.unshift(old)
   if (missingDataDate(schedule.dataDate, importedActivities)) warnings.unshift(NO_DATA_DATE_WARNING)
   if (unfinished) warnings.unshift(unfinished)
   const bw = basisWarning(basis, editsApplied)
@@ -258,6 +274,10 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
   const { projectBrief } = await import('@/lib/analysis/brief')
   const completedSchedule = { ...schedule, projectStart: done.projectStart, projectFinish: analysis.forecastFinish, varianceDays: analysis.varianceDays, criticalCount, warnings, analysis }
   return {
+    /** Every activity and link the upload had is there (false: it was stored only in part) */
+    complete,
+    /** Whether the file's own target dates may serve as a baseline, as judged at import */
+    fileTargets: schedule.baselineMeta?.fileTargets ?? assessFileTargets(importedActivities, null, schedule.sourceType),
     brief: projectBrief(completedSchedule, activities, extra),
     schedule: completedSchedule,
     /** Activities with baseline dates from the resolved baseline (every analysis surface uses these) */
@@ -266,6 +286,9 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
     fileActivities,
     /** The baseline every surface measures against, with its per-activity dates */
     baseline,
+    /** Two baselines, and nobody on record to have chosen between them (seriesBaselineFrom, `undecided`): the Overview asks once */
+    baselineChoice: seriesBaseline?.undecided && baseline.source === 'p6_embedded'
+      ? { upload: { id: seriesBaseline.scheduleId!, label: seriesBaseline.label ?? 'Baseline', uploadedAt: seriesBaseline.uploadedAt, dataDate: seriesBaseline.dataDate }, embedded: { name: baseline.label ?? '', dataDate: baseline.dataDate } } : null,
     relationships,
     hasLogic: done.hasLogic,
     analysis,

@@ -9,7 +9,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Loader2, Server } from 'lucide-react'
 import { dataCenterSample, dataCenterSeries } from '@/lib/planning/sample-datacenter'
-import { isSampleKey } from '@/lib/planning/sample-key'
+import { DC_SAMPLE_FILES, isSampleKey } from '@/lib/planning/sample-key'
 import { postJson } from '@/components/ui'
 import { useApp } from '@/app/dashboard/layout'
 
@@ -24,9 +24,9 @@ export function useDataCenterSample() {
   const [err, setErr] = useState('')
   const sample = schedules.filter(s => isSampleKey(s.projectKey)).sort((a, b) => (b.dataDate ?? '').localeCompare(a.dataDate ?? ''))[0] ?? null
 
-  const open = async (): Promise<boolean> => {
+  const open = async (anew = false): Promise<boolean> => {
     setErr('')
-    if (sample) { setSelectedSchedule(sample); router.push(`/dashboard/project?schedule=${encodeURIComponent(sample.id)}`); return true }
+    if (sample && !anew) { setSelectedSchedule(sample); router.push(`/dashboard/project?schedule=${encodeURIComponent(sample.id)}`); return true }
     const fail = async (message: string) => {
       // A half-built sample would compare nothing: leave none of it behind.
       setErr(message); setBusy('')
@@ -85,7 +85,18 @@ export function useDataCenterSample() {
     setBusy('')
     return true
   }
-  return { sample, open, remove, busy, err }
+  /** An organization that opened the sample in an earlier version has fewer files of it: take it away and open the new one. */
+  const uploads = schedules.filter(s => isSampleKey(s.projectKey)).length
+  const replace = async (): Promise<boolean> => {
+    setErr(''); setBusy('Removing the earlier sample…')
+    const res = await fetch('/api/sample', { method: 'DELETE' }).catch(() => null)
+    if (!res?.ok) { setErr('The sample was not replaced. Try again.'); setBusy(''); return false }
+    // The old one stays on screen until the new one opens; if that fails, none is left.
+    const done = await open(true)
+    if (!done) await refreshSchedules().catch(() => {})
+    return done
+  }
+  return { sample, open, remove, replace, uploads, busy, err }
 }
 
 export function DataCenterSampleButton({ className = '' }: { className?: string }) {
@@ -110,12 +121,14 @@ export const SampleTag = () => <span className="inline-block flex-shrink-0 round
 export function SampleNotice() {
   const { selectedSchedule, can } = useApp()
   const router = useRouter()
-  const { remove, busy, err } = useDataCenterSample()
+  const { remove, replace, uploads, busy, err } = useDataCenterSample()
   if (!isSampleKey(selectedSchedule?.projectKey)) return null
+  const earlier = uploads < DC_SAMPLE_FILES
   return (
     <div role="region" aria-label="About this sample" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[14px] border border-warm-200 bg-white px-4 py-2.5 text-body text-warm-700">
-      <p className="min-w-0 flex-1 basis-64"><span className="font-semibold text-ink">Sample project.</span> Invented data: a baseline and three monthly updates, left out of Firm insights.</p>
-      {can('schedule.write') && <button type="button" disabled={!!busy} onClick={async () => { if (await remove()) router.push('/dashboard') }} className="font-medium text-accent-600 hover:underline disabled:opacity-60">{busy || 'Remove the sample'}</button>}
+      <p className="min-w-0 flex-1 basis-64"><span className="font-semibold text-ink">Sample project.</span> Invented data, left out of Firm insights: {earlier ? `an earlier version of the sample with ${uploads === 1 ? 'one upload' : `${uploads} uploads`}. The new one has a baseline and three monthly updates to compare.` : 'a baseline and three monthly updates.'}</p>
+      {earlier && can('schedule.write') && <button type="button" disabled={!!busy} onClick={() => { void replace() }} className="font-medium text-accent-600 hover:underline disabled:opacity-60">{busy || 'Replace with the new sample'}</button>}
+      {can('schedule.write') && <button type="button" disabled={!!busy} onClick={async () => { if (await remove()) router.push('/dashboard') }} className="font-medium text-accent-600 hover:underline disabled:opacity-60">{(!earlier && busy) || 'Remove the sample'}</button>}
       {err && <p role="alert" className="basis-full text-status-at-risk">{err}</p>}
     </div>
   )

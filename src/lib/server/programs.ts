@@ -5,8 +5,11 @@
 // reader's workspace walls: a project the reader may not see is left out of the master, with its items.
 
 import { randomUUID } from 'crypto'
-import { getSchedules, initSchema, query, type Schedule } from '@/lib/db'
+import { getSchedules, initSchema, query, type Activity, type Schedule } from '@/lib/db'
+import { resolveBaseline } from '@/lib/analysis/baseline'
 import { orderSeries } from '@/lib/analysis/compare'
+import { pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
+import { ensureCurrent, needsReading } from './reread'
 import { registerKey } from './register'
 import { currentWorkspaceAccess } from './workspace-scope'
 import { programClassification, type DataClassification } from './classification'
@@ -195,15 +198,27 @@ function toDates(r: Record<string, unknown>): ActivityDates {
   }
 }
 
-const ACT_COLS = 'a.schedule_id, a.activity_id, a.name, a.activity_type, a.milestone_kind, a.early_start, a.early_finish, a.actual_start, a.actual_finish, a.baseline_start, a.baseline_finish, a.total_float, a.is_critical'
+const ACT_COLS = 'a.id, a.schedule_id, a.activity_id, a.name, a.activity_type, a.milestone_kind, a.early_start, a.early_finish, a.actual_start, a.actual_finish, a.baseline_start, a.baseline_finish, a.total_float, a.is_critical'
 
 export interface MasterView {
   program: Program
   master: MasterSchedule
   /** Each project's key and newest upload id, for the page's links and pickers */
   projects: { id: string; key: string; scheduleId: string | null }[]
+  /** Projects stored by an earlier version and not brought up to date yet, by name: their dates are left out until then */
+  updating: string[]
   /** The strictest marking among the projects shown (any upload of each); a failed lookup counts as classified */
   marking: DataClassification | null
+}
+
+/** The baseline of a project as its own page resolves it (resolveBaseline), for the mapped activities. */
+function masterBaseline(latest: Schedule, measured: Schedule, series: Schedule[], upload: Schedule | null, acts: Map<string, Record<string, ActivityDates>>, progressed: Set<string>): Pick<ProjectInput, 'baseline' | 'baselineDates'> {
+  const rows = upload ? Object.values(acts.get(upload.id) ?? {}).map(a => ({ ...a, activityId: a.code, activityType: a.type })) as unknown as Activity[] : []
+  const from = upload && seriesBaselineFrom(measured, series, () => rows, { progressed: progressed.has(upload.id) })
+  const b = resolveBaseline({ activities: [], seriesBaseline: from, meta: latest.baselineMeta ?? null, sourceType: latest.sourceType })
+  if (b.source === 'baseline_upload' && upload) return { baseline: ref(upload), baselineDates: b }
+  if (b.source === 'p6_embedded') return { baseline: { id: '', version: `P6 baseline "${b.label}" in the file`, dataDate: b.dataDate, uploadedAt: '' }, baselineDates: b }
+  return b.source === 'file' ? { baseline: { id: '', version: 'Dates in the file', dataDate: null, uploadedAt: '' }, baselineDates: null } : { baseline: null, baselineDates: { starts: {}, finishes: {} } }
 }
 
 /** The whole master for one program as the reader may see it, on `asOf` (YYYY-MM-DD). */
@@ -223,14 +238,15 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
     const s = series.get(m.projectKey) ?? []
     const latest = s[s.length - 1] ?? null
     const previous = s.length > 1 ? s[s.length - 2] : null
-    const baseId = roleOf.get(m.projectKey) ?? latest?.baselineScheduleId ?? null
-    const baseline = (baseId ? s.find(x => x.id === baseId) : undefined) ?? s.find(x => /^baseline$/i.test(x.version || '')) ?? null
-    return { m, latest, previous, baseline: baseline && baseline.id !== latest?.id ? baseline : null }
+    // The baseline the project's own page measures against (service.ts): the same upload, by the same rule.
+    const measured = latest && { ...latest, baselineScheduleId: latest.baselineScheduleId ?? roleOf.get(m.projectKey) ?? null }
+    const baseline = measured ? pickSeriesBaseline(measured, s) : null
+    return { m, s, latest, previous, measured, baseline, updating: [latest, previous, baseline].some(x => x && needsReading(x)) }
   })
 
   const scheduleIds = [...new Set(picks.flatMap(p => [p.latest?.id, p.previous?.id, p.baseline?.id]).filter((x): x is string => !!x))]
   const codes = [...new Set(shown.flatMap(m => Object.values(m.mapping).map(r => r.code)))]
-  const acts = new Map<string, Record<string, ActivityDates>>()
+  const acts = new Map<string, Record<string, ActivityDates>>(), rowIds = new Map<ActivityDates, string>()
   if (scheduleIds.length && codes.length) {
     const res = await query(`SELECT ${ACT_COLS} FROM activities a JOIN schedules s ON s.id = a.schedule_id
       WHERE s.org_id=$1 AND a.schedule_id = ANY($2::text[]) AND a.activity_id = ANY($3::text[])`, [orgId, scheduleIds, codes])
@@ -239,9 +255,13 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
       if (!acts.has(sid)) acts.set(sid, {})
       // The first row for an activity ID wins; a file that repeats an ID is reported by the import, not here.
       const bucket = acts.get(sid)!
-      if (!bucket[String(r.activity_id)]) bucket[String(r.activity_id)] = toDates(r)
+      if (!bucket[String(r.activity_id)]) rowIds.set(bucket[String(r.activity_id)] = toDates(r), String(r.id))
     }
   }
+  // Which baseline uploads already had progress (it tells one RunF9 labelled from one somebody chose, see isAutomatic).
+  const baseIds = [...new Set(picks.map(p => p.baseline?.id).filter((x): x is string => !!x))]
+  const progressed = new Set(baseIds.length ? (await query(`SELECT b.id FROM unnest($2::text[]) AS b(id) JOIN schedules s ON s.id=b.id AND s.org_id=$1
+    WHERE EXISTS (SELECT 1 FROM activities a WHERE a.schedule_id=b.id AND (a.actual_start IS NOT NULL OR a.actual_finish IS NOT NULL))`, [orgId, baseIds])).rows.map(r => String(r.id)) : [])
   const latestIds = picks.map(p => p.latest?.id).filter((x): x is string => !!x)
   const rejected = new Set<string>()
   if (latestIds.length) {
@@ -249,15 +269,21 @@ export async function loadMaster(orgId: string, programId: string, asOf: string)
     for (const r of res.rows) rejected.add(String(r.schedule_id))
   }
 
-  const inputs: ProjectInput[] = picks.map(({ m, latest, previous, baseline }) => ({
+  // Where a mandatory constraint pins a date earlier than logic allows, the date logic gives: the project's own page forecasts with it.
+  const current = (s: Schedule | null, updating: boolean) => Object.fromEntries(Object.entries((s && !updating && acts.get(s.id)) || {}).map(([code, a]) => {
+    const l = s!.analysis?.logicDates?.[rowIds.get(a)!]
+    return [code, l ? { ...a, earlyStart: l.start, earlyFinish: l.finish } : a]
+  }))
+  const inputs: ProjectInput[] = picks.map(({ m, s, latest, previous, measured, baseline, updating }) => ({
     id: m.id, name: latest?.name ?? 'Project with no schedule', sector: m.sector, location: m.location, contractor: m.contractor,
     mapping: m.mapping, ownerForecasts: m.ownerForecasts,
-    latest: latest ? ref(latest) : null, previous: previous ? ref(previous) : null, baseline: baseline ? ref(baseline) : null,
+    latest: latest ? ref(latest) : null, previous: previous ? ref(previous) : null, ...(latest && measured && !updating ? masterBaseline(latest, measured, s, baseline, acts, progressed) : { baseline: null, baselineDates: { starts: {}, finishes: {} } }), updating,
     latestRejected: !!latest && rejected.has(latest.id),
-    latestActs: latest ? acts.get(latest.id) ?? {} : {}, previousActs: previous ? acts.get(previous.id) ?? {} : {}, baselineActs: baseline ? acts.get(baseline.id) ?? {} : {},
+    latestActs: current(latest, updating), previousActs: current(previous, updating),
   }))
   return {
     program, master: buildMaster({ dictionary: program.dictionary, projects: inputs, parties: items, asOf }),
+    updating: picks.filter(p => p.updating).map(p => p.latest?.name ?? ''),
     projects: picks.map(p => ({ id: p.m.id, key: p.m.projectKey, scheduleId: p.latest?.id ?? null })),
     marking: await programClassification(programId, orgId, access).then(m => m.visible, () => 'classified' as const),
   }
@@ -271,6 +297,7 @@ export async function latestUploadOf(orgId: string, project: ProgramProject): Pr
 
 /** Activities of one upload to choose from when mapping a milestone: milestones first, then by name match. */
 export async function searchActivities(orgId: string, scheduleId: string, q: string, limit = 40): Promise<ActivityDates[]> {
+  await ensureCurrent(orgId, scheduleId)
   const like = `%${q.replace(/[\\%_]/g, m => `\\${m}`)}%`
   const res = await query(`SELECT ${ACT_COLS} FROM activities a JOIN schedules s ON s.id = a.schedule_id
     WHERE s.org_id=$1 AND a.schedule_id=$2 AND a.activity_id IS NOT NULL AND ($3 = '%%' OR a.name ILIKE $3 OR a.activity_id ILIKE $3)
@@ -280,6 +307,7 @@ export async function searchActivities(orgId: string, scheduleId: string, q: str
 
 /** Every milestone activity of one upload (and, failing that, nothing): the pool a mapping is suggested from. */
 export async function milestoneActivities(orgId: string, scheduleId: string): Promise<ActivityDates[]> {
+  await ensureCurrent(orgId, scheduleId)
   const res = await query(`SELECT ${ACT_COLS} FROM activities a JOIN schedules s ON s.id = a.schedule_id
     WHERE s.org_id=$1 AND a.schedule_id=$2 AND a.activity_id IS NOT NULL AND a.activity_type = 'milestone' ORDER BY a.early_finish NULLS LAST LIMIT 2000`, [orgId, scheduleId])
   return res.rows.map(toDates)

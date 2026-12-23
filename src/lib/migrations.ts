@@ -1156,6 +1156,18 @@ export const MIGRATIONS: Migration[] = [
     ALTER TABLE users ADD COLUMN IF NOT EXISTS help_state JSONB NOT NULL DEFAULT '{}'::jsonb;
     `,
   },
+  {
+    id: 35, name: 'typed_labels_from_audit_log',
+    sql: `
+    -- Uploads from before migration 32 do not say who wrote their version label (version_typed is NULL), but relabelling
+    -- was always audited: where the last label a person typed is still the label, it was typed. A Baseline chosen that
+    -- way keeps ranking above a P6 baseline embedded in a later file. The other labels stay unknown, and the Overview asks.
+    UPDATE schedules s SET version_typed = TRUE
+    FROM (SELECT DISTINCT ON (org_id, target_id) org_id, target_id, detail->>'after' AS label FROM audit_events
+          WHERE action = 'schedule.relabel' AND target_id IS NOT NULL ORDER BY org_id, target_id, seq DESC) typed
+    WHERE s.id = typed.target_id AND s.org_id = typed.org_id AND s.version = typed.label AND s.version_typed IS NULL;
+    `,
+  },
 ]
 
 export function checksum(m: Migration): string {

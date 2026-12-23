@@ -2,8 +2,9 @@
 // recalculation. Only the fields that differ are listed: by more than one day, or by any working time when
 // the schedule is calculated to the minute. Pure, so it is unit tested.
 
-import type { RecalcDifference, RecalcField, ScheduleAnalysis } from './schedule-analysis'
-import { fmtDate } from '@/lib/format'
+import type { SourceType } from '@/lib/db'
+import type { KeptReason, RecalcDifference, RecalcField, ScheduleAnalysis } from './schedule-analysis'
+import { fmtDate, fmtDay } from '@/lib/format'
 
 const DAY = 86_400_000
 const dayGap = (a: string, b: string) => Math.abs(Math.round((Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10))) / DAY))
@@ -40,6 +41,26 @@ export function withoutStartedStarts(recalc: Recalc | null | undefined, started:
   if (!recalc || recalc.precision) return recalc ?? null
   const samples = recalc.samples.map(s => (started.has(s.code) ? { ...s, fileStart: null } : s)).filter((s, i) => s === recalc.samples[i] || !!describeDifference(s))
   return { ...recalc, samples, differing: recalc.differing - (recalc.samples.length - samples.length) }
+}
+
+/** An upload an earlier version stored that could not be brought up to date just now. */
+export const NOT_CURRENT_NOTE = 'An earlier version of RunF9 stored this upload, and it could not be read again from its original file just now. These dates are calculated from what was stored then and can differ from the file. Open the project again in a few minutes.'
+const KEPT_WHY: Record<Exclude<KeptReason, 'built' | 'incomplete'>, string> = {
+  no_original: 'RunF9 has no copy of its original file',
+  unreachable: 'the original file could not be fetched from your cloud storage',
+  unreadable: 'its original file could not be read again',
+  fewer: 'RunF9 now finds fewer activities in its original file than were stored',
+  other_schedule: 'most of its stored activities are not in the original file as RunF9 reads it now',
+  in_use: 'activities that edits, risk inputs, delay events or a master schedule refer to are no longer found in its original file',
+}
+/** What the dates of an upload rest on when an earlier version stored it and its original file could not be used; null when it was read again, or never needed it. */
+export function rereadNote(a: Pick<ScheduleAnalysis, 'reread'>, sourceType?: SourceType | null): string | null {
+  if (a.reread?.from !== 'stored') return null
+  const { reason, at } = a.reread
+  if (reason === 'built') return `This schedule was built in RunF9 with an earlier version. Its dates and float were calculated again on ${fmtDay(at)} and moved.`
+  if (reason === 'incomplete') return 'Part of this upload is missing: an earlier version of RunF9 did not finish storing it. Delete it and upload the file again.'
+  const lost = sourceType === 'p6_xer' || sourceType === 'p6_xml' || sourceType === 'ms_xml' ? ` That version kept whole days only, so part-day durations and lags${sourceType === 'p6_xml' ? ', and calendar holidays,' : ''} may be missing and the dates can differ from ${sourceType === 'ms_xml' ? 'MS Project' : 'P6'}.` : ''
+  return `This forecast was calculated on ${fmtDay(at)} from what an earlier version of RunF9 stored, because ${KEPT_WHY[reason]}.${lost}`
 }
 
 /** Notes about how RunF9 calculated the dates (src/lib/planning/complete-schedule.ts). */

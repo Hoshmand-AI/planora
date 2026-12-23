@@ -13,6 +13,7 @@ import Link from 'next/link'
 import { EmptyState } from '@/components/EmptyState'
 import { ProjectBrief } from '@/components/ProjectBrief'
 import { DataCenterSampleButton, SampleNotice } from '@/components/DataCenterSample'
+import { BaselineChoiceNotice, RereadNotice, type BaselineChoice } from '@/components/UpgradeNotices'
 import { FirstSteps } from '@/components/FirstSteps'
 import type { DailyBrief } from '@/lib/analysis/daily-brief'
 import { useEffect, useState } from 'react'
@@ -62,6 +63,7 @@ export default function ProjectPage() {
     </>    )
   }
 
+  const reloadNumbers = async () => { setBriefRev(v => v + 1); await Promise.all([refreshMetrics(), refreshSchedules()]) }
   const m = metrics as Record<string, number | unknown[]> | null
 
   const mx = (m as Record<string, unknown> | null) ?? {}
@@ -105,6 +107,7 @@ export default function ProjectPage() {
     <div className="max-w-6xl mx-auto px-5 md:px-8 py-6 space-y-6">
 
       <SampleNotice />
+      {!!mx.baselineChoice && <BaselineChoiceNotice choice={mx.baselineChoice as BaselineChoice} canEdit={can('schedule.write')} onDone={reloadNumbers} />}
 
       <div className="space-y-6">
 
@@ -115,6 +118,7 @@ export default function ProjectPage() {
             RunF9 could not load this schedule&apos;s numbers. <button type="button" onClick={() => { refreshMetrics() }} className="underline font-medium">Try again</button>
           </p>
         )}
+        {!!mx.reread && <RereadNotice scheduleId={selectedSchedule.id} reread={mx.reread as { note: string; again: boolean }} canEdit={can('schedule.write')} onDone={reloadNumbers} />}
         <FinishHero status={status} position={position}
           projectStart={(mx.projectStart as string) || null} dataDate={selectedSchedule.dataDate ?? null}
           withEdits={Number(mx.editsCount ?? 0) > 0 ? headline?.forecast : null}
@@ -125,7 +129,7 @@ export default function ProjectPage() {
             : null}
           note={undatedNote}
           action={position ? <ContractTargetForm scheduleId={selectedSchedule.id} fromPlan={selectedSchedule.sourceType === 'generated'} position={position} canEdit={can('schedule.write')}
-            onSaved={async () => { setBriefRev(v => v + 1); await Promise.all([refreshMetrics(), refreshSchedules()]) }} /> : null} />
+            onSaved={reloadNumbers} /> : null} />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Until the numbers arrive the tiles show a dash, never a made-up 0 */}
           {m ? <RingTile mood={percentComplete >= 100 ? 'done' : 'working'} percent={percentComplete} label="complete" sub="by duration" />

@@ -9,12 +9,13 @@
 // in this browser.
 // Research behind the choices: docs/strategy/HOME-DASHBOARD-RESEARCH.md.
 
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Check, Search, Star, Plus, Cloud, ChevronDown, ArrowUpDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, X, Folder, TriangleAlert, ShieldAlert, Clock, TrendingUp, Layers, Columns3, GripVertical, type LucideIcon } from 'lucide-react'
 import { useApp } from '@/app/dashboard/layout'
+import { useUploadsUpdated } from '@/components/useBringUpToDate'
 import { fmtDate, fmtDay, fmtDates } from '@/lib/format'
 import { digitsFont } from '@/app/fonts/digits'
 import { Alert, Button, Field, inputClass, postJson } from '@/components/ui'
@@ -35,7 +36,7 @@ const STATUS: Record<PortfolioRow['status'], { label: string; cls: string; dot: 
   not_started: { label: 'Draft', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
   complete: { label: 'Complete', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
 }
-const statusOf = (r: PortfolioRow) => r.kind === 'schedule' && r.status === 'not_started' ? { ...STATUS.not_started, label: 'Not analyzed' } : STATUS[r.status]
+const statusOf = (r: PortfolioRow) => r.updating ? { ...STATUS.not_started, label: 'Updating' } : r.kind === 'schedule' && r.status === 'not_started' ? { ...STATUS.not_started, label: 'Not analyzed' } : STATUS[r.status]
 const SEVERITY = { error: 0, warning: 1, info: 2 } as const
 /** The one reason that matters most (errors, then warnings), for projects that need someone */
 const reason = (r: PortfolioRow) => [...r.alerts].filter(a => a.severity !== 'info').sort((a, b) => SEVERITY[a.severity] - SEVERITY[b.severity])[0]?.text ?? null
@@ -100,13 +101,15 @@ export function ProjectsDashboard() {
   const [col, setCol] = useState<{ c: Col; dir: 1 | -1 } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     fetch('/api/portfolio').then(async r => {
       const d = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(d.error || 'Could not load your projects.')
       setData(d)
     }).catch(e => setError(e.message))
   }, [])
+  useEffect(load, [load])
+  useUploadsUpdated(load)
 
   // "/" focuses search, like most project tools
   useEffect(() => {

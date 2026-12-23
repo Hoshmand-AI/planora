@@ -7,6 +7,7 @@ import { elicit } from './elicitation'
 import { reviewStatusOf, scheduleDateChecks } from './evaluation'
 import { planFinish } from './published'
 import { finishPosition, measuredName } from '@/lib/analysis/finish-position'
+import { ANALYSIS_ENGINE } from '@/lib/analysis/schedule-analysis'
 import { fmtDates } from '@/lib/format'
 import { PLAN_SAMPLE_NAME, isSampleKey } from './sample-key'
 
@@ -57,6 +58,8 @@ export interface PortfolioRow {
   addedAt: string | null
   /** The schedule a master schedule would read for this project; null for a plan with no published schedule */
   scheduleId: string | null
+  /** Stored by an earlier version and being brought up to date: its dates and status are left out until then */
+  updating?: boolean
   /** One of RunF9's sample projects: tagged, and left out of firm history */
   sample?: boolean
 }
@@ -139,10 +142,13 @@ export function planRow(p: Plan, today: string, names: Record<string, string> = 
  */
 export function scheduleRow(s: Schedule, today: string, updates = 1, first: Schedule = s, names: Record<string, string> = {}): PortfolioRow {
   const alerts: PortfolioAlert[] = []
-  const an = s.analysis ?? null
+  const updating = !!s.analysis && (s.analysis.engine ?? 1) < ANALYSIS_ENGINE
+  const an = updating ? null : s.analysis ?? null
   const v = an ? an.varianceDays : null
   if (an) {
     for (const reason of an.statusReasons ?? []) alerts.push(reasonAlert(reason, an.varianceDays))
+  } else if (updating) {
+    alerts.push({ code: 'updating', severity: 'info', text: 'RunF9 is reading this upload again with the current version. Its dates and status appear when that is done.' })
   } else {
     alerts.push({ code: 'not_analyzed', severity: 'info', text: 'RunF9 has not analyzed this upload yet; open it to calculate status and variance.' })
   }
@@ -153,7 +159,7 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
   if (s.warnings.length) alerts.push({ code: 'import_warnings', severity: 'info', text: `${s.warnings.length} import warning${s.warnings.length > 1 ? 's' : ''}.` })
   // The milestone's forecast beside the milestone's required date and variance, never the last activity's (finish-position.ts).
   const pos = an ? finishPosition(an) : null
-  const finish = pos ? pos.forecast ?? s.projectFinish : s.projectFinish
+  const finish = pos ? pos.forecast ?? s.projectFinish : updating ? null : s.projectFinish
   // Exactly the analysis status (the overview badge); 'not_started' = not analyzed yet.
   const status: PortfolioRow['status'] = an ? an.status : 'not_started'
   return {
@@ -162,7 +168,7 @@ export function scheduleRow(s: Schedule, today: string, updates = 1, first: Sche
     gapDays: v, readiness: null, updatedAt: isNaN(Date.parse(s.uploadedAt)) ? s.uploadedAt : new Date(s.uploadedAt).toISOString(), status, alerts,
     updates, dataDate: s.dataDate, varianceBasis: an ? fmtDates([an.baseline?.header ? `${an.baseline.header}.` : '', an.varianceBasis].filter(Boolean).join(' ')) || null : null,
     title: s.name, source: 'uploaded', version: s.version || null, start: s.projectStart, percentComplete: Number.isFinite(s.percentComplete) ? s.percentComplete : null,
-    activities: s.activityCount, critical: s.criticalCount,
+    activities: s.activityCount, critical: updating ? null : s.criticalCount, ...(updating ? { updating } : {}),
     projectId: fileProjectId(s) ?? assignedProjectId(first.id), addedBy: names[first.userId] ?? null,
     addedAt: isNaN(Date.parse(first.uploadedAt)) ? null : new Date(first.uploadedAt).toISOString(), scheduleId: s.id,
     ...(isSampleKey(s.projectKey) ? { sample: true } : {}),

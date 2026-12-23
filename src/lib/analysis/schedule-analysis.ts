@@ -95,8 +95,23 @@ export interface SeriesBaseline {
   starts?: Record<string, string>
 }
 
+/**
+ * The reading and calculation a stored upload was made with. Raise it when a file is read differently or the same rows
+ * calculate to other dates: every upload stored with an older one is read again from its original file, once
+ * (src/lib/server/reread.ts). Analyses without a number are from before it was kept. 2 = working minutes, holidays and
+ * second constraints from the file.
+ */
+export const ANALYSIS_ENGINE = 2
+
+/** Why an upload could not be read again from its original file (its stored rows were recalculated instead) */
+export type KeptReason = 'no_original' | 'unreachable' | 'unreadable' | 'fewer' | 'other_schedule' | 'in_use' | 'incomplete' | 'built'
+
 export interface ScheduleAnalysis {
   version: 1
+  /** See ANALYSIS_ENGINE; 0 = its data date or progress mode was changed and it is being calculated again */
+  engine?: number
+  /** Set when RunF9 went back to an upload stored earlier: from its original file, or only from the rows it had kept */
+  reread?: { at: string; from: 'file' } | { at: string; from: 'stored'; reason: KeptReason }
   progressMode: ProgressMode
   /** The file's own out-of-sequence progress option (P6 SCHEDOPTIONS), when it states one */
   fileProgressMode?: ProgressMode | null
@@ -187,6 +202,57 @@ export function pickFinishMilestone(activities: Activity[], hasSuccessor: Set<st
     })),
     designated,
   )?.pick.a ?? null
+}
+
+/**
+ * How the file's own dates and float of one open activity differ from RunF9's; null when they do not. `t` gives the
+ * calculated times when the schedule is calculated to the minute (it is then compared to the minute: two times differ
+ * when there is working time between them, so Friday evening and Monday morning are the same moment).
+ */
+export function fileDifference(a: Activity, f: FileValues, t: CpmResult['times'][string] | undefined, calendars: WorkCalendar[], defaultCalendarId: string | null): RecalcDifference | null {
+  const off = (x: string | null | undefined, y: string | null | undefined) => !!x && !!y && Math.abs(calDays(x, y)) > 1
+  const apart = (x: string | null | undefined, y: string | null | undefined) => {
+    const m = timedInstant(x), n = timedInstant(y)
+    if (m === null || n === null) return !!x && !!y && day(x) !== day(y)
+    const c = compileMinuteCalendar(calendars.find(c => c.id === (a.calendarId || defaultCalendarId)) ?? calendars[0] ?? defaultCalendar())
+    return Math.abs(c.worked(m) - c.worked(n)) > SAME_MINUTES
+  }
+  const notStarted = !a.actualStart
+  const pairs: [RecalcField, string | null, string | null][] = [
+    ['start', f.at?.earlyStart ?? f.earlyStart ?? null, t?.earlyStartAt ?? a.earlyStart], ['finish', f.at?.earlyFinish ?? f.earlyFinish, t?.earlyFinishAt ?? a.earlyFinish],
+    ['lateStart', f.at?.lateStart ?? f.lateStart ?? null, t?.lateStartAt ?? a.lateStart], ['lateFinish', f.at?.lateFinish ?? f.lateFinish ?? null, t?.lateFinishAt ?? a.lateFinish],
+  ]
+  // P6's early start of started work is where its remaining work begins; RunF9's is the actual start. They are not compared.
+  const differs: RecalcField[] = pairs.filter(([k, x, y]) => (k !== 'start' || notStarted) && (t ? apart(x, y) : off(x, y))).map(([k]) => k)
+  if (f.totalFloat != null && Math.abs(f.totalFloat - a.totalFloat) > (t ? 0.02 : 1)) differs.push('float')
+  if (!differs.length) return null
+  const [st, fi, ls, lf] = pairs.map(([, x, y]) => ({ x, y }))
+  return {
+    code: a.activityId, name: a.name,
+    fileStart: notStarted ? st.x : null, runf9Start: st.y, fileFinish: fi.x, runf9Finish: fi.y,
+    fileLateStart: ls.x, runf9LateStart: ls.y, fileLateFinish: lf.x, runf9LateFinish: lf.y,
+    fileFloat: f.totalFloat, runf9Float: a.totalFloat, ...(t ? { differs } : {}),
+  }
+}
+
+/** Whether the network was calculated to the minute. */
+const isPrecise = (cpm: CpmResult | null) => Object.values(cpm?.times ?? {}).some(t => t.earlyStartAt)
+
+/**
+ * The comparison with the file kept from the import, with RunF9's side as it is now: a data date, a progress mode or a
+ * newer calculation moves it. Activities that no longer differ are dropped. (One that differs only now is not in the
+ * list; the import comparison is made anew when the file is read again.)
+ */
+export function currentDifferences(recalc: ScheduleAnalysis['recalc'], activities: Activity[], cpm: CpmResult | null, calendars: WorkCalendar[], defaultCalendarId: string | null): ScheduleAnalysis['recalc'] {
+  if (!recalc || !cpm || !recalc.samples.length) return recalc
+  const byCode = new Map(activities.map(a => [a.activityId, a])), precise = isPrecise(cpm)
+  const samples = recalc.samples.flatMap(s => {
+    const a = byCode.get(s.code)
+    if (!a) return [s]
+    const now = isOpen(a) ? fileDifference(a, { earlyStart: s.fileStart ?? null, earlyFinish: s.fileFinish, lateStart: s.fileLateStart ?? null, lateFinish: s.fileLateFinish ?? null, totalFloat: s.fileFloat }, precise ? cpm.times[a.id] : undefined, calendars, defaultCalendarId) : null
+    return now ? [now] : []
+  })
+  return { ...recalc, samples, differing: Math.max(samples.length, recalc.differing - (recalc.samples.length - samples.length)) }
 }
 
 export function analyzeSchedule(input: {
@@ -425,18 +491,8 @@ export function analyzeSchedule(input: {
     // Every differing activity is kept (no sample cap): the QA/QC report lists them all.
     const samples: RecalcDifference[] = []
     const fileForecastsBeforeDataDate: FileForecastBeforeDataDate[] = []
-    let compared = 0, differing = 0
-    const off = (x: string | null | undefined, y: string | null | undefined) => !!x && !!y && Math.abs(calDays(x, y)) > 1
-    // A schedule calculated to the minute is compared to the minute: two times differ when there is working
-    // time between them (Friday evening and Monday morning are the same moment).
-    const precise = Object.values(cpm?.times ?? {}).some(t => t.earlyStartAt)
-    const calendarOf = (a: Activity) => (input.calendars ?? []).find(c => c.id === (a.calendarId || input.defaultCalendarId)) ?? input.calendars?.[0] ?? defaultCalendar()
-    const apart = (a: Activity, f: string | null | undefined, p: string | null | undefined) => {
-      const x = timedInstant(f), y = timedInstant(p)
-      if (x === null || y === null) return !!f && !!p && day(f) !== day(p)
-      const c = compileMinuteCalendar(calendarOf(a))
-      return Math.abs(c.worked(x) - c.worked(y)) > SAME_MINUTES
-    }
+    let compared = 0
+    const precise = isPrecise(cpm)
     for (const a of open) {
       const f = input.fileValues.get(a.id)
       if (!f) continue
@@ -447,29 +503,14 @@ export function analyzeSchedule(input: {
       }
       if (!f.earlyFinish && f.totalFloat == null) continue
       compared++
-      const t = precise ? cpm!.times[a.id] : undefined
-      const pairs: [RecalcField, string | null, string | null][] = [
-        ['start', f.at?.earlyStart ?? f.earlyStart ?? null, t?.earlyStartAt ?? a.earlyStart], ['finish', f.at?.earlyFinish ?? f.earlyFinish, t?.earlyFinishAt ?? a.earlyFinish],
-        ['lateStart', f.at?.lateStart ?? f.lateStart ?? null, t?.lateStartAt ?? a.lateStart], ['lateFinish', f.at?.lateFinish ?? f.lateFinish ?? null, t?.lateFinishAt ?? a.lateFinish],
-      ]
-      // P6's early start of started work is where its remaining work begins; RunF9's is the actual start. They are not compared.
-      const differs: RecalcField[] = pairs.filter(([k, x, y]) => (k !== 'start' || notStarted) && (t ? apart(a, x, y) : off(x, y))).map(([k]) => k)
-      if (f.totalFloat != null && Math.abs(f.totalFloat - a.totalFloat) > (t ? 0.02 : 1)) differs.push('float')
-      if (!differs.length) continue
-      differing++
-      const [st, fi, ls, lf] = pairs.map(([, x, y]) => ({ x, y }))
-      samples.push({
-        code: a.activityId, name: a.name,
-        fileStart: notStarted ? st.x : null, runf9Start: st.y, fileFinish: fi.x, runf9Finish: fi.y,
-        fileLateStart: ls.x, runf9LateStart: ls.y, fileLateFinish: lf.x, runf9LateFinish: lf.y,
-        fileFloat: f.totalFloat, runf9Float: a.totalFloat, ...(t ? { differs } : {}),
-      })
+      const d = fileDifference(a, f, precise ? cpm!.times[a.id] : undefined, input.calendars ?? [], input.defaultCalendarId ?? null)
+      if (d) samples.push(d)
     }
-    recalc = { compared, differing, samples, ...(precise ? { precision: 'minute' as const } : {}), ...(input.dataDate ? { fileForecastsBeforeDataDate } : {}) }
+    recalc = { compared, differing: samples.length, samples, ...(precise ? { precision: 'minute' as const } : {}), ...(input.dataDate ? { fileForecastsBeforeDataDate } : {}) }
   }
 
   return {
-    version: 1, progressMode: cpm?.progressMode ?? 'retained', fileProgressMode: input.fileProgressMode ?? null, forecastFinish, reportedFinish: input.reportedFinish, mustFinishBy: input.mustFinishBy,
+    version: 1, engine: ANALYSIS_ENGINE, progressMode: cpm?.progressMode ?? 'retained', fileProgressMode: input.fileProgressMode ?? null, forecastFinish, reportedFinish: input.reportedFinish, mustFinishBy: input.mustFinishBy,
     forecastBasis, scheduledFinish, logicFinish, logicDates, drivingPath,
     enteredRequired: input.enteredRequired?.slice(0, 10) ?? null, lastActivity: last ? { id: last.id, code: last.activityId, name: last.name } : null,
     finishMilestone, varianceDays, varianceBasis, baseline: rb ? summarizeBaseline(rb) : null, minFloat, minFloatAt, negativeFloatCount, violations, longestPath: cpm?.longestPath ?? [],

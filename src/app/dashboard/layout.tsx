@@ -36,6 +36,7 @@ import { isSampleKey } from '@/lib/planning/sample-key'
 import { digitsFont } from '../fonts/digits'
 import type { UploadLimits } from '@/lib/upload-client'
 import type { BriefAlert } from '@/lib/analysis/project-watch'
+import { useBringUpToDate } from '@/components/useBringUpToDate'
 
 /* ─── Types ─────────────────────────────────────────── */
 interface User     { id: string; email: string; name: string; plan: string; role?: string }
@@ -49,6 +50,8 @@ interface Schedule {
   classification?: string | null
   uploadOrigin?: string | null
   dataDateEntered?: boolean
+  /** Stored by an earlier version and being brought up to date: no dates or status yet */
+  updating?: boolean
   historyOverride?: boolean
   /** Update series key (the file's project ID) */
   projectKey?: string | null; workspaceId?: string | null
@@ -150,6 +153,7 @@ const STATUS_PILL: Record<string, { label: string; cls: string; dot: string }> =
   on_track: { label: 'On track', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
   complete: { label: 'Complete', cls: 'text-status-on-track bg-status-on-track-bg', dot: 'bg-status-on-track' },
   no_baseline: { label: 'No baseline yet', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
+  updating: { label: 'Updating', cls: 'text-warm-700 bg-warm-100', dot: 'bg-warm-400' },
 }
 
 interface LlmStatus { mode: 'cloud' | 'local' | 'offline'; airgapped: boolean; provider?: ProviderName | null; model: string | null; certified?: boolean; host: string | null; error?: string }
@@ -388,6 +392,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     })
   }, [])
   const refreshSchedules = useCallback(() => loadSchedules(true), [loadSchedules])
+  useBringUpToDate(schedules.some(s => s.updating), refreshSchedules)
 
   // Only the latest selection's metrics may land (a slower earlier request must not overwrite them).
   const metricsFor = useRef<string | null>(null)
@@ -675,7 +680,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <h1 className="page-title min-w-0 max-w-full truncate" title={selectedSchedule.name}>{selectedSchedule.name}</h1>
                         {isSampleKey(selectedSchedule.projectKey) && <span className="max-md:hidden"><SampleTag /></span>}
                         {(() => {
-                          const st = STATUS_PILL[selectedSchedule.analysis?.status ?? '']
+                          // The numbers on the page, once they are there; the list's copy can be older.
+                          const st = STATUS_PILL[(metrics?.scheduleId === selectedSchedule.id && (metrics.status as string)) || (selectedSchedule.updating ? 'updating' : selectedSchedule.analysis?.status ?? '')]
                           return st ? <span className={`flex-shrink-0 inline-flex items-center gap-1.5 text-caption font-semibold px-2.5 py-1 rounded-full ${st.cls}`}><span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} aria-hidden="true" />{st.label}</span> : null
                         })()}
                       </div>

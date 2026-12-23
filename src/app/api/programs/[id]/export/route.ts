@@ -4,6 +4,7 @@ import { csvField } from '@/lib/export/csv'
 import { fmtDate } from '@/lib/format'
 import { isDay, MASTER_REPORTS, reportTable, type MasterReport } from '@/lib/analysis/master-schedule'
 import { loadMaster } from '@/lib/server/programs'
+import { refreshProject } from '@/lib/server/reread'
 import { isRestrictedClassification } from '@/lib/server/classification'
 
 /**
@@ -23,7 +24,15 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   if (!MASTER_REPORTS.includes(report)) throw new ApiError(400, `report must be one of: ${MASTER_REPORTS.join(', ')}.`, 'invalid_report')
   const asOfParam = sp.get('asOf')
   if (asOfParam && !isDay(asOfParam)) throw new ApiError(400, 'asOf must be a date (YYYY-MM-DD).', 'invalid_date')
-  const view = await loadMaster(auth.orgId, params.id, asOfParam || new Date().toISOString().slice(0, 10))
+  const asOf = asOfParam || new Date().toISOString().slice(0, 10)
+  let view = await loadMaster(auth.orgId, params.id, asOf)
+  // A file is not sent with projects left out of it: those an earlier version stored are brought up to date first.
+  if (view?.updating.length) {
+    const deadline = Date.now() + 20_000
+    for (const p of view.projects) if (p.scheduleId && Date.now() < deadline) await refreshProject(auth.orgId, p.scheduleId, deadline)
+    view = await loadMaster(auth.orgId, params.id, asOf)
+    if (view?.updating.length) throw new ApiError(409, `RunF9 is still updating ${view.updating.length === 1 ? 'one project' : `${view.updating.length} projects`} of this master schedule to the current version. Try the download again in a minute.`, 'updating')
+  }
   if (!view) throw new ApiError(404, 'Not found')
   const { master, program } = view
   if (isRestrictedClassification(view.marking)) throw new ApiError(409, 'This master schedule holds a project marked CUI or classified, and a CSV file cannot carry that marking. Print the page instead and mark the copy.', 'cui_csv_excluded')
