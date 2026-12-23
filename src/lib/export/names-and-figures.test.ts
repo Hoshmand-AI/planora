@@ -162,8 +162,10 @@ describe('days, lags and the critical definition', () => {
     for (const [file, body] of [['x.csv', Buffer.from(exportScheduleCsv(ed.g))], ['x.xlsx', await exportImportXlsx(ed.g, 'P')]] as const) {
       const back = await parseScheduleFile(file, body, 's')
       // Three days around the clock from a Friday finish: the weekend, so the next task starts on Tuesday.
-      expect(JSON.stringify(back), file).toMatch(/elapsed lag/i)
-      expect(back.relationships.find(r => r.lag !== 0)?.lag, file).toBeLessThan(3)
+      const lag = back.relationships.find(r => r.lag !== 0)!
+      // A CSV says it is elapsed and gets the work days it covers; RunF9's own workbook keeps the three elapsed days.
+      if (file === 'x.csv') { expect(JSON.stringify(back)).toMatch(/elapsed lag/i); expect(lag.lag).toBeLessThan(3) }
+      else expect(lag).toMatchObject({ lag: 3, lagCalendar: '24h' })
     }
   })
   it('the comparison labels them, and reports a lag that only changed its calendar', async () => {

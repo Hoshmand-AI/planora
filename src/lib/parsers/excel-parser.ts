@@ -913,7 +913,10 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
       const bare = typeof r.lagRaw === 'number' || /^\s*[+-]?\d+(\.\d+)?\s*$/.test(cellText(r.lagRaw))
       // "3 edays": counted from the predecessor's dates, as an elapsed lag in a predecessor list is.
       const elapsedDays = bare ? undefined : readDuration(r.lagRaw)?.elapsedDays
-      link(p, s, r.type, elapsedDays !== undefined ? writtenLag({ ref: r.pred, type: r.type, lag: r.lag ?? 0, elapsedDays }, r.sheet, pair) : a => (r.lag === null ? 0 : r.lagHours && bare ? round2(r.lag / calOf(a).hoursPerDay) : r.lag), r.sheet)
+// RunF9's own workbook: the lag goes on running around the clock, as it was exported.
+      const own = !!ownSettings && elapsedDays !== undefined, from = relationships.length
+      link(p, s, r.type, own ? () => elapsedDays : elapsedDays !== undefined ? writtenLag({ ref: r.pred, type: r.type, lag: r.lag ?? 0, elapsedDays }, r.sheet, pair) : a => (r.lag === null ? 0 : r.lagHours && bare ? round2(r.lag / calOf(a).hoursPerDay) : r.lag), r.sheet)
+      if (own) for (const l of relationships.slice(from)) l.lagCalendar = '24h'
     }
   }
   if (summaryLinks) warn(1, `${plural(summaryLinks, 'link')} on summary rows ${summaryLinks === 1 ? 'was' : 'were'} applied to the activities under them`)
