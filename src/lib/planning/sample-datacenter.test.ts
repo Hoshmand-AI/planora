@@ -9,6 +9,7 @@ import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
 import { applyBaseline, assessFileTargets, baselineFromUpload, resolveBaseline, type ResolvedBaseline } from '@/lib/analysis/baseline'
 import { compareSchedules } from '@/lib/analysis/compare'
 import { analyzeWindows } from '@/lib/analysis/windows'
+import { parseDelayEventFields, validateFragnet } from '@/lib/analysis/tia'
 import { runDcma } from '@/lib/analysis/dcma'
 import { extractSignals } from '@/lib/analysis/correspondence'
 import { missingScope } from '@/lib/analysis/daily-brief'
@@ -145,6 +146,20 @@ describe('data center sample: the baseline and three updates', () => {
     expect(w.windows[2].attribution!.addedDeleted).toBeGreaterThan(0) // the breaker retest
     expect(w.windows[2].attribution!.revisions.logic).toBeLessThan(0) // overlapped commissioning
     expect(w.trend.map(t => t.finishFloat)).toEqual([...w.trend.map(t => t.finishFloat)].sort((a, b) => b! - a!))
+  })
+
+  it('its delay event runs on the last update and moves the contract milestone', () => {
+    const u = ups[3], ev = dataCenterSample('2026-12-23').delayEvent
+    const parsed = parseDelayEventFields(ev, false)
+    if ('error' in parsed) throw new Error(parsed.error)
+    const net = { scheduleId: 's3', scheduleName: 'x', version: 'Update 3', activities: u.activities, relationships: u.relationships, calendars: u.parsed.calendars, defaultCalendarId: u.parsed.defaultCalendarId, projectStart: u.parsed.projectStart, dataDate: u.parsed.dataDate, mustFinishBy: u.parsed.mustFinishBy ?? null, progressMode: 'retained' as const }
+    expect(validateFragnet(parsed.fields.fragnet!, net).errors).toEqual([])
+  })
+
+  it('costs what a 60 MW data center costs, about ten million dollars a megawatt', () => {
+    const t = readXerTables(ups[0].file.xer)
+    const budget = t['TASKRSRC'].reduce((n, r) => n + Number(r['target_cost']), 0)
+    expect(budget / 60e6).toBeGreaterThan(8); expect(budget / 60e6).toBeLessThan(13)
   })
 
   it('DCMA reads like a real job: a sound baseline, then a late one that fails on delay, not on broken logic', () => {

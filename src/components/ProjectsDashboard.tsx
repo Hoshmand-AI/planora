@@ -20,7 +20,7 @@ import { digitsFont } from '@/app/fonts/digits'
 import { Alert, Button, Field, inputClass, postJson } from '@/components/ui'
 import type { Portfolio as PortfolioData, PortfolioRow } from '@/lib/planning/portfolio'
 import { EmptyState } from '@/components/EmptyState'
-import { DataCenterSampleButton } from '@/components/DataCenterSample'
+import { DataCenterSampleButton, SampleTag } from '@/components/DataCenterSample'
 import type { DataLocation } from '@/lib/server/data-location'
 
 type Filter = 'all' | 'at_risk' | 'attention' | 'stale' | 'on_track'
@@ -200,7 +200,7 @@ export function ProjectsDashboard() {
         Every project you upload or build shows up here, with its status and forecast finish.
       </EmptyState>
       {can('schedule.write') && <div className="-mt-8 pb-12 text-center">
-        <p className="text-body text-warm-600 mb-2">Or see a live project first: a data center in construction, with late switchgear, meeting minutes and a risk register.</p>
+        <p className="text-body text-warm-600 mb-2">Or see a live project first: a data center in construction, with its baseline, three monthly updates and late switchgear.</p>
         <DataCenterSampleButton />
       </div>}
       </>
@@ -387,7 +387,7 @@ function ProjectTable({ rows, cols, onReorder, onOpen, pins, onPin, col, setCol,
       case 'name': return (
         <td key={c} className="px-3 py-3 min-w-[220px]">
           <button type="button" onClick={() => onOpen(r)} title={r.title} className="block max-w-[22rem] truncate text-left font-semibold text-ink hover:underline">{r.title}</button>
-          <div className="text-caption text-warm-600">{sourceLine(r)}</div>
+          <div className="text-caption text-warm-600">{r.sample && <><SampleTag /> </>}{sourceLine(r)}</div>
         </td>
       )
       case 'status': return <td key={c} className="px-3 py-3 whitespace-nowrap"><span className="inline-flex items-center gap-1.5 text-warm-700"><span className={`w-2 h-2 rounded-full ${st.dot}`} aria-hidden />{st.label}</span></td>

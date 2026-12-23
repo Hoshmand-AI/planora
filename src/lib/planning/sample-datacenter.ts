@@ -34,7 +34,7 @@ const ROWS: Row[] = [
   { code: 'P1010', name: 'Permits and Approvals', wbs: 'PRE', dur: 40, preds: [['M1000']] },
   { code: 'P1020', name: 'Procure Utility Transformers (Long Lead)', wbs: 'PRE', dur: 300, preds: [['M1000']] },
   { code: 'P1030', name: 'Procure Medium-Voltage Switchgear', wbs: 'PRE', dur: 285, preds: [['M1000']] },
-  { code: 'P1040', name: 'Procure Generators (12 x 3 MW)', wbs: 'PRE', dur: 270, preds: [['M1000']] },
+  { code: 'P1040', name: 'Procure Generators (24 x 3 MW)', wbs: 'PRE', dur: 270, preds: [['M1000']] },
   { code: 'P1050', name: 'Procure UPS and Battery Systems', wbs: 'PRE', dur: 240, preds: [['M1000']] },
   { code: 'P1060', name: 'Procure Chillers and CRAH Units', wbs: 'PRE', dur: 250, preds: [['M1000']] },
   { code: 'P1070', name: 'Procure Busway and PDUs', wbs: 'PRE', dur: 230, preds: [['P1010']] },
@@ -80,12 +80,17 @@ const ROWS: Row[] = [
 
 /** One crew per part of the job: its size (people working at once) and how many are available. */
 const CREWS: Record<string, { name: string; size: number; max: number }> = {
-  PRE: { name: 'Procurement and Expediting', size: 2, max: 6 }, SITE: { name: 'Civil Crew', size: 14, max: 30 }, SUB: { name: 'Utility and Substation Crew', size: 10, max: 20 },
-  SHELL: { name: 'Structure and Envelope Crew', size: 24, max: 60 }, ELEC: { name: 'Electricians', size: 18, max: 40 }, MECH: { name: 'Mechanical and Controls Crew', size: 16, max: 40 },
-  DH1: { name: 'Data Hall Fit-Out Crew', size: 20, max: 30 }, DH2: { name: 'Data Hall Fit-Out Crew', size: 20, max: 30 }, CX: { name: 'Commissioning Agents', size: 8, max: 16 }, TURN: { name: 'Closeout Crew', size: 6, max: 12 },
+  PRE: { name: 'Procurement and Expediting', size: 2, max: 14 }, SITE: { name: 'Civil Crew', size: 30, max: 60 }, SUB: { name: 'Utility and Substation Crew', size: 16, max: 32 },
+  SHELL: { name: 'Structure and Envelope Crew', size: 60, max: 120 }, ELEC: { name: 'Electricians', size: 45, max: 100 }, MECH: { name: 'Mechanical and Controls Crew', size: 30, max: 70 },
+  DH1: { name: 'Data Hall Fit-Out Crew', size: 30, max: 100 }, DH2: { name: 'Data Hall Fit-Out Crew', size: 30, max: 100 }, CX: { name: 'Commissioning Agents', size: 24, max: 48 }, TURN: { name: 'Closeout Crew', size: 15, max: 30 },
 }
-/** Equipment bought on the long-lead activities (US dollars), on top of the labor on each activity. */
-const EQUIPMENT_COST: Record<string, number> = { P1020: 9_400_000, P1030: 6_200_000, P1040: 14_500_000, P1050: 8_300_000, P1060: 7_100_000, P1070: 3_900_000 }
+/** Equipment and materials in millions of US dollars, on top of the labor: about $600 million in all, or $10 million a megawatt. */
+const MATERIAL_MUSD: Record<string, number> = {
+  P1020: 14, P1030: 28, P1035: 0.2, P1040: 53, P1050: 48, P1060: 42, P1070: 26,
+  S2010: 6, S2020: 14, S2030: 2, S2035: 0.6, S2040: 5, U2510: 8, U2520: 2, U2530: 9, C3010: 22, C3020: 26, C3030: 12, C3040: 18,
+  E4010: 16, E4020: 4, E4030: 12, E4040: 8, E4045: 3, E4047: 0.5, E4050: 11, E4060: 30, M5010: 34, M5020: 6, M5030: 5, M5035: 1, M5050: 18,
+  D6005: 1, D6010: 9, D6020: 14, D6510: 17, D6520: 14, X7010: 2, X7020: 4, X7030: 5, X7040: 4, T8020: 7, T8030: 2,
+}
 const LABOR_RATE = 96 // dollars an hour, loaded
 
 /** Work actually done, in work days from Notice to Proceed: [started, finished]. Everything else had not finished by the last data date. */
@@ -134,8 +139,8 @@ const UPDATES: Update[] = [
     },
   },
 ]
-/** Work that ran late cost more than planned. */
-const OVERRAN = new Set(['P1020', 'P1030', 'E4030', 'E4050', 'M5050', 'C3010'])
+/** Field work that cost more than planned; the equipment was bought at a fixed price. */
+const OVERRAN = new Set(['S2020', 'C3010', 'E4030', 'E4050', 'M5050'])
 const CURRENT = UPDATES[UPDATES.length - 1]
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -210,6 +215,8 @@ export interface DataCenterSample {
   dataDate: string
   requiredDate: string
   documents: { title: string; docType: 'meeting' | 'email' | 'daily_report' | 'contract' | 'specification'; text: string }[]
+  /** A delay event for the time impact analysis, matching item 1 of the meeting minutes */
+  delayEvent: { title: string; description: string; responsibility: 'third_party'; eventStart: string; notifiedOn: string; fragnet: { activities: { code: string; name: string; duration: number }[]; relationships: { from: string; to: string; type: 'FS'; lag: number }[] } }
   register: { kind: 'risk' | 'issue' | 'pco' | 'change_order'; title: string; owner: string; dueInDays: number; impactDays: number | null; activityCodes: string[] }[]
 }
 
@@ -284,9 +291,9 @@ function xerOf(rows: Row[], u: Update, start: Date): SampleFile {
       const c = cur.get(r.code)!, crew = CREWS[r.wbs]
       const hours = r.dur * 8 * crew.size, remHours = c.rem * 8 * crew.size
       const done = doneShare(c, u.at)
-      const budget = hours * LABOR_RATE + (EQUIPMENT_COST[r.code] ?? 0)
+      const budget = hours * LABOR_RATE + (MATERIAL_MUSD[r.code] ?? 0) * 1_000_000
       // The overrun shows in the actual and the remaining cost; the baseline is the budget.
-      const late = u.at === 0 ? 1 : OVERRAN.has(r.code) ? 1.09 : 1.02
+      const late = u.at === 0 ? 1 : OVERRAN.has(r.code) ? 1.08 : 1.01
       const actual = Math.round(budget * done * late), remain = Math.round(budget * (1 - done) * late)
       return [++ar, taskId(r.code), 1, rid(r.wbs), hours, crew.size, remHours, c.status === 'TK_Complete' ? 0 : crew.size, Math.round(hours * done), 0, Math.round(budget), actual, 0, remain]
     }))
@@ -338,6 +345,14 @@ export function dataCenterSample(today: string): DataCenterSample {
         'SECTION 28 31 00. Provide aspirating smoke detection (VESDA) in each data hall, tied to the fire alarm system, and test it before the integrated systems test.',
       ].join('\n\n') },
     ],
+    delayEvent: {
+      title: 'Switchgear: three more weeks after the failed factory breaker test', responsibility: 'third_party', eventStart: last, notifiedOn: last,
+      description: 'The vendor failed the factory breaker test and expects three more weeks (meeting minutes, item 1). Modeled as added work between fabrication and the retest.',
+      fragnet: {
+        activities: [{ code: 'TIA-01', name: 'Vendor correction after failed breaker test', duration: 15 }],
+        relationships: [{ from: 'P1030', to: 'TIA-01', type: 'FS', lag: 0 }, { from: 'TIA-01', to: 'P1035', type: 'FS', lag: 0 }],
+      },
+    },
     register: [
       { kind: 'risk', title: 'Utility has not confirmed the energization date', owner: 'Owner’s representative', dueInDays: 10, impactDays: 10, activityCodes: ['U2530'] },
       { kind: 'issue', title: 'Generator fuel system inspection on hold for the venting detail', owner: 'Mechanical subcontractor', dueInDays: -2, impactDays: null, activityCodes: ['E4030'] },
