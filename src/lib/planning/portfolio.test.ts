@@ -92,6 +92,18 @@ describe('portfolio', () => {
     expect(passed.alerts[0]).toMatchObject({ code: 'finish_passed', severity: 'error', text: 'Forecast finish 09/01/2026 has already passed.' })
     expect(scheduleRow(sched({ analysis: analysis({ status: 'complete' }), percentComplete: 100 }), TODAY).status).toBe('complete')
   })
+  it('a typed date on the driving path is a warning; only an overruled mandatory date is an error', () => {
+    const alert = (reason: string) => { const a = scheduleRow(sched({ analysis: analysis({ status: 'attention', statusReasons: [reason] }) }), TODAY).alerts[0]; return [a.severity, a.code] }
+    expect(alert('The driving path starts at A, which carries a Start On or After constraint 02/01/2027: a typed date, not logic, may be driving the finish.')).toEqual(['warning', 'analysis'])
+    expect(alert('The driving path is traced through B, whose Finish On constraint 02/01/2027 holds it later than logic; the longest path stops there in P6.')).toEqual(['warning', 'analysis'])
+    expect(alert('2 mandatory constraints overrule logic (up to 5 work days).')).toEqual(['error', 'constraint_overrules_logic'])
+    expect(alert('1 mandatory constraint overrules logic (up to 5 work days).')).toEqual(['error', 'constraint_overrules_logic'])
+    expect(alert('M Finish: logic-driven finish 03/01/2027; scheduled finish 02/01/2027, held by the Mandatory Finish 02/01/2027 on the milestone itself.')).toEqual(['error', 'constraint_overrules_logic'])
+  })
+  it('two workspaces that hold the same Project ID are two projects', () => {
+    const at = (id: string, workspaceId: string | null) => sched({ id, projectKey: 't', workspaceId })
+    expect(latestUpdates([at('a', 'w1'), at('b', 'w2'), at('c', null), at('d', 'w1')]).map(x => x.updates)).toEqual([2, 1, 1])
+  })
   it('flags overdue status updates without changing the analysis status, and marks unanalyzed uploads', () => {
     const stale = scheduleRow(sched({ dataDate: '2026-06-01', analysis: analysis() }), TODAY)
     expect(stale.status).toBe('on_track')

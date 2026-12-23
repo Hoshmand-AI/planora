@@ -9,6 +9,8 @@
 //
 // Pure (no database, no clock unless passed in), so it is unit tested.
 
+import { isDay } from '@/lib/planning/calendar'
+
 export interface DictMilestone {
   /** Stable key: never shown, never reused for another milestone */
   key: string
@@ -526,12 +528,7 @@ export function reportTable(master: MasterSchedule, report: MasterReport, fmt: (
 /* ─── Validating what a person typed ───────────────── */
 
 const clean = (v: unknown, max: number): string | null => (typeof v === 'string' && v.trim() ? v.trim().replace(/\s+/g, ' ').slice(0, max) : null)
-/** A real calendar day (2027-02-30 is not one, although Date.parse rolls it into March). */
-export function isDay(v: unknown): v is string {
-  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false
-  const t = Date.parse(v + 'T00:00:00Z')
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v
-}
+export { isDay }
 
 export const MAX_DICTIONARY = 40
 export const MAX_PROGRAM_PROJECTS = 200

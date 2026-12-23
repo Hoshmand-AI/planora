@@ -18,7 +18,7 @@ import type {
   WorkCalendar,
 } from '@/lib/planning/types'
 import { runCpm } from '@/lib/planning/cpm'
-import { buildCpmInput, isMinutePrecise, lengthened, normalizeConstraintType } from '@/lib/planning/cpm-input'
+import { buildCpmInput, CONSTRAINT_NAMES, HARD_CONSTRAINTS, isMinutePrecise, lengthened, normalizeConstraintType } from '@/lib/planning/cpm-input'
 import { workMinutesPerDay } from '@/lib/planning/minute-calendar'
 import { countWorkDaysInclusive, defaultCalendar, isValidDate, toDayNumber, workDaysBetween } from '@/lib/planning/calendar'
 import { pickFinishCandidate } from '@/lib/analysis/finish-milestone'
@@ -58,11 +58,6 @@ export function normalizeDcmaRules(raw: unknown): DcmaRules {
     return Number.isFinite(v) && v !== 0 ? Math.min(hi, Math.max(lo, Math.round(v / step) / Math.round(1 / step))) : DEFAULT_DCMA_RULES[k]
   }
   return { maxPct: n('maxPct', 1, 25), minFsPct: n('minFsPct', 50, 100), highFloatDays: n('highFloatDays', 10, 260), highDurationDays: n('highDurationDays', 5, 260), indexTarget: n('indexTarget', 0.8, 1, 0.01) }
-}
-const HARD_CONSTRAINTS = new Set(['MSO', 'MFO', 'SO', 'FO', 'SNLT', 'FNLT'])
-const CONSTRAINT_LABEL: Record<string, string> = {
-  SNET: 'Start On or After', SNLT: 'Start On or Before', FNET: 'Finish On or After', FNLT: 'Finish On or Before',
-  SO: 'Start On', FO: 'Finish On', MSO: 'Mandatory Start', MFO: 'Mandatory Finish',
 }
 
 /**
@@ -280,7 +275,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
         offenders: cap(hard.map((a) => a.code)),
         explanation: ok
           ? 'Few activities are pinned by hard constraints, so dates are driven by logic rather than typed in.'
-          : `${plural(hard.length, 'activity', 'activities')} ${hard.length === 1 ? 'uses' : 'use'} a hard constraint (MSO/MFO/SNLT/FNLT) that overrides logic and can mask real float.`,
+          : `${plural(hard.length, 'activity', 'activities')} ${hard.length === 1 ? 'uses' : 'use'} a hard constraint (MSO/MFO/SO/FO/SNLT/FNLT) that overrides logic and can mask real float.`,
       })
     }
   }
@@ -461,10 +456,10 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
     // Other constraints the driving path runs through or starts at (a note, not a failure).
     const traceNotes = (() => {
       const acts = new Map((inp?.activities ?? []).map((a) => [a.id, a]))
-      const held = (base?.drivingTrace?.constraints ?? []).filter((c) => c.id !== pathStartPin?.id).map((c) => `${acts.get(c.id)?.code ?? c.id} (${CONSTRAINT_LABEL[c.type] ?? c.type} ${fmtDate(c.date)}, holding it ${c.effect} than logic)`)
+      const held = (base?.drivingTrace?.constraints ?? []).filter((c) => c.id !== pathStartPin?.id).map((c) => `${acts.get(c.id)?.code ?? c.id} (${CONSTRAINT_NAMES[c.type] ?? c.type} ${fmtDate(c.date)}, holding it ${c.effect} than logic)`)
       const first = (base?.longestPath ?? []).map((id) => acts.get(id)).find((a) => a && !a.actualFinish)
       const startK = first && first.constraint && first.id !== pathStartPin?.id && !(first.actualStart && ['SNET', 'SNLT', 'SO', 'MSO'].includes(first.constraint.type))
-        ? `The longest path starts at ${first.code}, which carries a ${CONSTRAINT_LABEL[first.constraint.type] ?? first.constraint.type} constraint ${fmtDate(first.constraint.date)}, so a typed date may be driving it.` : ''
+        ? `The longest path starts at ${first.code}, which carries a ${CONSTRAINT_NAMES[first.constraint.type] ?? first.constraint.type} constraint ${fmtDate(first.constraint.date)}, so a typed date may be driving it.` : ''
       return [startK, held.length ? `The driving path runs through ${held.slice(0, 3).join(', ')}.` : ''].filter(Boolean).join(' ')
     })()
     let result: DcmaCheck | null = null
@@ -519,7 +514,7 @@ export function runDcma(s: AnalyzableSchedule, rules: Partial<DcmaRules> = {}): 
           const stopAct = stopId ? inp.activities.find((x) => x.id === stopId) : undefined
           const stopText = stopAct
             ? stopAct.constraint
-              ? `the delay stops at ${stopAct.code}, held by its ${CONSTRAINT_LABEL[stopAct.constraint.type] ?? stopAct.constraint.type} constraint ${fmtDate(stopAct.constraint.date)}`
+              ? `the delay stops at ${stopAct.code}, held by its ${CONSTRAINT_NAMES[stopAct.constraint.type] ?? stopAct.constraint.type} constraint ${fmtDate(stopAct.constraint.date)}`
               : `the delay stops at ${stopAct.code}, so the path is broken there by missing logic, a lag or a relationship type`
             : null
           const why = pinnedAny.length

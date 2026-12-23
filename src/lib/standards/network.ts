@@ -5,10 +5,10 @@
 import type { AnalyzableActivity, ConstraintType, CpmLink, CpmResult } from '@/lib/planning/types'
 import { runCpm } from '@/lib/planning/cpm'
 import { isValidDate, toDayNumber } from '@/lib/planning/calendar'
+import { HARD_CONSTRAINTS } from '@/lib/planning/cpm-input'
 import { isCompleteActivity, normalizeConstraintType, scheduleToCpmInput } from '@/lib/analysis/dcma'
 import type { StandardsInput } from './types'
-
-export const HARD_CONSTRAINTS = new Set(['MSO', 'MFO', 'SO', 'FO', 'SNLT', 'FNLT'])
+import { pushTo } from '@/lib/push-to'
 
 export interface Network {
   input: StandardsInput
@@ -54,8 +54,8 @@ export function buildNetwork(input: StandardsInput): Network {
   const preds = new Map<string, CpmLink[]>()
   const succs = new Map<string, CpmLink[]>()
   for (const l of links) {
-    preds.set(l.to, [...(preds.get(l.to) ?? []), l])
-    succs.set(l.from, [...(succs.get(l.from) ?? []), l])
+    pushTo(preds, l.to, l)
+    pushTo(succs, l.from, l)
   }
 
   let cpmCache: CpmResult | null | undefined = input.cpm === undefined ? undefined : input.cpm

@@ -177,6 +177,21 @@ describe('data-sufficiency gates', () => {
     expect(e.earnedSchedule?.spiT).toBe(0.762)
   })
 
+  it('the earned schedule forecast uses the unrounded index', async () => {
+    // One task planned for 2,000 calendar days from 01/01/2020, 25.2% earned after 1,501: ES 504, forecast 2,000 x 1,501 / 504.
+    const parsed = parseMSProjectXML(fx('evm-costs-msp.xml'), 's1')
+    const input = await inputFrom(parsed, mspCostData(fx('evm-costs-msp.xml')))
+    const a = input.activities.find(x => x.activityId === 'A3')!
+    const cal = { ...input.calendars[0], id: 'every', workDays: [0, 1, 2, 3, 4, 5, 6], holidays: [], extraWorkDays: [] } as (typeof input.calendars)[number]
+    const e = computeEvm({
+      ...input, activities: [{ ...a, calendarId: 'every', percentComplete: 25.2, baselineStart: '2020-01-01', baselineFinish: '2025-06-22' }], calendars: [cal], defaultCalendarId: 'every', dataDate: '2024-02-10',
+      baseline: { ...input.baseline, starts: { [a.activityId]: '2020-01-01' }, finishes: { [a.activityId]: '2025-06-22' } } as never,
+      cost: { ...input.cost!, byCode: { A3: { ...input.cost!.byCode.A3, evPercent: 25.2 } } },
+    })
+    const es = e.earnedSchedule!
+    expect(es).toMatchObject({ pd: 2000, at: 1501, es: 504, spiT: 0.336, ieacT: 5956.3 })
+  })
+
   it('treats all-zero actual costs on earned work as not recorded (partial)', async () => {
     const parsed = parseMSProjectXML(fx('evm-costs-msp.xml'), 's1')
     const cost = mspCostData(fx('evm-costs-msp.xml'))!

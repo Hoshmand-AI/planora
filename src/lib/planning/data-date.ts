@@ -3,13 +3,10 @@
 
 import type { Activity } from '@/lib/db'
 import { addDaysIso } from '@/lib/parsers/types'
+import { isDay as isCalendarDay } from './calendar'
 
-/** A real calendar day, YYYY-MM-DD. */
-export function isDay(v: unknown): v is string {
-  if (typeof v !== 'string' || !/^(19|20)\d{2}-\d{2}-\d{2}$/.test(v)) return false
-  const t = Date.parse(`${v}T00:00:00Z`)
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v
-}
+/** A real calendar day, YYYY-MM-DD, in the years a data date can have (1900 to 2099). */
+export const isDay = (v: unknown): v is string => isCalendarDay(v) && /^(19|20)/.test(v)
 
 type Progress = Pick<Activity, 'actualStart' | 'actualFinish' | 'percentComplete'>
 /**

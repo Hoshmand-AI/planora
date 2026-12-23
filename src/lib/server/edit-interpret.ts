@@ -6,13 +6,19 @@ import { can } from './permissions'
 import { log } from './log'
 import { chatJson, AiQuotaError } from '@/lib/llm/provider'
 import { groundingMode } from '@/lib/rag/grounding'
-import { activityListForModel, INSTRUCTION_TASK, parseModelSteps, readInstruction, type ClauseResult, type RefActivity } from '@/lib/planning/edit-instruction'
+import { activityListForModel, clausesLeftOut, INSTRUCTION_TASK, parseModelSteps, readInstruction, type ClauseResult, type RefActivity } from '@/lib/planning/edit-instruction'
 
 export const MAX_INSTRUCTION_CHARS = 2000
 
 export interface Interpretation { clauses: ClauseResult[]; method: 'rules' | 'rules+model'; note: string | null }
 
 export async function interpretInstruction(raw: unknown, acts: RefActivity[], o: { role: string; classification: string | null; structural: boolean; purpose: string }): Promise<Interpretation> {
+  const r = await interpret(raw, acts, o)
+  const over = typeof raw === 'string' ? clausesLeftOut(raw.trim()) : 0
+  return over ? { ...r, note: [`RunF9 reads up to ${r.clauses.length} changes at a time; the last ${over === 1 ? 'one was' : `${over} were`} left out. Enter ${over === 1 ? 'it' : 'them'} separately.`, r.note].filter(Boolean).join(' ') } : r
+}
+
+async function interpret(raw: unknown, acts: RefActivity[], o: { role: string; classification: string | null; structural: boolean; purpose: string }): Promise<Interpretation> {
   const text = typeof raw === 'string' ? raw.trim() : ''
   if (text.length < 4) throw new ApiError(400, 'Write the change you want, e.g. "extend A1030 by 5 days".', 'missing_instruction')
   if (text.length > MAX_INSTRUCTION_CHARS) throw new ApiError(400, `Keep the instruction under ${MAX_INSTRUCTION_CHARS} characters.`, 'too_long')

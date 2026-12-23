@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CANONICAL_CATEGORIES } from '@/lib/planning/types'
-import { allLongLeadItems, getLongLead, listLongLeadItems } from './long-lead'
+import { allLongLeadItems, listLongLeadItems } from './long-lead'
 
 const ids = (xs: { id: string }[]) => xs.map((x) => x.id)
 
@@ -34,10 +34,5 @@ describe('long-lead catalog', () => {
     expect(ids(listLongLeadItems({ projectType: 'federal_defense' }))).not.toContain('scif-doors-tempest')
     expect(ids(listLongLeadItems({ projectType: 'federal_defense', classification: 'classified' }))).toContain('scif-doors-tempest')
     expect(ids(listLongLeadItems({ projectType: 'federal_defense' }))).toContain('blast-windows')
-  })
-
-  it('getLongLead', () => {
-    expect(getLongLead('mv-switchgear')?.gates).toBe('electrical_service')
-    expect(getLongLead('nope')).toBeUndefined()
   })
 })

@@ -14,7 +14,7 @@ import { runDcma, type DcmaRules } from '@/lib/analysis/dcma'
 import { computeFirmHistory, historyForPlan, historyOptedOut, scaleForSize, type FirmHistory } from './history'
 import { committedActivities, hasDurationOverride, type SraResult } from './sra'
 import { questionBank, elicit, profileFrom } from './elicitation'
-import { generateSchedule } from './generator'
+import { generateSchedule, packageName } from './generator'
 import { checkPlanLogic } from './logic-check'
 import type { ExpertReview, HistoryRow } from '@/lib/db'
 
@@ -207,7 +207,7 @@ export function evaluatePlan(s: GeneratedSchedule, answers: Record<string, Answe
       const f = (x: number) => Math.round(profile.grossSqft && st.meanSqft ? scaleForSize(x, 100_000, profile.grossSqft) : x)
       const p20 = f(st.actualP20), med = f(st.actualMedian), p80 = f(st.actualP80)
       const verdict = total < p20 ? 'optimistic' : total > p80 * 1.25 ? 'conservative' : 'in_range'
-      rows.push({ activityId: base, code: a.code, name: a.name.replace(/ — (Level|Levels|Area|Sequence) .*$/, ''), planned: total, firmP20: p20, firmMedian: med, firmP80: p80, projects: st.projects, verdict })
+      rows.push({ activityId: base, code: a.code, name: a.id.includes('#') ? packageName(a.name) : a.name, planned: total, firmP20: p20, firmMedian: med, firmP80: p80, projects: st.projects, verdict })
     })
     const opt = rows.filter(r => r.verdict === 'optimistic')
     if (opt.length) findings.push(`${opt.length} activit${opt.length > 1 ? 'ies are' : 'y is'} shorter than 80% of your firm's actual outcomes: ${opt.slice(0, 5).map(r => `${r.code} ${r.name} (${r.planned}d vs typical ${r.firmMedian}d)`).join('; ')}.`)

@@ -22,7 +22,7 @@ import { createHash } from 'crypto'
 import type { Activity, Relationship } from '@/lib/db'
 import type { CpmResult, LinkType, ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
-import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
+import { defaultCalendar, isDay, workDaysBetween } from '@/lib/planning/calendar'
 import { dayDelta, lagCalendarText } from '@/lib/planning/cpm-input'
 import { constraintText } from '@/lib/planning/uploaded-edits'
 import { contractTarget, finishLimitOf, MUST_FINISH } from '@/lib/planning/contract-target'
@@ -188,9 +188,7 @@ export interface TiaSide { forecastFinish: string | null; scheduledFinish: strin
 /* ─── Helpers ───────────────────────────────────────── */
 
 const DAY = 86_400_000
-const ISO = /^\d{4}-\d{2}-\d{2}$/
 const LINK_TYPES: readonly LinkType[] = ['FS', 'SS', 'FF', 'SF']
-const isoDay = (v: unknown): v is string => typeof v === 'string' && ISO.test(v) && !Number.isNaN(Date.parse(v))
 const calDays = (a: string | null | undefined, b: string | null | undefined) => (a && b ? Math.round((Date.parse(b.slice(0, 10)) - Date.parse(a.slice(0, 10))) / DAY) : null)
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
 const isOpen = (a: Pick<Activity, 'status' | 'actualFinish'>) => a.status !== 'complete' && !a.actualFinish
@@ -230,7 +228,7 @@ export function parseFragnet(raw: unknown): { fragnet: Fragnet } | { error: stri
     const duration = Number(a.duration)
     if (!Number.isFinite(duration)) return { error: `Fragnet activity ${code}: duration must be a number of work days.` }
     const snet = a.startNoEarlierThan == null || a.startNoEarlierThan === '' ? null : a.startNoEarlierThan
-    if (snet !== null && !isoDay(snet)) return { error: `Fragnet activity ${code}: earliest start must be a date (YYYY-MM-DD).` }
+    if (snet !== null && !isDay(snet)) return { error: `Fragnet activity ${code}: earliest start must be a date (YYYY-MM-DD).` }
     activities.push({ code, name, duration, calendarId: typeof a.calendarId === 'string' && a.calendarId ? a.calendarId : null, startNoEarlierThan: snet })
   }
   const relationships: FragnetLink[] = []
@@ -766,7 +764,7 @@ export function parseDelayEventFields(raw: unknown, partial: boolean): { fields:
     if (!partial || k in b) {
       const v = b[k]
       if (v == null || v === '') f[k] = null
-      else if (isoDay(v)) f[k] = v
+      else if (isDay(v)) f[k] = v
       else return { error: `${label} must be a date (YYYY-MM-DD).` }
     }
   }

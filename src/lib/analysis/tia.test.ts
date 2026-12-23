@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Activity, Relationship } from '@/lib/db'
 import { defaultCalendar } from '@/lib/planning/calendar'
-import { CONCURRENCY_LABEL, parseFragnet, runTia, TIA_DISCLAIMER, tiaInputsHash, validateFragnet, type Fragnet, type TiaEventInput, type TiaNetwork, type TiaPrevious } from './tia'
+import { CONCURRENCY_LABEL, parseDelayEventFields, parseFragnet, runTia, TIA_DISCLAIMER, tiaInputsHash, validateFragnet, type Fragnet, type TiaEventInput, type TiaNetwork, type TiaPrevious } from './tia'
 
 // Fixture on a Mon–Fri calendar, data date Monday 01/05/2026:
 //   A (10d) → B (10d) → SC (finish milestone "Substantial Completion")      driving: A, B, SC 01/30/2026
@@ -126,6 +126,10 @@ describe('time impact analysis engine', () => {
     expect(dup.errors.join(' ')).toMatch(/B already exists/)
     expect(dup.errors.join(' ')).toMatch(/F9: duration must be 0 or more/)
     expect(parseFragnet({ activities: [{ code: 'X', name: 'Y', duration: 'abc' }] })).toHaveProperty('error')
+    // 02/30 is not a day, although Date.parse rolls it into March.
+    expect(parseFragnet({ activities: [{ code: 'X', name: 'Y', duration: 5, startNoEarlierThan: '2027-02-30' }] })).toHaveProperty('error')
+    expect(parseFragnet({ activities: [{ code: 'X', name: 'Y', duration: 5, startNoEarlierThan: '2027-02-26' }] })).toHaveProperty('fragnet')
+    expect(parseDelayEventFields({ eventStart: '2027-02-30' }, true)).toHaveProperty('error')
   })
 
   it('requires ties in and out unless the open ends are intentional (then warnings)', () => {

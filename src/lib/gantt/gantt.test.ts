@@ -146,6 +146,7 @@ describe('the view in the address', () => {
   })
   it('ignores what it does not know', () => {
     expect(readView(new URLSearchParams('f=nope&win=2y&sort=-hack&zoom=99&check=77&level=x&from=2026-13-40&group=z'))).toEqual({ ...DEFAULT_VIEW })
+    expect(readView(new URLSearchParams('from=2027-02-30&to=2027-02-28'))).toMatchObject({ from: '', to: '2027-02-28' })
   })
   it('links to a project, a check or one activity', () => {
     expect(ganttHref('s 1', { check: 6 })).toBe('/dashboard/timeline?schedule=s+1&check=6')

@@ -75,7 +75,7 @@ export function guidanceFor(c: DcmaCheck, ctx: Ctx): CheckGuidance {
       actions: [...filter],
     }
     case 5: return {
-      id: 5, meaning: `Hard date constraints (mandatory, start-no-later / finish-no-later) on more than ${pct}% of activities.`,
+      id: 5, meaning: `Hard date constraints (mandatory, start-on / finish-on, start-no-later / finish-no-later) on more than ${pct}% of activities.`,
       whyItMatters: 'Hard constraints override logic, so the schedule can show dates the work can\'t actually achieve.',
       steps: ['Keep constraints only for true contractual dates.', ctx.hasTargets ? 'Milestone targets from the interview are held as finish-no-later-than; remove targets you don\'t need contractually.' : 'Replace others with logic.'],
       actions: [...filter, ...(ctx.hasTargets ? [{ kind: 'interview' as const, label: 'Review milestone targets' }] : [])],

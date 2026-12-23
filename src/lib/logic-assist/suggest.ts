@@ -12,6 +12,7 @@ import { candidateFinder } from './candidates'
 import { extractLocation, type Location } from './locations'
 import { relation, stageDistance, whereText, type Profiled, type RelationRule } from './sequence'
 import { patternIndex, patternNote, type FirmSequencing, type PatternLinkType, type SequencingPattern } from './firm-patterns'
+import { pushTo } from '@/lib/push-to'
 
 export type LogicActivity = Pick<Activity, 'id' | 'activityId' | 'name'> & Partial<Pick<Activity, 'wbs' | 'activityType' | 'status' | 'milestoneKind'>>
 export type LogicLink = Pick<Relationship, 'predecessorId' | 'successorId'> & Partial<Pick<Relationship, 'type' | 'lag'>>
@@ -90,8 +91,6 @@ const isOverhead = (name: string) => { const t = normalizeName(name).text; retur
 const MAX_CANDIDATES = 12
 const round2 = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100
 const isWork = (a: LogicActivity) => !a.activityType || a.activityType === 'task' || a.activityType === 'milestone'
-
-const pushTo = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]) }
 
 /** Classify and locate every activity; unrecognised ones borrow the stage of their neighbours (sequencing context). */
 export function profileActivities(acts: LogicActivity[], links: LogicLink[]): Map<string, Profiled> {

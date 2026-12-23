@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Answer, AnswerValue, GeneratedSchedule } from './types'
 import { questionBank } from './elicitation'
-import { generateSchedule } from './generator'
+import { generateSchedule, packageName } from './generator'
 import { applyEdit } from './overrides'
 import { evaluatePlan, findingsFor, headlineForecast } from './evaluation'
 import { computeFirmHistory, historyForPlan } from './history'
@@ -112,6 +112,18 @@ describe('firm history opt-out (history.use = No)', () => {
     expect(withHist.percentiles).toEqual(without.percentiles)
     expect(withHist.sensitivity.map(s => s.basis).join(' ')).not.toMatch(/Firm history|firm’s actuals/)
     expect(withHist.assumptions.join(' ')).toMatch(/opted out/)
+  })
+
+  it('a benchmark row names the whole work package, not its first floor', () => {
+    const a = { ...healthcareCA(), 'project.type': k('interiors_ti'), 'project.floors': k('12-15') }
+    const g = generateSchedule({ answers: a, today: '2026-01-15' })
+    expect(g.activities.some(x => / — Floor 12$/.test(x.name))).toBe(true)
+    const st = { projects: 3, actualP20: 1, actualMedian: 2, actualP80: 3, meanSqft: null }
+    const all = { ...history, byCategory: Object.fromEntries(g.activities.map(x => [x.category, st])) } as unknown as typeof history
+    const names = evaluatePlan(g, a, all, []).benchmark.rows.map(r => r.name)
+    expect(names.length).toBeGreaterThan(3)
+    expect(names.filter(n => n.includes(' — '))).toEqual([])
+    expect(['X — Levels 1–3', 'X — Floors 12, 14', 'X — Stage 1 of 3', 'X — rails, machines & cars', 'X — adjust, test & AHJ acceptance', 'X — Area 1 of 2'].map(packageName)).toEqual(Array(6).fill('X'))
   })
 
   it('does not shape the forecast ratios, benchmark or recovery', () => {

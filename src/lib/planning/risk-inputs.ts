@@ -5,11 +5,12 @@
 import { randomUUID as uuid } from 'crypto'
 import type { Activity } from '@/lib/db'
 import type { SraCommitment, SraRange, SraRiskEvent } from './sra'
+import { isDay } from './calendar'
 import { workKind } from './work-kind'
 
 const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN)
 
-const isoDay = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) && !Number.isNaN(Date.parse(v.trim()))
+const isoDay = (v: unknown) => typeof v === 'string' && isDay(v.trim())
 
 /**
  * Validate risk inputs against the schedule's open work; activities by RunF9 id or activity code.

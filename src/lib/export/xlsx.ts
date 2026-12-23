@@ -6,12 +6,12 @@
 
 import ExcelJS from 'exceljs'
 import { workbookBytes } from './workbook'
-import type { ConstraintType, GeneratedSchedule, ProgressMode, WorkCalendar } from '@/lib/planning/types'
+import type { GeneratedSchedule, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { buildWbs, type WbsNode, type WbsRow } from './wbs'
 import { outline } from './msp-xml'
 import { fmtDate } from '@/lib/format'
 import { exactDurations } from './exact'
-import { isMinutePrecise } from '@/lib/planning/cpm-input'
+import { CONSTRAINT_NAMES, isMinutePrecise } from '@/lib/planning/cpm-input'
 import { compileMinuteCalendar, MINUTES_PER_DAY } from '@/lib/planning/minute-calendar'
 import { criticalText, lagIsElapsed, num2 } from '@/lib/figures'
 import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, WBS_COLUMNS, WBS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
@@ -114,7 +114,6 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   const taskFields = ['task_code', 'status_code', 'wbs_id', 'task_name', 'task_type', 'clndr_id', 'target_drtn_hr_cnt', 'start_date', 'end_date', 'total_float_hr_cnt', 'cstr_type', 'cstr_date', 'act_start_date', 'act_end_date', 'remain_drtn_hr_cnt', 'complete_pct']
   const taskTitles = ['Activity ID', 'Activity Status', 'WBS Code', 'Activity Name', 'Activity Type', 'Calendar', 'Original Duration (d)', 'Start', 'Finish', 'Total Float (d)', 'Primary Constraint', 'Primary Constraint Date', 'Actual Start', 'Actual Finish', 'Remaining Duration (d)', 'Activity % Complete']
   p6.getRow(p6Off + 1).values = taskFields; p6.getRow(p6Off + 2).values = taskTitles
-  const cstr: Record<ConstraintType, string> = { SNET: 'Start On or After', SNLT: 'Start On or Before', FNET: 'Finish On or After', FNLT: 'Finish On or Before', SO: 'Start On', FO: 'Finish On', MSO: 'Mandatory Start', MFO: 'Mandatory Finish' }
   const hasPred = new Set(s.links.map(l => l.to))
   // Percent complete as a number; written as text ("1%") when every value is 1 or less, which a reader would take as a fraction.
   const smallPct = s.activities.every(a => (a.percentComplete ?? 0) <= 1)
@@ -129,7 +128,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
     const status = a.actualFinish || a.status === 'complete' ? 'Completed' : a.actualStart ? 'In Progress' : 'Not Started'
     p6.addRow([a.code, status, `${r.wbsCode}`, a.name, a.type === 'milestone' ? milestone : 'Task Dependent',
       calOf(a)?.name || '', num2(a.duration),
-      toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm ? num2(tm.totalFloat) : '', a.constraint ? cstr[a.constraint.type] : '', toDate(a.constraint?.date),
+      toDate(tm?.earlyStart), toDate(tm?.earlyFinish), tm ? num2(tm.totalFloat) : '', a.constraint ? CONSTRAINT_NAMES[a.constraint.type] : '', toDate(a.constraint?.date),
       toDate(a.actualStart), toDate(a.actualFinish), done ? 0 : a.remaining != null ? num2(a.remaining) : (a.actualStart && pct > 0 && pct < 100 ? Math.max(1, Math.round((a.duration * (100 - pct)) / 100)) : num2(a.duration)), smallPct ? `${pct}%` : pct])
   }
   p6.getRow(p6Off + 1).font = { color: { argb: 'FF8A8178' }, size: 9 }

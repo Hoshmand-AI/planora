@@ -120,6 +120,7 @@ describe('TIA fragnet draft from a change document', () => {
     expect(() => parseModelDraft({ title: 'x', activities: [{ ref: 'N1', name: 'a', durationDays: 1, quote: '', citation: '' }] })).toThrow(/quote/)
     expect(() => parseModelDraft({ title: 'x', activities: [], ties: [{ from: 'a', to: 'b', type: 'XX' }] })).toThrow(/type/)
     expect(parseModelDraft({ title: 'x', activities: [], eventStart: 'soon' }).eventStart).toBeNull()
+    expect(parseModelDraft({ title: 'x', activities: [], eventStart: '2027-02-30' }).eventStart).toBeNull()
   })
 
   it('without a model: sizes one activity from a stated number of days and ties it to the activity the document names', () => {
@@ -131,6 +132,13 @@ describe('TIA fragnet draft from a change document', () => {
     expect(d.sources[0].citation).toBe(cite1)
     expect(d.related[0].code).toBe('A1020')
     expect(d.reason).toMatch(/offline/)
+  })
+
+  it('without a model: reads "thirty (30) calendar days" and says they are not work days', () => {
+    const d = rulesDraft([chunk('The Contract Time is extended by thirty (30) calendar days for the added redesign.', 1)], net, 'Change Order 005', 'offline')
+    expect(d.fragnet.activities[0]).toMatchObject({ duration: 30 })
+    expect(d.warnings).toContain('The document states 30 calendar days; enter the work days.')
+    expect(rulesDraft([chunk('Added scope: 1) Day shift crews work on the footings.', 1)], net, 'CO 6', 'offline').fragnet.activities).toEqual([])
   })
 
   it('without a model and no stated days: an empty draft that says what to do', () => {

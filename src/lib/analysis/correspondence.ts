@@ -19,15 +19,16 @@ const NO_DELAY = /\bno (?:new |further |schedule )?(?:delays?|impacts?|slippage|
 /** "On schedule", "as planned": no delay, unless the sentence denies it ("will not finish on schedule") or states a delay with its length. */
 const AS_PLANNED = /\bas planned\b|\bon schedule\b|\bon track\b|\bahead of schedule\b/i
 const DENIED = /\b(?:not|won'?t|cannot|can'?t|unlikely to|no longer|fail(?:s|ed)? to|unable to)\b[^.;]{0,50}\b(?:as planned|on schedule|on track)\b/i
-const STATED_DELAY = /\bdelay(?:ed|s)?\b[^.;]{0,30}\b\d{1,3}\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(?:day|week|month)s?\b|\b\d{1,3}\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(?:day|week|month)s?\b[^.;]{0,20}\b(?:delay|late|behind)\b/i
+const STATED_DELAY = /\bdelay(?:ed|s)?\b[^.;]{0,30}\b\d{1,3}(?:(?<=\(\d{1,3})\))?\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(?:day|week|month)s?\b|\b\d{1,3}(?:(?<=\(\d{1,3})\))?\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(?:day|week|month)s?\b[^.;]{0,20}\b(?:delay|late|behind)\b/i
 const noDelay = (s: string) => NO_DELAY.test(s) || (AS_PLANNED.test(s) && !DENIED.test(s) && !STATED_DELAY.test(s))
 /** A lead time is how long delivery takes, not how far the work slips; only "by N weeks" is a change. */
 const LEAD_TIME = /\blead[- ]times?\b/i
-const BY_DAYS = /\bby\s+(?:an?\s+additional\s+|another\s+)?(\d{1,3})\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(day|week|month)s?\b/i
-const CHANGE = /\b(change order|\bPCO\b|\bCOR?\b #?\d|change request|directive|\bCCD\b|\bASI\b|bulletin|revised (?:drawing|design|scope)|added scope|additional scope|scope change|amendment|redesign)\b/i
+const BY_DAYS = /\bby\s+(?:an?\s+additional\s+|another\s+)?(?:[a-z]+(?:[- ][a-z]+){0,2}\s+(?=\())?\(?(\d{1,3})(?:(?<=\(\d{1,3})\))?\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(day|week|month)s?\b/i
+const CHANGE = /\b(change order|\bPCO\b|\bCOR?\b #?\d{1,3}|change request|directive|\bCCD\b|\bASI\b|bulletin|revised (?:drawing|design|scope)|added scope|additional scope|scope change|amendment|redesign)\b/i
 const RISK = /\b(risk|concern(?:ed)?|may not|might not|at risk|unlikely|uncertain|pending approval|awaiting|waiting on|not yet (?:approved|released|issued)|unresolved)\b/i
 const COMMIT = /\b(will (?:deliver|arrive|complete|finish|start|be (?:on site|ready|energized))|commit(?:ted|s)? to|confirmed (?:for|delivery)|expected (?:on|by)|scheduled for|ETA)\b/i
-const DAYS = /\b(\d{1,3})\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(day|week|month)s?\b/i
+/** "30 days" or "thirty (30) days": the closing bracket only with its opening one, so "1) Day shift" is not a day. */
+const DAYS = /\b(\d{1,3})(?:(?<=\(\d{1,3})\))?\s*(?:work(?:ing)?\s*|calendar\s*|business\s*)?(day|week|month)s?\b/i
 const STOP = new Set(['the', 'and', 'for', 'with', 'level', 'area', 'install', 'installation', 'work', 'phase', 'building', 'complete', 'start', 'finish', 'new', 'all'])
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
