@@ -6,6 +6,7 @@
 // last activity finishes on another day, that date is given separately and named. Pure.
 
 import type { ScheduleAnalysis } from './schedule-analysis'
+import { fmtDate } from '@/lib/format'
 import { contractTarget } from '@/lib/planning/contract-target'
 
 export interface NamedActivity { code: string; name: string }
@@ -79,9 +80,19 @@ export function lateOn(p: Pick<FinishPosition, 'required' | 'forecast' | 'finish
 /** "Substantial Completion (A2090)": how the measured milestone is named beside a date. */
 export const measuredName = (m: NamedActivity | null | undefined) => (m ? `${m.name} (${m.code})` : 'the project finish')
 
+/**
+ * RunF9's date beside the one in the file's header, when they differ. The header's date is the project's, so when the
+ * milestone finishes on another day this names the last activity: an unnamed second "forecast finish" contradicts the first.
+ */
+export function headerFinishNote(p: Pick<FinishPosition, 'separate' | 'projectFinish' | 'lastActivity'>, reported: string | null, basis = ''): string | null {
+  const own = p.projectFinish, file = day(reported)
+  if (!own || !file || own === file) return null
+  return `${p.separate ? `RunF9 calculates the last activity${p.lastActivity ? ` (${p.lastActivity.code})` : ''} finishing ${fmtDate(own)}` : `RunF9's recalculated forecast finish is ${fmtDate(own)}`}${basis}; the file's header says ${fmtDate(file)}.`
+}
+
 /** The position in one line for a model's context: every date with the activity it belongs to. */
 export function finishFacts(p: FinishPosition): string {
-  return [`Forecast finish (recalculated): ${p.forecast ?? 'none'}${p.measured ? ` for ${measuredName(p.measured)}` : ''}`,
+  return [`${p.finished ? 'Actual finish' : 'Forecast finish (recalculated)'}: ${p.forecast ?? 'none'}${p.measured ? ` for ${measuredName(p.measured)}` : ''}`,
     ...(p.separate ? [`last activity${p.lastActivity ? ` ${measuredName(p.lastActivity)}` : ''}: ${p.projectFinish}`] : []),
-    `Required: ${p.required ? `${p.required.date} (${p.required.source}), forecast minus required ${p.daysLate} calendar days` : 'none'}`].join(' | ')
+    `Required: ${p.required ? `${p.required.date} (${p.required.source}), ${p.finished ? 'finish' : 'forecast'} minus required ${p.daysLate} calendar days` : 'none'}`].join(' | ')
 }

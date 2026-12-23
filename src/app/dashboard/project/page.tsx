@@ -6,7 +6,7 @@ import { FinishHero } from '@/components/FinishHero'
 import { RingTile, CounterTile } from '@/components/Glance'
 import { Disclosure } from '@/components/Disclosure'
 import { ContractTargetForm } from '@/components/ContractTargetForm'
-import type { FinishPosition } from '@/lib/analysis/finish-position'
+import { headerFinishNote, type FinishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate, fmtDates } from '@/lib/format'
 import type { CriticalPathStatus } from '@/lib/analysis/critical-status'
 import Link from 'next/link'
@@ -70,7 +70,6 @@ export default function ProjectPage() {
   const baselineHeader = (mx.baseline as string) || ''
   const status = (mx.status as 'on_track' | 'attention' | 'at_risk' | 'complete' | 'no_baseline' | undefined) ?? (varianceDays != null && varianceDays > 14 ? 'at_risk' : varianceDays != null && varianceDays > 0 ? 'attention' : varianceDays == null ? 'no_baseline' : 'on_track')
   const statusReasons = (mx.statusReasons as string[]) ?? []
-  const forecastFinish = (mx.forecastFinish as string) || null
   const reportedFinish = (mx.reportedFinish as string) || null
   // The forecast, the required date, the days between them and the baseline, all of the same activity.
   const position = (mx.finish as FinishPosition | undefined) ?? null
@@ -93,8 +92,9 @@ export default function ProjectPage() {
   const isBaselineUpload = /baseline/i.test(selectedSchedule.version || '')
   const warnings = [...new Set((((m as Record<string, unknown> | null)?.warnings as string[]) ?? []).filter(w => /calculat|relationships/i.test(w)))]
 
+  const headerNote = position && headerFinishNote(position, reportedFinish, twoFinishes ? ' (logic-driven)' : '')
   // Whether "Why this status" has anything to explain.
-  const hasWhy = statusReasons.length > 0 || twoFinishes || (reportedFinish && forecastFinish && reportedFinish !== forecastFinish) || !!baselineHeader || !!varianceBasis
+  const hasWhy = statusReasons.length > 0 || twoFinishes || !!headerNote || !!baselineHeader || !!varianceBasis
   const varianceTone: RobotMood = varianceDays == null ? 'idle' : varianceDays > 14 ? 'worried' : varianceDays > 0 ? 'waiting' : 'done'
 
   return (
@@ -118,7 +118,7 @@ export default function ProjectPage() {
               : 'There is no baseline or required finish to measure this forecast against. Mark an upload of this project as Baseline to track variance.')
             : null}
           note={undatedNote}
-          action={position && selectedSchedule.sourceType !== 'generated' ? <ContractTargetForm scheduleId={selectedSchedule.id} position={position} canEdit={can('schedule.write')}
+          action={position ? <ContractTargetForm scheduleId={selectedSchedule.id} fromPlan={selectedSchedule.sourceType === 'generated'} position={position} canEdit={can('schedule.write')}
             onSaved={async () => { setBriefRev(v => v + 1); await Promise.all([refreshMetrics(), refreshSchedules()]) }} /> : null} />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Until the numbers arrive the tiles show a dash, never a made-up 0 */}
@@ -149,9 +149,7 @@ export default function ProjectPage() {
               {twoFinishes && (
                 <p className="text-warm-700">Forecast (as scheduled, constraints honoured): <span className="tabular-nums font-medium">{fmtDate(scheduledFinish)}</span> · Logic-driven (mandatory constraints relaxed): <span className="tabular-nums font-medium">{fmtDate(logicFinish)}</span></p>
               )}
-              {reportedFinish && forecastFinish && reportedFinish !== forecastFinish && (
-                <p className="text-warm-600">RunF9&apos;s recalculated forecast finish is {fmtDate(forecastFinish)}{twoFinishes ? ' (logic-driven)' : ''}; the file&apos;s header says {fmtDate(reportedFinish)}.</p>
-              )}
+              {headerNote && <p className="text-warm-600">{headerNote}</p>}
               {(baselineHeader || varianceBasis) && (
                 <p className="text-caption text-warm-600 pt-1"><span className="font-medium text-ink">How variance is measured: </span>{varianceNote(baselineHeader, varianceBasis)}</p>
               )}

@@ -186,7 +186,7 @@ function StatusHeader({ ad, progress, hasSchedule, changed, canWrite, busy, onGe
             </div>
           ) : ad.baselineFinish ? (
             <div className="text-body text-warm-600 mt-1">
-              Forecast finish <span className="font-semibold text-ink tabular-nums">{fmtDate(ad.baselineFinish)}</span>
+              All work finishes <span className="font-semibold text-ink tabular-nums">{fmtDate(ad.baselineFinish)}</span>
               {ad.finishUncertaintyDays > 0 && !settled && <> · could still move about ±{ad.finishUncertaintyDays} days</>}
             </div>
           ) : null}

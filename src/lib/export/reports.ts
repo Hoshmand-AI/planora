@@ -92,9 +92,9 @@ function statusSection(r: ReportInput): string[] {
       ['Baseline', baselineLine(r).replace(/^Baseline:\s*/, '')],
       ['Data date', d(s.dataDate)],
       // The milestone's forecast first, with the required date and the days measured on it; the last activity is named apart.
-      [pos.separate ? `Forecast finish: ${measuredName(pos.measured)}` : 'Forecast finish (RunF9 recalculation)', `${d(pos.forecast)}${(pos.separate ? fm?.basis : an.forecastBasis) === 'logic' ? ' (logic-driven)' : ''}`],
+      [pos.separate ? `${pos.finished ? 'Finished' : 'Forecast finish'}: ${measuredName(pos.measured)}` : 'Forecast finish (RunF9 recalculation)', `${d(pos.forecast)}${(pos.separate ? fm?.basis : an.forecastBasis) === 'logic' ? ' (logic-driven)' : ''}`],
       ...(pos.separate ? [[`Last activity${pos.lastActivity ? `: ${measuredName(pos.lastActivity)}` : ''}`, `${d(pos.projectFinish)}${pos.lastAfterRequired ? `, ${pos.lastAfterRequired} calendar days after the Must Finish By` : ''}`]] : []),
-      ...(pos.required ? [[`Required date (${pos.required.source})`, d(pos.required.date)], ['Forecast against the required date (calendar days, + = late)', signed(pos.daysLate)]] : []),
+      ...(pos.required ? [[`Required date (${pos.required.source})`, d(pos.required.date)], [`${pos.finished ? 'Finish' : 'Forecast'} against the required date (calendar days, + = late)`, signed(pos.daysLate)]] : []),
       ...(an.scheduledFinish && an.logicFinish && an.scheduledFinish !== an.logicFinish
         ? [[FINISH_LABELS.scheduled, d(an.scheduledFinish)], [FINISH_LABELS.logic, d(an.logicFinish)]]
         : []),

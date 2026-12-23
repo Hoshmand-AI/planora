@@ -70,7 +70,7 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
           beside it (under it on a phone). A date that has already passed is not an answer, so then it is how late the work is. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 id="finish-h" className="text-heading font-semibold tabular-nums">
-          {overdue ? `${plural(diff!)} overdue` : <><span className="font-normal text-warm-600">{p?.separate && p.measured ? p.measured.name : p?.finished ? 'Finished' : 'Forecast finish'}</span> {forecast ? fmtDate(forecast) : '—'}</>}
+          {overdue ? `${plural(diff!)} overdue` : <><span className="font-normal text-warm-600">{p?.separate && p.measured ? `${p.measured.name}${p.finished ? ' finished' : ''}` : p?.finished ? 'Finished' : 'Forecast finish'}</span> {forecast ? fmtDate(forecast) : '—'}</>}
         </h2>
         {verdict && <p role="status" className={`text-body font-semibold leading-snug ${pill === PILL.no_baseline ? '' : 'rounded-lg px-2.5 py-1'} ${pill}`}>{verdict}</p>}
       </div>
@@ -99,7 +99,7 @@ export function FinishHero({ status, position: p, projectStart, dataDate, reason
             {start && <Item label="Start" date={start} dot="#A3A3A3" />}
             {dd && <Item label="Data date" date={dd} dot={DATA_DATE} />}
             {target && <Item label={target.label} date={target.date} dot={TARGET} />}
-            {forecast && !today && <Item label="Forecast" date={forecast} dot={FORECAST} />}
+            {forecast && !today && <Item label={p?.finished ? 'Finished' : 'Forecast'} date={forecast} dot={FORECAST} />}
             {lastDate && !today && <Item label="Last activity" date={lastDate} dot="#A3A3A3" />}
             {today && <Item label="Today" date={today} dot="#A64848" />}
           </dl>

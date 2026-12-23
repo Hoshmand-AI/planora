@@ -17,7 +17,7 @@ import { effectiveUploadLimit, tooLargeMessage } from '@/lib/upload-limit'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { classifySchedule, normalizeCalendar } from '@/lib/semantic/taxonomy'
 import { checkInputs } from '@/lib/analysis/input-checks'
-import { finishPosition } from '@/lib/analysis/finish-position'
+import { finishPosition, headerFinishNote } from '@/lib/analysis/finish-position'
 import { carryContractTarget } from '@/lib/server/contract-carry'
 import { nearTermOutlook } from '@/lib/analysis/near-term'
 import { recalcWarning } from '@/lib/analysis/recalc-warning'
@@ -305,9 +305,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     })
     const recalcNote = recalcWarning(analysis.recalc)
     if (recalcNote) warnings.unshift(recalcNote)
-    if (reportedFinish && analysis.forecastFinish && reportedFinish !== analysis.forecastFinish) {
-      warnings.unshift(`The file's header finish is ${fmtDate(reportedFinish)}; RunF9's recalculated forecast finish is ${fmtDate(analysis.forecastFinish)}. RunF9 reports its own forecast.`)
-    }
+    const headerNote = headerFinishNote(finishPosition(analysis), reportedFinish)
+    if (headerNote) warnings.unshift(`${headerNote} RunF9 reports its own dates.`)
     const varianceDays = analysis.varianceDays
     const percentComplete = schedulePercentComplete(parsed.activities)
     // Firm history: own as-built projects by default; never a RunF9 re-import or a third-party schedule.

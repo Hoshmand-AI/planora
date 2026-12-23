@@ -144,7 +144,7 @@ export interface DailyBrief {
   dataDate: string | null
   /** Calendar days between the data date and the brief date; progress after the data date is not in the file */
   staleDays: number | null
-  headline: { status: 'on_track' | 'behind' | 'ahead' | 'unknown'; daysBehind: number | null; forecast: string | null; required: string | null; requiredSource: string | null; milestone: string | null; text: string; /** What the forecast is measured on, when the last activity finishes on another day; null = the project finish */ measured?: { code: string; name: string } | null; projectFinish?: DailyBriefInput['projectFinish'] }
+  headline: { status: 'on_track' | 'behind' | 'ahead' | 'unknown'; daysBehind: number | null; forecast: string | null; required: string | null; requiredSource: string | null; milestone: string | null; text: string; /** What the forecast is measured on, when the last activity finishes on another day; null = the project finish */ measured?: { code: string; name: string } | null; /** What it is measured on has finished, so `forecast` is its actual date */ finished?: boolean; projectFinish?: DailyBriefInput['projectFinish'] }
   /** Percent complete weighted by duration (the Overview tile's measure; null when the schedule has no activities), and the plain count of finished activities beside it */
   progress: { percentComplete: number | null; finished: number; total: number }
   yesterday: { date: string; completed: BriefRow[]; started: BriefRow[] }
@@ -236,8 +236,10 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const fc = day(i.milestoneForecast) ?? day(i.forecastFinish)
   // A date in the past cannot be a forecast for work that is not finished: the file is stale (or the
   // milestone is pinned to its date by a constraint). The lateness is then counted to today.
-  const targetAct = req?.milestone ? i.activities.find(a => a.activityId === req.milestone!.code) : null
+  const targetCode = req ? req.milestone?.code : i.measured?.code
+  const targetAct = targetCode ? i.activities.find(a => a.activityId === targetCode) : null
   const targetDone = targetAct ? done(targetAct) : i.activities.filter(isWork).every(done)
+  const finished = targetDone && !!fc && i.activities.some(isWork)
   const passed = !!req && !!fc && fc < today && !targetDone
   const daysBehind = req && fc ? diff(req.date, passed ? today : fc) : null
   const status: DailyBrief['headline']['status'] = daysBehind == null ? 'unknown' : daysBehind > 0 ? 'behind' : daysBehind < 0 ? 'ahead' : 'on_track'
@@ -245,8 +247,11 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const named = i.projectFinish ? i.measured ?? null : null
   const closeout = i.projectFinish ? ` The last activity${i.projectFinish.activity ? `, ${i.projectFinish.activity.code} ${i.projectFinish.activity.name},` : ''} finishes ${us(i.projectFinish.date)}${i.projectFinish.after ? `, ${plural(i.projectFinish.after, 'calendar day')} after the Must Finish By` : ''}.` : ''
   const target = req?.milestone ? `${req.milestone.code} ${req.milestone.name}` : named ? `${named.code} ${named.name}` : 'the project finish'
+  const subject = target === 'the project finish' ? 'The project' : cap(target)
   const headlineText = daysBehind == null
-    ? (fc ? `${named ? `${named.code} ${named.name} is forecast ${us(fc)}` : `Forecast finish ${us(fc)}`}. No required date is set, so RunF9 cannot say whether that is late; set the required date on the Overview.${closeout}` : 'The schedule has no calculated finish yet.')
+    ? (fc && finished ? `${subject} finished ${us(fc)}. No required date is set, so RunF9 cannot say whether that was late; set the required date on the Overview.${closeout}`
+      : fc ? `${named ? `${named.code} ${named.name} is forecast ${us(fc)}` : `Forecast finish ${us(fc)}`}. No required date is set, so RunF9 cannot say whether that is late; set the required date on the Overview.${closeout}` : 'The schedule has no calculated finish yet.')
+    : finished ? `${subject} finished ${us(fc)}, ${daysBehind === 0 ? 'the required date' : `${plural(Math.abs(daysBehind), 'calendar day')} ${daysBehind > 0 ? 'after' : 'before'} the required ${us(req!.date)}`}.${closeout}`
     : passed && daysBehind > 0 ? `Behind: ${target} was required ${us(req!.date)} and is not finished, ${plural(daysBehind, 'calendar day')} ago. The schedule still shows it on ${us(fc)}, a date that has passed: update the schedule to get a real forecast.`
     : daysBehind > 0 ? `Behind: ${target} is forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} after the required ${us(req!.date)}.${closeout}`
       : daysBehind < 0 ? `Ahead: ${target} is forecast ${us(fc)}, ${plural(-daysBehind, 'calendar day')} before the required ${us(req!.date)}.${closeout}`
@@ -314,7 +319,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
   const tomorrow = open.filter(a => !a.actualStart && within(day(a.earlyStart), today, 3)).map(a => row(a, day(a.earlyStart))).sort((x, y) => (x.date ?? '').localeCompare(y.date ?? ''))
   if (tomorrow.length) field.push(`Coming in the next 3 days: ${tomorrow.slice(0, 5).map(r => `${label(r)} (${us(r.date)})`).join('; ')}${tomorrow.length > 5 ? `; and ${tomorrow.length - 5} more` : ''}. Confirm crews, materials and access.`)
 
-  const client: string[] = [daysBehind == null ? (fc ? `${named ? `The current forecast for ${named.name} is ${us(fc)}` : `The current forecast finish is ${us(fc)}`}.${named && i.projectFinish ? ` All work, closeout included, finishes ${us(i.projectFinish.date)}.` : ''}` : 'The forecast finish is not yet calculated.') : daysBehind > 0 ? `${cap(target)} is currently forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} later than the required ${us(req!.date)}.` : `${cap(target)} is forecast ${us(fc)}, ${daysBehind === 0 ? 'on' : `${plural(-daysBehind, 'calendar day')} ahead of`} the required ${us(req!.date)}.`]
+  const client: string[] = [finished ? `${subject} finished ${us(fc)}${daysBehind == null ? '' : daysBehind === 0 ? ', on the required date' : `, ${plural(Math.abs(daysBehind), 'calendar day')} ${daysBehind > 0 ? 'later than' : 'ahead of'} the required ${us(req!.date)}`}.${named && i.projectFinish ? ` All work, closeout included, finishes ${us(i.projectFinish.date)}.` : ''}` : daysBehind == null ? (fc ? `${named ? `The current forecast for ${named.name} is ${us(fc)}` : `The current forecast finish is ${us(fc)}`}.${named && i.projectFinish ? ` All work, closeout included, finishes ${us(i.projectFinish.date)}.` : ''}` : 'The forecast finish is not yet calculated.') : daysBehind > 0 ? `${cap(target)} is currently forecast ${us(fc)}, ${plural(daysBehind, 'calendar day')} later than the required ${us(req!.date)}.` : `${cap(target)} is forecast ${us(fc)}, ${daysBehind === 0 ? 'on' : `${plural(-daysBehind, 'calendar day')} ahead of`} the required ${us(req!.date)}.`]
   // The same measure as the Projects card and the Overview tile (weighted by duration), with the plain count beside it.
   const pct = schedulePercentComplete(i.activities)
   client.push(`The work is ${pct}% complete by duration (${acts.filter(done).length} of ${acts.length} activities finished).`)
@@ -325,7 +330,7 @@ export function buildDailyBrief(i: DailyBriefInput): DailyBrief {
 
   return {
     asOf: today, dataDate: day(i.dataDate), staleDays,
-    headline: { status, daysBehind, forecast: fc, required: req?.date ?? null, requiredSource: req?.source ?? null, milestone: req?.milestone ? target : null, text: headlineText, measured: named, projectFinish: i.projectFinish ?? null },
+    headline: { status, daysBehind, forecast: fc, required: req?.date ?? null, requiredSource: req?.source ?? null, milestone: req?.milestone ? target : null, text: headlineText, measured: named, finished, projectFinish: i.projectFinish ?? null },
     progress: { percentComplete: acts.length ? pct : null, finished: acts.filter(done).length, total: acts.length },
     yesterday: { date: yesterday, completed: top(completed), started: top(started) },
     today: { finishing: top(finishing), starting: top(starting), inProgress: top(inProgressAll), inProgressCount: inProgressAll.length },
