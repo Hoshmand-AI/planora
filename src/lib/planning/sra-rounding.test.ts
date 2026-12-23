@@ -67,3 +67,31 @@ it('a risk event adds its days of the calendar to the minute', () => {
     expect(r.percentiles.p50, id).toBe('2027-01-07') // 3.5 days from Monday 01/04
   }
 })
+
+describe('second constraints', () => {
+  const fixed = (g: GeneratedSchedule) => g.activities.filter(a => a.type === 'task').map(a => ({ activityId: a.id, optimistic: a.duration, mostLikely: a.duration, pessimistic: a.duration }))
+  it('one beside a mandatory constraint stays ignored when that is relaxed', () => {
+    const g = plan([task('A', 5, { constraint: { type: 'MSO', date: '2027-01-11' }, constraint2: { type: 'FNET', date: '2027-02-26' } })], [])
+    const r = sra(g, { inputs: { ranges: fixed(g) } })
+    expect(r.deterministic).toBe('2027-01-15')
+    expect([r.percentiles.p10, r.percentiles.p90]).toEqual(['2027-01-15', '2027-01-15'])
+  })
+  it('one that holds a tracked milestone is lifted too, and named', () => {
+    const ms = (x: Partial<PlanActivity>) => {
+      const g = plan([task('A', 5), task('M', 0, { type: 'milestone', milestoneKind: 'finish', ...x })], [link('A', 'M')])
+      return sra(g, { inputs: { ranges: fixed(g), milestones: [{ id: 'M', required: '2027-03-31' }] } })
+    }
+    const late = { type: 'FNET' as const, date: '2027-02-26' }
+    const second = ms({ constraint: { type: 'FNLT', date: '2027-03-31' }, constraint2: late })
+    expect(second.milestones![0]).toMatchObject({ p50: '2027-01-08', p80: '2027-01-08' })
+    expect(second.warnings[0]).toMatch(/^M \(FNET 02\/26\/2027\): the milestone's own date constraint is lifted/)
+    expect(ms({ constraint: { type: 'SNET', date: '2027-02-01' }, constraint2: late }).warnings[0]).toMatch(/^M \(SNET 02\/01\/2027 and FNET 02\/26\/2027\)/)
+    // Beside a mandatory date the second one never counted: lifted without being named.
+    const pinned = ms({ constraint: { type: 'MFO', date: '2027-02-01' }, constraint2: late })
+    expect([pinned.milestones![0].p50, pinned.warnings[0]]).toEqual(['2027-01-08', expect.stringMatching(/^M \(MFO 02\/01\/2027\):/)])
+  })
+  it('a relaxed mandatory constraint keeps its time of day', () => {
+    const g = plan([task('A', 1, { constraint: { type: 'MSO', date: '2027-01-11', at: '2027-01-11T13:00' } })], [], { timeUnit: 'minute' })
+    expect(sra(g, { inputs: { ranges: fixed(g) } }).percentiles.p50).toBe('2027-01-12')
+  })
+})

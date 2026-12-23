@@ -314,14 +314,18 @@ export function runSra(s: GeneratedSchedule, answers: Record<string, Answer>, fi
   // Tracked milestones are measured on logic: their own finish-date constraint is lifted.
   const tracked = (inputs.milestones || []).filter(m => idx.has(m.id) && !acts[idx.get(m.id)!].actualFinish)
   const trackedIds = new Set(tracked.map(m => m.id))
-  const mandatory = acts.filter(a => !a.actualFinish && !trackedIds.has(a.id) && (a.constraint?.type === 'MSO' || a.constraint?.type === 'MFO'))
-  const relaxed = acts.map(a => trackedIds.has(a.id) && a.constraint && ['FO', 'MFO', 'FNET', 'MSO', 'SO', 'SNET'].includes(a.constraint.type)
-    ? { ...a, constraint: undefined }
-    : a.constraint?.type === 'MSO' || a.constraint?.type === 'MFO'
-    ? { ...a, constraint: { type: a.constraint.type === 'MSO' ? 'SNET' as const : 'FNET' as const, date: a.constraint.date } }
-    : a)
-  const lifted = acts.filter(a => trackedIds.has(a.id) && a.constraint && ['FO', 'MFO', 'FNET', 'MSO', 'SO', 'SNET'].includes(a.constraint.type))
-  if (lifted.length) warnings.push(`${lifted.map(a => `${a.code} (${a.constraint!.type} ${us(a.constraint!.date)})`).join(', ')}: the milestone's own date constraint is lifted in the simulation, so its P50 / P80 show when logic reaches it; the probability is of reaching it by that date.`)
+  const holds = (k: PlanActivity['constraint']) => !!k && ['FO', 'MFO', 'FNET', 'MSO', 'SO', 'SNET'].includes(k.type)
+  const isMandatory = (k: PlanActivity['constraint']) => k?.type === 'MSO' || k?.type === 'MFO'
+  /** The second constraint that counts: the calculation ignores one beside a mandatory constraint, and so must the simulation once that is relaxed. */
+  const secondOf = (a: PlanActivity) => (isMandatory(a.constraint) || isMandatory(a.constraint2) ? undefined : a.constraint2)
+  const mandatory = acts.filter(a => !a.actualFinish && !trackedIds.has(a.id) && isMandatory(a.constraint))
+  const relaxed = acts.map(a => {
+    const k = a.constraint, second = secondOf(a)
+    if (trackedIds.has(a.id)) return { ...a, constraint: holds(k) ? undefined : k, constraint2: holds(second) ? undefined : second }
+    return isMandatory(k) ? { ...a, constraint: { ...k!, type: k!.type === 'MSO' ? 'SNET' as const : 'FNET' as const }, constraint2: undefined } : a
+  })
+  const lifted = acts.filter(a => trackedIds.has(a.id)).map(a => ({ a, ks: [a.constraint, secondOf(a)].filter(k => holds(k)) })).filter(x => x.ks.length)
+  if (lifted.length) warnings.push(`${lifted.map(({ a, ks }) => `${a.code} (${ks.map(k => `${k!.type} ${us(k!.date)}`).join(' and ')})`).join(', ')}: the milestone's own date constraint is lifted in the simulation, so its P50 / P80 show when logic reaches it; the probability is of reaching it by that date.`)
   const msFinishes: number[][] = tracked.map(() => [])
   if (mandatory.length) {
     const names = mandatory.slice(0, 5).map(a => `${a.code} (${a.constraint!.type === 'MSO' ? 'Mandatory Start' : 'Mandatory Finish'} ${a.constraint!.date})`).join(', ')
