@@ -2,7 +2,7 @@
 // milestone, the same required date and the same number of days on Projects, the plan page and the Overview. Both read
 // it from here, through the same analysis an uploaded file goes through. Pure.
 
-import type { Activity, Relationship, Schedule } from '@/lib/db'
+import type { Activity, Plan, Relationship, Schedule } from '@/lib/db'
 import { analyzeSchedule, type ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { finishPosition, type FinishPosition } from '@/lib/analysis/finish-position'
 import { completeSchedule } from './complete-schedule'
@@ -36,12 +36,22 @@ type Target = Pick<Schedule, 'finishMilestoneId' | 'requiredFinish'>
 
 /**
  * What a scheduler set on the published schedule's Overview, as it applies to the plan now. A required date entered
- * there stands until the plan's own answer changes: the newer decision wins.
+ * there stands until the plan's own answer changes: the newer decision wins. A schedule that does not say which answer it
+ * was published with (an earlier version of RunF9) gives no sign of a change, so the entered date stands.
  */
 export function publishedTarget(g: GeneratedSchedule, published: (Target & Pick<Schedule, 'analysis'>) | null | undefined): Target {
-  const answered = g.mustFinishBy ?? null
-  const changed = answered !== null && answered !== (published?.analysis?.mustFinishBy ?? null)
+  const answered = g.mustFinishBy ?? null, was = published?.analysis?.planRequired
+  const changed = answered !== null && was !== undefined && answered !== was
   return { finishMilestoneId: published?.finishMilestoneId ?? null, requiredFinish: changed ? null : published?.requiredFinish ?? null }
+}
+
+/**
+ * The required finish the plan answered for this published schedule. Earlier versions of RunF9 published without it: the
+ * plan's date now stands in, for the version the plan calls its own, and is kept from then on. Undefined when not known.
+ */
+export function publishedAnswer(s: Pick<Schedule, 'id' | 'analysis'>, plan: Pick<Plan, 'scheduleId' | 'generated'> | null | undefined): string | null | undefined {
+  if (s.analysis?.planRequired !== undefined) return s.analysis.planRequired
+  return plan?.generated && plan.scheduleId === s.id ? plan.generated.mustFinishBy ?? null : undefined
 }
 
 function analyse(g: GeneratedSchedule, net: ReturnType<typeof publishedNetwork>, cpm: CpmResult | null, target: Target, today?: string): ScheduleAnalysis {
@@ -59,7 +69,7 @@ export function publishedAnalysis(g: GeneratedSchedule, net: ReturnType<typeof p
     activities: net.activities, relationships: net.relationships, calendars: g.calendars, defaultCalendarId: g.defaultCalendarId,
     projectStart: g.projectStart, projectFinish: null, dataDate: g.projectStart, mustFinishBy: g.mustFinishBy ?? null,
   })
-  return analyse(g, { ...net, activities: done.activities }, done.cpm, { finishMilestoneId: null, requiredFinish: null }, today)
+  return { ...analyse(g, { ...net, activities: done.activities }, done.cpm, { finishMilestoneId: null, requiredFinish: null }, today), planRequired: g.mustFinishBy ?? null }
 }
 
 /** Where a plan stands against its finish: what the Overview of the schedule published from it shows. */

@@ -17,6 +17,7 @@ export async function loadFirmHistory(orgId: string, projectType?: ProjectType):
 const CONSTRAINTS: readonly string[] = CONSTRAINT_TYPES
 export { contractTarget, FINISH_DATE_CONSTRAINTS, trackedMilestones, type ContractTarget } from './contract-target'
 import { contractTarget } from './contract-target'
+import { publishedAnswer } from './published'
 
 /**
  * Which network an output is built on. 'submitted' (the default everywhere) is the schedule exactly as
@@ -161,12 +162,16 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   const baseline = resolveBaseline({ activities: rawActivities, seriesBaseline, meta: schedule.baselineMeta ?? null })
   const relationships = useEdits ? edited.relationships : importedRelationships
   const prior = schedule.analysis ?? null
+  // Built in RunF9: the plan gives the location and size below, and the required date where the schedule was published without it.
+  const plan = schedule.planId ? await (await import('@/lib/db')).getPlan(schedule.planId, orgId) : null
+  const planRequired = schedule.planId ? publishedAnswer(schedule, plan) : undefined
+  const mustFinishBy = prior?.mustFinishBy ?? planRequired ?? null
   // Older uploads stored the file's header finish as projectFinish; keep it as the reported finish.
   const reportedFinish = prior ? prior.reportedFinish : schedule.projectFinish
   const done = completeSchedule({
     activities: rawActivities, relationships, calendars: schedule.calendars, defaultCalendarId: schedule.defaultCalendarId,
     projectStart: schedule.projectStart, projectFinish: reportedFinish, dataDate: schedule.dataDate,
-    mustFinishBy: prior?.mustFinishBy ?? null, progressMode: prior?.progressMode ?? 'retained',
+    mustFinishBy, progressMode: prior?.progressMode ?? 'retained',
   })
   const { analyzeSchedule } = await import('@/lib/analysis/schedule-analysis')
   // Activities with the resolved baseline's dates (the file's own targets stay in fileActivities for exports).
@@ -174,16 +179,17 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   const activities = applyBaseline(fileActivities, baseline)
   const analysis = analyzeSchedule({
     activities, links: relationships.map(r => ({ from: r.predecessorId, to: r.successorId })), cpm: done.cpm,
-    reportedFinish, mustFinishBy: prior?.mustFinishBy ?? null, fileValues: done.fileValues ?? null, today: new Date().toISOString().slice(0, 10),
+    reportedFinish, mustFinishBy, fileValues: done.fileValues ?? null, today: new Date().toISOString().slice(0, 10),
     dataDate: schedule.dataDate, finishMilestoneId: schedule.finishMilestoneId ?? null, enteredRequired: schedule.requiredFinish ?? null, baseline,
     calendars: schedule.calendars, defaultCalendarId: schedule.defaultCalendarId, fileProgressMode: prior?.fileProgressMode ?? null,
   })
   // After the first upload the stored dates are RunF9's own recalculation, so a fresh comparison
   // would compare RunF9 with itself; the upload-time comparison with the file stays authoritative.
   if (prior) analysis.recalc = prior.recalc ?? analysis.recalc
+  if (planRequired !== undefined) analysis.planRequired = planRequired
   const criticalCount = activities.filter(a => a.isCritical).length
   // Only the as-submitted analysis is the schedule's stored headline (lists, portfolio, dashboard status).
-  if (basis === 'submitted' && (!prior || prior.forecastFinish !== analysis.forecastFinish || prior.varianceDays !== analysis.varianceDays || prior.status !== analysis.status
+  if (basis === 'submitted' && (!prior || prior.planRequired !== analysis.planRequired || prior.forecastFinish !== analysis.forecastFinish || prior.varianceDays !== analysis.varianceDays || prior.status !== analysis.status
     || prior.finishMilestone?.code !== analysis.finishMilestone?.code || prior.varianceBasis !== analysis.varianceBasis || (prior.statusReasons ?? []).join('\n') !== analysis.statusReasons.join('\n')
     || prior.baseline?.header !== analysis.baseline?.header || (prior.enteredRequired ?? null) !== (analysis.enteredRequired ?? null) || prior.lastActivity?.code !== analysis.lastActivity?.code)) {
     const { updateScheduleAnalysis } = await import('@/lib/db')
@@ -195,8 +201,6 @@ export async function loadScheduleData(id: string, orgId: string, opts: { basis?
   // Location and size for the overview: from the plan interview when this schedule was built in RunF9.
   let extra: { city?: string | null; state?: string | null; sqft?: number | null; type?: string | null; valueMusd?: number | null } = {}
   if (schedule.planId) {
-    const { getPlan } = await import('@/lib/db')
-    const plan = await getPlan(schedule.planId, orgId)
     const v = (k: string) => (plan?.answers[k]?.status === 'known' ? plan.answers[k].value : undefined)
     extra = { city: (v('project.city') as string) ?? null, state: (v('project.state') as string) ?? null, sqft: (v('project.gross_sqft') as number) ?? null, type: (v('project.type') as string) ?? null, valueMusd: Number(v('project.value_musd')) || null }
   }

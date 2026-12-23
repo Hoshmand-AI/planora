@@ -91,6 +91,15 @@ describe('what a published schedule is measured against', () => {
     expect(created[0]).toMatchObject({ sourceType: 'generated', analysis: { mustFinishBy: '2030-01-31', finishMilestone: { name: expect.stringMatching(/substantial completion/i) } } })
     expect(carried).toHaveLength(0) // nothing was published before
   })
+  it('publishing again keeps an entered date when the version before did not record the plan\'s answer', async () => {
+    for (const analysis of [null, { mustFinishBy: null }]) {
+      created.length = 0; carried.length = 0
+      plan = { ...stub(answers({ 'project.required_finish': k('2030-01-31') })), scheduleId: 'v1' }
+      existing = [{ id: 'v1', planId: 'p1', requiredFinish: '2029-06-01', analysis }]
+      expect((await publish()).data.schedule).toMatchObject({ requiredFinish: '2029-06-01' })
+      expect(created[0]).toMatchObject({ analysis: { planRequired: '2030-01-31' } })
+    }
+  })
   it('publishing again carries the date entered on the Overview of the version before', async () => {
     plan = { ...stub(answers()), scheduleId: 'v1' }
     existing = [{ id: 'v0', planId: 'p1', requiredFinish: '2029-01-01', analysis: null }, { id: 'v1', planId: 'p1', requiredFinish: '2029-06-01', finishMilestoneId: 'A900', analysis: null }]

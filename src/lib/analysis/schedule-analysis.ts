@@ -119,6 +119,11 @@ export interface ScheduleAnalysis {
   reportedFinish: string | null
   /** Required finish the file imposes (P6 "Must Finish By"), used as the float anchor */
   mustFinishBy: string | null
+  /**
+   * The plan's answer for the required finish when this schedule was published from it (null: it had none). Absent on an
+   * uploaded file, and on a plan published before RunF9 kept it: unknown, not "no date" (planning/published.ts).
+   */
+  planRequired?: string | null
   /** Required date for the contract milestone entered in RunF9; it wins over the file's own (contract-target.ts) */
   enteredRequired?: string | null
   finishMilestone: FinishMilestone | null
