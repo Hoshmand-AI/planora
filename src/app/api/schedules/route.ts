@@ -417,7 +417,8 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       id: scheduleId,
       userId: ctx.userId,
       orgId: ctx.orgId,
-      name: parsed.projectName,
+      // An update chosen for a project carries that project's name; the file's own is in the import notes.
+      name: joined?.name ?? parsed.projectName,
       version: versionLabel,
       sourceType: parsed.sourceType,
       fileName: file.name,

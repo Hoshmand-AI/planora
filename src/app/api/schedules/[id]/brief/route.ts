@@ -16,12 +16,17 @@ import { loadDailyBrief } from '@/lib/server/brief-service'
  * what-if runs and signals from correspondence, plus a version for the PM, the field and the client.
  * Calculated (no AI call) on the living schedule: the upload with the edits made in RunF9.
  *   GET ?asOf=YYYY-MM-DD (default today) &tz=<minutes behind UTC> &whatIfActivity=<activity ID>&whatIfDays=<work days>
+ *       &view=alerts returns only { alerts }, much sooner (the count on the Overview tab)
  */
 /** Minutes the reader's clock is behind UTC (JavaScript's getTimezoneOffset), so "today" on site is the reader's today. */
 const tzOffset = (v: unknown): number => { const n = Number(v); return v !== null && v !== '' && Number.isInteger(n) && n >= -840 && n <= 720 ? n : 0 }
 
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (req, { params, auth }) => {
   const sp = req.nextUrl.searchParams
+  if (sp.get('view') === 'alerts') {
+    const light = await loadDailyBrief(params.id, auth.orgId, { asOf: sp.get('asOf'), tzOffsetMinutes: tzOffset(sp.get('tz')), alertsOnly: true })
+    return light ? NextResponse.json({ alerts: light.alerts }) : NextResponse.json({ error: 'Not found' }, { status: 404 })
+  }
   const act = (sp.get('whatIfActivity') || '').slice(0, 80), days = Number(sp.get('whatIfDays'))
   const out = await loadDailyBrief(params.id, auth.orgId, { asOf: sp.get('asOf'), tzOffsetMinutes: tzOffset(sp.get('tz')), whatIf: act && Number.isFinite(days) && days > 0 ? { activity: act, days } : null })
   if (!out) return NextResponse.json({ error: 'Not found' }, { status: 404 })

@@ -36,9 +36,10 @@ interface Sra {
 const td = 'px-2 py-1.5 border-b border-warm-200 align-top'
 const th = 'px-2 py-1.5 border-b border-warm-300 text-left font-semibold text-warm-600'
 
-export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0 }: {
+export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, version = '', classification = null, origin = null, historyOverride = false, canEdit = false, editsCount = 0, dataDate = null, dataDateOpen = false }: {
   scheduleId: string; progressMode: 'retained' | 'override'; inHistory: boolean; onChanged: () => void
   version?: string; classification?: string | null; origin?: string | null; historyOverride?: boolean; canEdit?: boolean; editsCount?: number
+  dataDate?: string | null; /** The file has no data date of its own, so it is entered here */ dataDateOpen?: boolean
 }) {
   const [label, setLabel] = useState(version)
   const [notes, setNotes] = useState<string[]>([])
@@ -289,6 +290,16 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
 
       <Disclosure tone="card" title="How RunF9 schedules this file">
         <div className="text-body text-warm-700 space-y-3">
+          {dataDateOpen && canEdit && (
+            <form key={dataDate ?? ''} onSubmit={e => { e.preventDefault(); const next = String(new FormData(e.currentTarget).get('dataDate') || '') || null; if (next !== dataDate) patch({ dataDate: next }) }}>
+              <label htmlFor="data-date" className="block font-semibold text-ink mb-1">Data date</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input id="data-date" type="date" name="dataDate" defaultValue={dataDate ?? ''} aria-describedby="data-date-note" className="border border-warm-300 rounded-lg px-2 h-9 bg-white" />
+                <button type="submit" className="px-3.5 py-1.5 rounded-lg border border-warm-300 text-ink hover:bg-warm-100">Save data date</button>
+              </div>
+              <p id="data-date-note" className="text-caption text-warm-600 mt-1">The file does not state one. Remaining work is scheduled from this date.</p>
+            </form>
+          )}
           <fieldset>
             <legend className="font-semibold text-ink mb-1">Out-of-sequence progress</legend>
             <div className="flex flex-wrap gap-x-6 gap-y-2">

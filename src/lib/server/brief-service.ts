@@ -30,9 +30,12 @@ const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2
 /** Edits made in the last this-many days are "recent changes". */
 export const RECENT_CHANGE_DAYS = 7
 
-export interface BriefOptions { asOf?: string | null; whatIf?: { activity: string; days: number } | null; /** Minutes the reader's clock is behind UTC */ tzOffsetMinutes?: number }
+export interface BriefOptions { asOf?: string | null; whatIf?: { activity: string; days: number } | null; /** Minutes the reader's clock is behind UTC */ tzOffsetMinutes?: number
+  /** Only the attention list is wanted: the what-if runs, the logic findings and the previous update, which it does not use, are left out */ alertsOnly?: boolean }
 
-export async function loadDailyBrief(scheduleId: string, orgId: string, o: BriefOptions = {}): Promise<{ brief: DailyBrief; watch: ProjectWatch; alerts: BriefAlert[]; schedule: { id: string; name: string; version: string; editsApplied: number; sourceType: string }; activities: { id: string; code: string; name: string }[] } | null> {
+type LoadedBrief = { brief: DailyBrief; watch: ProjectWatch; alerts: BriefAlert[]; schedule: { id: string; name: string; version: string; editsApplied: number; sourceType: string }; activities: { id: string; code: string; name: string }[] }
+
+export async function loadDailyBrief(scheduleId: string, orgId: string, o: BriefOptions = {}): Promise<LoadedBrief | null> {
   const data = await loadScheduleData(scheduleId, orgId, { basis: 'scenario' })
   if (!data) return null
   const s = data.schedule
@@ -92,7 +95,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
         : `If ${a.activityId} ${a.name} takes ${days} work days longer, the finish stays ${us(base.measured)}: ${absorbed(a, days)}`,
     }
   }
-  if (base) {
+  if (base && !o.alertsOnly) {
     const pathIds = data.analysis.drivingPath?.ids?.length ? data.analysis.drivingPath.ids : base.longestPath
     const driver = pathIds.map(id => byId.get(id)).find(a => openTask(a) && remainingOf(a!) > 0)
     if (o.whatIf) {
@@ -127,8 +130,8 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   }
 
   // Logic findings (deterministic; the same engine as Quality → Logic suggestions).
-  const lg = suggestLogic(data.activities, data.relationships)
-  const logic = {
+  const lg = o.alertsOnly ? null : suggestLogic(data.activities, data.relationships)
+  const logic = !lg ? { looseEnds: 0, outOfSequence: [], proposals: [] } : {
     looseEnds: lg.summary.looseEnds,
     outOfSequence: lg.suggestions.filter(x => x.kind === 'out_of_sequence').map(x => ({ text: `${x.predecessor.code} ${x.predecessor.name} → ${x.successor.code} ${x.successor.name}`, reason: x.reason })),
     proposals: lg.suggestions.filter(x => x.action === 'add_link').map(x => ({ text: `Link ${x.predecessor.code} ${x.predecessor.name} → ${x.successor.code} ${x.successor.name}`, reason: `${x.problem} ${x.reason}` })),
@@ -136,7 +139,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
 
   // Since the previous update of the same project.
   let sinceLastUpdate: DailyBrief['changed']['sinceLastUpdate'] = null
-  if (s.projectKey) {
+  if (s.projectKey && !o.alertsOnly) {
     try {
       const series = orderSeries(await getScheduleSeries(orgId, s.projectKey, s.workspaceId ?? null))
       const idx = series.findIndex(x => x.id === s.id)
