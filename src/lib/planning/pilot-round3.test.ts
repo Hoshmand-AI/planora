@@ -69,6 +69,7 @@ vi.mock('@/lib/db', async importOriginal => ({
   getActivities: async () => db.acts,
   getRelationships: async () => db.rels,
   getScheduleEdits: async () => db.edits,
+  getScheduleWbsTree: async () => ({ project: null, nodes: [] }),
   getScheduleSeries: async () => [],
   updateScheduleAnalysis: async (...args: unknown[]) => { db.updates.push(args) },
 }))

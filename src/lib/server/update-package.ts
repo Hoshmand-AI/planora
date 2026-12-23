@@ -17,6 +17,7 @@ import { loadProvenance } from '@/lib/export/provenance'
 import type { ReportType } from '@/lib/export/reports'
 import { combineReports, packageCover, type PackageFile } from '@/lib/export/update-narrative'
 import { exportUploadGantt } from '@/lib/export/upload-gantt'
+import { wbsText } from '@/lib/export/wbs'
 import { exportXer } from '@/lib/export/xer'
 import { zipFiles, type ZipEntry } from '@/lib/export/zip'
 import { encodeXer } from '@/lib/parsers/xer-codec'
@@ -55,7 +56,7 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
   add(`2-${slug}-narrative.pdf`, 'Update narrative: executive summary, critical path, variance', (await renderDocument('pdf', narrative, meta)).body)
   add(`2-${slug}-narrative.docx`, 'The same narrative in Word, for editing', (await renderDocument('docx', narrative, meta)).body)
 
-  const g = data.cpm ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, analysis) : null
+  const g = data.cpm ? uploadedToGenerated(schedule, data.activities, data.relationships, data.cpm, analysis, [], { wbs: data.wbs }) : null
   if (g) {
     add(`3-${slug}-gantt.pdf`, 'Schedule layout with the data date and baseline', Buffer.from(await exportUploadGantt(g, title, analysis, { preparedBy: auth.name, marking, dcma })))
   } else notes.push('No schedule layout: the file has no relationships to schedule from.')
@@ -65,14 +66,14 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
     add(`4-${slug}-changes-since-${slugOf(prev.schedule.version)}.xlsx`, `Every change since ${prev.schedule.version}`, await exportComparisonXlsx(comparison, both, marking))
   } else notes.push('No comparison: this is the first update of the project in RunF9.')
 
-  if (schedule.dataDate) add(`5-${slug}-3-week-look-ahead.xlsx`, 'Work under way or starting in the next three weeks', await exportLookaheadXlsx(lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options), prov, { project: title, dataDate: schedule.dataDate, days: 21 }, marking))
+  if (schedule.dataDate) add(`5-${slug}-3-week-look-ahead.xlsx`, 'Work under way or starting in the next three weeks', await exportLookaheadXlsx(lookaheadRows(data.activities, data.relationships, schedule.dataDate, 21, schedule.options, wbsText(data.wbs, schedule.sourceType)), prov, { project: title, dataDate: schedule.dataDate, days: 21 }, marking))
   else notes.push('No look-ahead: the file has no data date.')
 
   // The schedule itself: the file exactly as uploaded, or for CUI a P6 file that carries the marking.
   const original = marking ? undefined : await getScheduleFile(schedule.id, auth.orgId).catch(() => undefined)
   if (original) add(`6-${original.fileName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')}`, 'The schedule file exactly as uploaded', Buffer.from(original.content))
   else if (g) {
-    const exported = uploadedToGenerated(schedule, data.fileActivities, data.relationships, data.cpm, analysis)
+    const exported = uploadedToGenerated(schedule, data.fileActivities, data.relationships, data.cpm, analysis, [], { wbs: data.wbs })
     try {
       add(`6-${slug}.xer`, `The schedule as a P6 file${marking ? `, carrying the ${marking.banner} marking` : ''}`, Buffer.from(encodeXer(markXer(exportXer(exported, schedule.name, { exportedBy: auth.name, projectShortName: schedule.name, progressMode: analysis.progressMode }), marking))))
     } catch (err) {

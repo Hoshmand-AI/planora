@@ -15,7 +15,8 @@
 // Dates are MM/DD/YYYY; variances are calendar days, float is work days. Pure, so it is unit tested.
 
 import type { Activity, Relationship, Schedule } from '@/lib/db'
-import type { DcmaReport } from '@/lib/planning/types'
+import type { DcmaReport, SourceWbs } from '@/lib/planning/types'
+import { leadLevel, lineage, nodeLabel, placeNodes, type PlacedNode } from './wbs'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { FINISH_LABELS } from '@/lib/analysis/schedule-analysis'
 import { datePair } from '@/lib/analysis/recalc-warning'
@@ -67,6 +68,8 @@ export interface ReportInput {
   evm?: EvmAnalysis | null
   /** Earned value trend over the update series (variance report) */
   evmTrend?: EvmTrendPoint[] | null
+  /** The file's WBS (variance report); without nodes the tables use the activities' WBS path text */
+  wbs?: SourceWbs | null
 }
 
 const DAY = 86_400_000
@@ -314,18 +317,33 @@ export function drivingBranches(r: Pick<ReportInput, 'activities' | 'relationshi
 }
 
 /** Top-level WBS of an activity: the first segment of its WBS path ("CIV.EARTH Earthwork" -> "CIV"). */
-const topWbs = (a: Activity) => (a.wbs || '').trim().split('.')[0].trim().split(/\s+/)[0] || '(no WBS)'
+const topOfPath = (a: Activity) => (a.wbs || '').trim().split('.')[0].trim().split(/\s+/)[0] || '(no WBS)'
+
+/** The top-level WBS each activity belongs to, by the code and name of the file's own node, with its place in the file. */
+function topWbsOf(r: ReportInput): (a: Activity) => { key: string; label: string; place: number } {
+  const placed = placeNodes(r.wbs?.nodes ?? [], r.schedule.sourceType === 'ms_xml')
+  const nodeOf = (a: Activity) => (a.wbsId ? placed.get(a.wbsId) : undefined)
+  const used = r.activities.filter(isWork).map(nodeOf).filter((n): n is PlacedNode => !!n)
+  if (!used.length) return a => ({ key: topOfPath(a), label: topOfPath(a), place: 0 })
+  const lead = leadLevel(used), place = new Map([...placed.keys()].map((id, i) => [id, i]))
+  return a => {
+    const n = nodeOf(a), top = n && lineage(n)[lead - 1]
+    return top ? { key: top.id, label: nodeLabel(top), place: place.get(top.id)! } : { key: '', label: '(no WBS)', place: placed.size }
+  }
+}
 
 function wbsRollup(r: ReportInput) {
-  const groups = new Map<string, Activity[]>()
-  for (const a of r.activities.filter(isWork)) groups.set(topWbs(a), [...(groups.get(topWbs(a)) || []), a])
-  return [...groups].map(([wbs, acts]) => {
+  const topOf = topWbsOf(r)
+  const groups = new Map<string, { top: ReturnType<typeof topOf>; acts: Activity[] }>()
+  for (const a of r.activities.filter(isWork)) { const top = topOf(a), g = groups.get(top.key); if (g) g.acts.push(a); else groups.set(top.key, { top, acts: [a] }) }
+  return [...groups.values()].map(({ top, acts }) => {
     const fin = acts.map(a => ({ a, f: forecastOf(r, a).finish })).filter(x => x.f)
     const bl = acts.map(a => a.baselineFinish).filter((x): x is string => !!x).sort()
     const forecast = fin.map(x => x.f!).sort().pop() ?? null
     const worst = acts.filter(a => a.baselineFinish).map(a => ({ a, v: calDays(a.baselineFinish, forecastOf(r, a).finish) })).filter(x => x.v != null).sort((x, y) => y.v! - x.v!)[0]
-    return { wbs, n: acts.length, done: acts.filter(a => !open(a)).length, bl: bl[bl.length - 1] ?? null, forecast, v: calDays(bl[bl.length - 1], forecast), late: acts.filter(a => (calDays(a.baselineFinish, forecastOf(r, a).finish) ?? 0) > 0).length, worst }
-  }).sort((x, y) => (y.v ?? -1e9) - (x.v ?? -1e9) || x.wbs.localeCompare(y.wbs))
+    return { wbs: top.label, place: top.place, n: acts.length, done: acts.filter(a => !open(a)).length, bl: bl[bl.length - 1] ?? null, forecast, v: calDays(bl[bl.length - 1], forecast), late: acts.filter(a => (calDays(a.baselineFinish, forecastOf(r, a).finish) ?? 0) > 0).length, worst }
+  // File order; without the file's nodes, the latest first.
+  }).sort((x, y) => x.place - y.place || (y.v ?? -1e9) - (x.v ?? -1e9) || x.wbs.localeCompare(y.wbs))
 }
 
 function variance(r: ReportInput): string[] {
@@ -344,6 +362,7 @@ function variance(r: ReportInput): string[] {
   }).sort((x, y) => (x.finishVar == null ? 1 : 0) - (y.finishVar == null ? 1 : 0) || (y.finishVar ?? 0) - (x.finishVar ?? 0) || x.a.activityId.localeCompare(y.a.activityId))
   const c = r.comparison
   const w = r.windows
+  const topOf = topWbsOf(r)
   const shown = all.slice(0, MAX_ACTIVITY_ROWS), cut = all.length - shown.length
   const lag = (n: number, elapsed?: boolean) => (elapsed && n ? `${num2(n)}ed` : num2(n))
   const anyElapsed = !!c && [...c.logicAdded, ...c.logicDeleted, ...c.lagChanged].slice(0, 40).some(x => x.elapsed || ('beforeElapsed' in x && x.beforeElapsed))
@@ -357,7 +376,7 @@ function variance(r: ReportInput): string[] {
     '## 3. Finish variance by top-level WBS', table(['WBS', 'Activities', 'Complete', 'Latest baseline finish', 'Latest forecast finish', 'Finish variance (cd)', 'Activities late', 'Worst activity'],
       wbsRollup(r).map(g => [g.wbs, g.n, g.done, d(g.bl), d(g.forecast), signed(g.v), g.late, g.worst && g.worst.v! > 0 ? `${g.worst.a.activityId} (${signed(g.worst.v)})` : '—'])), '',
     ...(withBl.length ? [`## 4. Activities finishing latest against baseline (${cut ? `first ${shown.length} of ${all.length}` : `all ${all.length}`} activities, by finish variance)`, ...(cut ? [`_The ${shown.length} latest against baseline are listed. The Excel downloads of this schedule have all ${all.length}._`, ''] : []), table(['ID', 'Activity', 'WBS', 'BL start', 'Start', 'Start var (cd)', 'BL finish', 'Finish', 'Finish var (cd)', 'Float (wd)'],
-      shown.map(x => [x.a.activityId, x.a.name, topWbs(x.a), d(x.a.baselineStart), d(x.s), signed(x.startVar), d(x.a.baselineFinish), d(x.f), signed(x.finishVar), open(x.a) ? x.a.totalFloat : 'done']))]
+      shown.map(x => [x.a.activityId, x.a.name, topOf(x.a).label, d(x.a.baselineStart), d(x.s), signed(x.startVar), d(x.a.baselineFinish), d(x.f), signed(x.finishVar), open(x.a) ? x.a.totalFloat : 'done']))]
       // Without a baseline every variance would be a dash: say so instead of listing every activity.
       : ['## 4. Activities finishing latest against baseline', '_No activity has a baseline date, so there is no variance to list._']), '',
     '## 5. Change since the previous update',

@@ -78,6 +78,8 @@ export interface ParsedSchedule {
   rowIds?: string[]
   /** The file's work breakdown structure (Activity.wbsId names a node) */
   wbsNodes?: WbsNode[]
+  /** P6: the project the WBS sits under, by its project ID and name */
+  wbsProject?: { code: string; name: string } | null
   /** P6 only: every project in the file */
   projectsInFile?: ProjectInFile[]
   /** The file is cut off and was read all the same (ParseOptions.allowIncomplete) */

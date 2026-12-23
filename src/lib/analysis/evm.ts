@@ -32,7 +32,8 @@
 // compliance determination. Dates in text are MM/DD/YYYY. Pure, so it is unit tested.
 
 import type { Activity } from '@/lib/db'
-import type { WorkCalendar } from '@/lib/planning/types'
+import type { WbsNode, WorkCalendar } from '@/lib/planning/types'
+import { leadLevel, lineage, nodeLabel, placeNodes, type PlacedNode } from '@/lib/export/wbs'
 import type { BaselineSource } from './baseline'
 import { compileCalendar, defaultCalendar, fromDayNumber, toDayNumber } from '@/lib/planning/calendar'
 import type { ActivityCostRecord, CostSourceKind, EvPercentType } from '@/lib/parsers/costs'
@@ -143,7 +144,9 @@ export interface EvmInput {
   version: string
   dataDate: string | null
   /** Activities with the resolved baseline's dates applied (applyBaseline) */
-  activities: Pick<Activity, 'id' | 'activityId' | 'name' | 'wbs' | 'activityType' | 'status' | 'percentComplete' | 'actualStart' | 'actualFinish' | 'baselineStart' | 'baselineFinish' | 'calendarId'>[]
+  activities: Pick<Activity, 'id' | 'activityId' | 'name' | 'wbs' | 'activityType' | 'status' | 'percentComplete' | 'actualStart' | 'actualFinish' | 'baselineStart' | 'baselineFinish' | 'calendarId' | 'wbsId'>[]
+  /** The file's WBS; without nodes the rows follow the activities' WBS path text. `fullCodes`: see GeneratedSchedule.sourceWbs */
+  wbs?: { nodes: WbsNode[]; fullCodes?: boolean } | null
   calendars: WorkCalendar[]
   defaultCalendarId: string | null
   baseline: { source: BaselineSource; header: string; starts?: Record<string, string>; finishes?: Record<string, string> }
@@ -387,10 +390,20 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
     }
   }
 
-  // WBS roll-up (every level of the WBS path).
+  // WBS roll-up at every level: the file's own nodes in its order, told apart by id, or the levels of the path text.
+  const placed = placeNodes(input.wbs?.nodes ?? [], input.wbs?.fullCodes)
+  const nodeOf = (a: { wbsId?: string | null }) => (a.wbsId ? placed.get(a.wbsId) : undefined)
+  const fromFile = work.some(nodeOf)
+  const lead = leadLevel(work.map(nodeOf).filter((n): n is PlacedNode => !!n))
+  const levelsOf = (i: number) => {
+    if (!fromFile) return wbsNodes(rows[i].wbs)
+    const n = nodeOf(work[i])
+    // Below the lead level the table has one row that repeats the totals: it is left out unless it holds work of its own.
+    return n ? lineage(n).slice(lead - 1).map(x => ({ key: x.id, label: nodeLabel(x), level: x.level - lead })) : wbsNodes('')
+  }
   const wbsMap = new Map<string, EvmWbsRow>()
-  for (const r of rows) {
-    for (const n of wbsNodes(r.wbs)) {
+  for (const [i, r] of rows.entries()) {
+    for (const n of levelsOf(i)) {
       const w = wbsMap.get(n.key) ?? { key: n.key, label: n.label, level: n.level, activities: 0, bac: 0, pv: 0, ev: 0, ac: ac == null ? null : 0, sv: 0, cv: null, spi: null, cpi: null }
       if (n.label.length > w.label.length) w.label = n.label
       w.activities++
@@ -401,10 +414,11 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
       wbsMap.set(n.key, w)
     }
   }
+  const place = new Map([...placed.keys()].map((id, i) => [id, i]))
   const wbs = [...wbsMap.values()].map(w => ({
     ...w, bac: round(w.bac), pv: round(w.pv), ev: round(w.ev), ac: w.ac == null ? null : round(w.ac),
     sv: round(w.ev - w.pv), cv: w.ac == null ? null : round(w.ev - w.ac), spi: ratio(w.ev, w.pv), cpi: w.ac == null ? null : ratio(w.ev, w.ac),
-  })).sort((x, y) => x.key.localeCompare(y.key))
+  })).sort((x, y) => (fromFile ? (place.get(x.key) ?? Infinity) - (place.get(y.key) ?? Infinity) || 0 : x.key.localeCompare(y.key)))
 
   // Cumulative PV curve: weekly (coarser for long projects), plus the data date and the baseline finish.
   const span = tp.f0 + 1 - tp.s0

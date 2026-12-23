@@ -69,7 +69,7 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
 
   /* 2. Activities the export model leaves out */
   const summaries = (ctx.excluded || []).filter(x => x.type === 'summary')
-  if (summaries.length) ex.add({ severity: 'warning', entity: 'activity', field: 'WBS summary activities', disposition: 'dropped', count: summaries.length, examples: summaries.map(x => x.code), message: 'WBS summary activities are not written; the WBS hierarchy is rebuilt from the activities\' WBS' })
+  if (summaries.length) ex.add({ severity: 'warning', entity: 'activity', field: 'WBS summary activities', disposition: 'dropped', count: summaries.length, examples: summaries.map(x => x.code), message: 'WBS summary activities are not written; the WBS itself is' })
   const loe = (ctx.excluded || []).filter(x => x.type === 'loe')
   if (loe.length && format !== 'xml') ex.add({ severity: 'loss', entity: 'activity', field: 'Level of effort activities', disposition: 'dropped', count: loe.length, examples: loe.map(x => x.code), message: `Level of effort activities (and their links) are not written to the ${label} export; the MS Project XML export keeps them` })
 

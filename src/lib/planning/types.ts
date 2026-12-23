@@ -127,8 +127,14 @@ export interface ScheduleOptions {
   mustFinishByAt?: string | null
 }
 
-/** One node of the source file's work breakdown structure; `seq` is its place in the file's order (parents before children). */
-export interface WbsNode { id: string; parentId: string | null; code: string; name: string; seq: number }
+/**
+ * One node of the source file's work breakdown structure; `seq` is its place in the file's order (parents before children).
+ * `fullCode`: the code is the whole path, not a part to put after the parent's ("HT-A" under "HT").
+ */
+export interface WbsNode { id: string; parentId: string | null; code: string; name: string; seq: number; fullCode?: boolean }
+
+/** The file's work breakdown structure as stored: its nodes, and the project they sit under (P6 project ID and name; null when the file names none). */
+export interface SourceWbs { project: { code: string; name: string } | null; nodes: WbsNode[] }
 
 export interface CpmLink {
   from: string
@@ -657,6 +663,8 @@ export interface PlanActivity extends CpmActivity {
   rationale: Rationale
   /** Source WBS path ("1.2.3 Name") for uploaded schedules; exports rebuild this hierarchy */
   wbs?: string
+  /** Node of GeneratedSchedule.sourceWbs the activity sits in */
+  wbsId?: string | null
   /** Progress carried from an uploaded update */
   status?: 'not_started' | 'in_progress' | 'complete'
   percentComplete?: number
@@ -703,6 +711,11 @@ export interface GeneratedSchedule {
   qualifications?: { questionId: string; prompt: string; answer: string; note: string; activityIds: string[] }[]
   /** Owner/contract milestone targets from the interview, with the plan's forecast against each */
   milestoneTargets?: { key: string; label: string; target: string; activityId: string }[]
+  /**
+   * Uploaded schedules: the project the file's WBS hangs under, and the WBS itself (no nodes for spreadsheets and older
+   * uploads, whose activities have the path text at most). `fullCodes`: each code is already the whole path, as in MS Project.
+   */
+  sourceWbs?: { code: string; name: string | null; nodes: WbsNode[]; fullCodes?: boolean }
   /** Resources and assignments (activity ids are this schedule's); exports write them out (XER RSRC/TASKRSRC, MSP Resources/Assignments) */
   resources?: import('./resource-types').ResourceData | null
   cpm?: CpmResult

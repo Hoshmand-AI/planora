@@ -31,7 +31,7 @@ interface ScheduleContext {
   /** The DCMA assessment the Quality page shows (src/lib/planning/dcma-service.ts); recomputed without resource counts when absent */
   dcma?: DcmaReport | null
   /** Evidence every report carries whether or not a model wrote it: provenance, windows, reviewer dispositions, relationship float */
-  evidence?: Pick<ReportInput, 'provenance' | 'windows' | 'review' | 'linkFloat' | 'evm' | 'evmTrend'>
+  evidence?: Pick<ReportInput, 'provenance' | 'windows' | 'review' | 'linkFloat' | 'evm' | 'evmTrend' | 'wbs'>
   /**
    * Project-document grounding (src/lib/rag/grounding.ts): extra system rules, and the retrieved
    * passages as a separate, delimited data message. Only set when the passages may go to this model.

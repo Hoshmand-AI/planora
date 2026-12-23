@@ -73,7 +73,7 @@ export async function loadReportData(auth: Auth, data: LoadedUpdate, reportType:
     windows,
     review: reportType === 'qa_qc' ? await getReviewState(schedule.id, auth.orgId) : null,
     linkFloat: data.cpm?.linkFloat ?? null,
-    evm, evmTrend,
+    evm, evmTrend, wbs: data.wbs,
   }
   return { schedule, activities, relationships, brief, hasLogic, rules: auth.settings.quality, analysis, comparison, dcma, evidence }
 }

@@ -177,9 +177,16 @@ type OutlineLine =
  * is its WBS code without the project prefix ("03.02", or the source path "1.2.3"); an activity's
  * WBS is its parent's code plus its position.
  */
-function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
-  const { root, rows } = buildWbs(s, projectName)
-  const wbsCodeOf = (n: WbsNode) => (n.code.startsWith(`${root}.`) ? n.code.slice(root.length + 1) : n.code)
+export function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
+  const { rows } = buildWbs(s, projectName)
+  // Every WBS code once: an activity's number never repeats the code of a summary task beside it.
+  const used = new Set(rows.flatMap(r => (r.node ? [r.node.path] : [])))
+  const numbered = (parent: string, n: number) => {
+    let k = n
+    while (used.has(`${parent}${k}`)) k++
+    used.add(`${parent}${k}`)
+    return `${parent}${k}`
+  }
   const lines: OutlineLine[] = []
   const counters: number[] = []
   const wbsStack: string[] = []
@@ -191,12 +198,12 @@ function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
     const num = counters.join('.')
     wbsStack.length = Math.min(wbsStack.length, level - 1)
     if (r.kind === 'wbs' && r.node) {
-      const wbs = wbsCodeOf(r.node)
+      const wbs = r.node.path
       wbsStack.push(wbs)
       lines.push({ kind: 'wbs', node: r.node, level, outline: num, wbs })
     } else if (r.activity) {
       const parent = level >= 2 ? wbsStack[level - 2] : undefined
-      lines.push({ kind: 'act', a: r.activity, level, outline: num, wbs: parent ? `${parent}.${counters[level - 1]}` : num })
+      lines.push({ kind: 'act', a: r.activity, level, outline: num, wbs: numbered(parent ? `${parent}.` : '', counters[level - 1]) })
     }
   }
   // Anything the WBS did not place still goes out, at the top level.
@@ -205,7 +212,7 @@ function outline(s: GeneratedSchedule, projectName: string): OutlineLine[] {
   for (const a of s.activities) {
     if (placed.has(a.id)) continue
     top++
-    lines.push({ kind: 'act', a, level: 1, outline: String(top), wbs: String(top) })
+    lines.push({ kind: 'act', a, level: 1, outline: String(top), wbs: numbered('', top) })
   }
   return lines
 }

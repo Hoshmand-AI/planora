@@ -176,7 +176,7 @@ const sharedReads = inFlight<ScheduleData | null>()
 
 async function readScheduleData(id: string, orgId: string, opts: { basis?: ScheduleBasis } = {}) {
   const basis: ScheduleBasis = opts.basis === 'scenario' ? 'scenario' : 'submitted'
-  const { getScheduleById, getActivities, getRelationships, getScheduleEdits } = await import('@/lib/db')
+  const { getScheduleById, getActivities, getRelationships, getScheduleEdits, getScheduleWbsTree } = await import('@/lib/db')
   const { completeSchedule } = await import('./complete-schedule')
   const { applyScheduleEdits } = await import('./uploaded-edits')
   const schedule = await getScheduleById(id, orgId)
@@ -188,9 +188,10 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
     const refusal = classifiedCloudRefusal('classified', deploymentKind())
     if (refusal) throw new ApiError(409, refusal, CLASSIFIED_CLOUD_CODE)
   }
-  const [importedActivities, importedRelationships, seriesBaseline, storedEdits] = await Promise.all([
+  const [importedActivities, importedRelationships, seriesBaseline, storedEdits, wbs] = await Promise.all([
     getActivities(id), getRelationships(id), loadSeriesBaseline(orgId, schedule).catch(() => null),
     schedule.sourceType === 'generated' ? Promise.resolve([]) : getScheduleEdits(id, orgId).catch(() => []),
+    getScheduleWbsTree(id, orgId),
   ])
   const activeEdits = storedEdits.filter(e => !e.revertedAt)
   const edited = applyScheduleEdits(importedActivities, importedRelationships, activeEdits)
@@ -267,6 +268,8 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
     /** The baseline every surface measures against, with its per-activity dates */
     baseline,
     relationships,
+    /** The file's WBS (activities name their node in wbsId); no nodes for spreadsheets and older uploads */
+    wbs,
     hasLogic: done.hasLogic,
     analysis,
     cpm: done.cpm,

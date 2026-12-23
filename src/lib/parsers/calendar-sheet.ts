@@ -1,10 +1,10 @@
-// The CALENDARS and PROJECT SETTINGS sheets of RunF9's own "Excel for import" workbook
+// The CALENDARS, PROJECT SETTINGS and PROJWBS sheets of RunF9's own "Excel for import" workbook
 // (src/lib/export/xlsx.ts). A spreadsheet has nowhere else to say how many hours a calendar works, its
 // holidays, the data date or how out-of-sequence progress is scheduled, so without them the same
-// schedule comes back with other dates. P6 and MS Project do not read these sheets. Pure.
+// schedule comes back with other dates. P6 and MS Project do not read the first two. Pure.
 
 import { EXACT_SHEET } from './exact-sheet'
-import type { ProgressMode, WorkCalendar, Weekday } from '@/lib/planning/types'
+import type { ProgressMode, SourceWbs, WbsNode, WorkCalendar, Weekday } from '@/lib/planning/types'
 
 export const CALENDAR_SHEET = 'CALENDARS'
 export const SETTINGS_SHEET = 'PROJECT SETTINGS'
@@ -59,5 +59,37 @@ export function readSettingsSheet(sheets: { name: string; grid: Grid }[]): Proje
   return { projectStart: date('project start'), dataDate: date('data date'), mustFinishBy: date('must finish by'), defaultCalendar: rows.get('default calendar') || null, progressMode: /override/i.test(rows.get('out-of-sequence progress') ?? '') ? 'override' : 'retained' }
 }
 
+export const WBS_SHEET = 'PROJWBS'
+export const WBS_COLUMNS = ['WBS Code', 'WBS Name', 'Parent WBS'] as const
+
+export interface WbsSheet extends SourceWbs {
+  /** By the code in the activity sheet (project included): the node, null for the project itself, and the WBS as a P6 file gives it ("A.L1 Level 1") */
+  byCode: Map<string, { id: string | null; wbs: string }>
+}
+/**
+ * The WBS of the workbook, or null when it has none that can be read. Codes carry the project first ("HTM-U03.A.L1"), as P6
+ * writes them; the project is not part of an activity's WBS, so it is taken off again. MS Project codes need not start with
+ * the code above them ("HT-A" under "HT", or one typed by hand): such a node keeps its whole code. No nodes: all work is on the project.
+ */
+export function readWbsSheet(sheets: { name: string; grid: Grid }[]): WbsSheet | null {
+  const s = sheets.find(x => x.name.trim().toUpperCase() === WBS_SHEET)
+  const at = s ? s.grid.findIndex(r => WBS_COLUMNS.every((c, i) => text(r[i]).toLowerCase() === c.toLowerCase())) : -1
+  if (!s || at < 0) return null
+  const rows = s.grid.slice(at + 1).map(r => ({ code: text(r[0]), name: text(r[1]), parent: text(r[2]) })).filter(r => r.code)
+  const roots = rows.filter(r => !r.parent)
+  if (roots.length !== 1) return null
+  const root = roots[0], known = new Set(rows.map(r => r.code))
+  const nodes: WbsNode[] = [], byCode: WbsSheet['byCode'] = new Map([[root.code, { id: null, wbs: '' }]])
+  for (const r of rows) {
+    if (r === root || byCode.has(r.code)) continue
+    if (!known.has(r.parent) || !r.code.startsWith(`${root.code}.`) || r.code.length === root.code.length + 1) return null
+    const path = r.code.slice(root.code.length + 1), extendsParent = r.code.startsWith(`${r.parent}.`) && r.code.length > r.parent.length + 1
+    const short = extendsParent ? r.code.slice(r.parent.length + 1) : path
+    nodes.push({ id: r.code, parentId: r.parent === root.code ? null : r.parent, code: short, name: r.name || short, seq: nodes.length, ...(extendsParent ? {} : { fullCode: true }) })
+    byCode.set(r.code, { id: r.code, wbs: r.name && r.name !== short ? `${path} ${r.name}` : path })
+  }
+  return { project: { code: root.code, name: root.name || root.code }, nodes, byCode }
+}
+
 /** Sheets the importer reads for these purposes (never reported as ignored). */
-export const isRunF9InfoSheet = (name: string) => [CALENDAR_SHEET, SETTINGS_SHEET, EXACT_SHEET].includes(name.trim().toUpperCase())
+export const isRunF9InfoSheet = (name: string) => [WBS_SHEET, CALENDAR_SHEET, SETTINGS_SHEET, EXACT_SHEET].includes(name.trim().toUpperCase())

@@ -483,7 +483,7 @@ export function parseP6Xml(content: string, scheduleId: string, opts: ParseOptio
 
   return {
     projectName, dataDate, projectStart, projectFinish, mustFinishBy, projectKey, progressMode,
-    activities, relationships, calendars, defaultCalendarId, options, wbsNodes, projectsInFile, fileTimes, warnings: notes.lines(),
+    activities, relationships, calendars, defaultCalendarId, options, wbsNodes, wbsProject: { code: projectName, name: childText(project, 'Name') || projectName }, projectsInFile, fileTimes, warnings: notes.lines(),
     exceptions: ex.report(),
     sourceType: 'p6_xml', embeddedBaseline, resourceCounts, resources,
   }

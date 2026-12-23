@@ -17,7 +17,7 @@ import { zipFiles } from './zip'
 import type { GeneratedSchedule, PlanActivity, WorkCalendar } from '@/lib/planning/types'
 import type { ResourceKind } from '@/lib/planning/resource-types'
 import { countWorkDaysInclusive, isValidDate, workDaysBetween } from '@/lib/planning/calendar'
-import { buildWbs, sourceWbsSplitter } from './wbs'
+import { buildWbs, sourcePathOf } from './wbs'
 import type { WbsNode } from './wbs'
 
 /* ─── Names fixed by the specification ───────────────── */
@@ -301,8 +301,8 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
   const badConstraint: string[] = []
   let planningLevelDefaulted = 0
 
-  const splitWbs = sourceWbsSplitter((s.activities || []).map(a => a.wbs))
-  const sourceWbsId = (a: PlanActivity) => (a.wbs ? spdStringId(splitWbs(a.wbs)?.code ?? '') : '')
+  const wbsPath = sourcePathOf({ ...s, activities: s.activities || [] })
+  const sourceWbsId = (a: PlanActivity) => spdStringId(wbsPath(a))
 
   for (const a of s.activities || []) {
     const label = spdString(a.code) || spdString(a.name) || a.id
@@ -436,9 +436,9 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
 
   /* WBS outline: WBS nodes become SUMMARY tasks, activities their leaves. */
   const outline: SpdTaskOutline[] = []
-  const wantOutline = opts.outline ?? (s.activities || []).some(a => a.wbs)
+  const wantOutline = opts.outline ?? (s.activities || []).some(a => a.wbs || a.wbsId)
   if (wantOutline && tasks.length && defaultCal) {
-    const { root, nodes, rows } = buildWbs(s, opts.projectName || 'Project')
+    const { rows } = buildWbs(s, opts.projectName || 'Project')
     const activityTasks = tasks.length
     const summaryId = new Map<WbsNode, string>()
     const leaves = (n: WbsNode): PlanActivity[] => [...n.activities, ...n.children.flatMap(leaves)]
@@ -466,8 +466,7 @@ export function buildIpmdarSpd(input: GeneratedSchedule, opts: IpmdarSpdOptions 
       const n = r.node!
       const kids = leaves(n).filter(a => rowOf.has(a.id))
       if (!kids.length) continue // nothing exported under this node
-      const code = n.code.startsWith(`${root}.`) ? n.code.slice(root.length + 1) : n.code
-      const { id } = allocTask(`WBS-${code}`, `WBS-${summaryId.size + 1}`)
+      const { id } = allocTask(`WBS-${n.path}`, `WBS-${summaryId.size + 1}`)
       summaryId.set(n, id)
       tasks.push({ ID: id, Name: spdString(n.name) || id, TaskTypeID: 'SUMMARY' })
       scheduleData.push(summaryRow(id, kids.map(a => ({ row: rowOf.get(a.id)!, a, cal: taskCal.get(a.id)! }))))

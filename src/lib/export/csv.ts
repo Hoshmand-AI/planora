@@ -3,6 +3,7 @@
 import type { GeneratedSchedule } from '@/lib/planning/types'
 import { fmtDate, fmtDates } from '@/lib/format'
 import type { ScheduleComparison } from '@/lib/analysis/compare'
+import { buildWbs, nodeNames, placeNodes } from './wbs'
 import { lagIsElapsed, lagText, num2 } from '@/lib/figures'
 
 function cellString(v: unknown): string {
@@ -83,7 +84,10 @@ export function exportScheduleCsv(s: GeneratedSchedule): string {
     const text = `${codeById.get(l.from)} ${l.type}${lagText(l.lag, lagIsElapsed(l, s.options))}`, list = into.get(l.to)
     if (list) list.push(text); else into.set(l.to, [text])
   }
-  const rows = s.activities.map(a => {
+  // The file's WBS in its own order, and the names of the levels above an activity, which its WBS code leaves out.
+  const placed = s.sourceWbs?.nodes.length ? placeNodes(s.sourceWbs.nodes, s.sourceWbs.fullCodes) : null
+  const activities = placed ? buildWbs(s, s.sourceWbs!.code).rows.flatMap(r => (r.activity ? [r.activity] : [])) : s.activities
+  const rows = activities.map(a => {
     const t = times[a.id]
     const preds = (into.get(a.id) ?? []).join(', ')
     return {
@@ -103,6 +107,7 @@ export function exportScheduleCsv(s: GeneratedSchedule): string {
       rationale: fmtDates(a.rationale?.summary ?? ''),
       sources: (a.rationale?.sources ?? []).map(r => (r.detail ? `${r.label} (${r.detail})` : r.label)).join('; '),
       wbs: a.wbs ?? '',
+      wbsNames: placed && a.wbsId && placed.has(a.wbsId) ? nodeNames(placed.get(a.wbsId)!) : '',
       status: a.status ? STATUS_LABEL[a.status] : a.actualFinish ? STATUS_LABEL.complete : a.actualStart ? STATUS_LABEL.in_progress : STATUS_LABEL.not_started,
       pct: a.percentComplete ?? (a.actualFinish ? 100 : 0),
       remaining: a.actualFinish || a.status === 'complete' ? 0 : num2(a.remaining ?? a.duration),
@@ -115,7 +120,7 @@ export function exportScheduleCsv(s: GeneratedSchedule): string {
   if (!progressed) return exportCsv(rows, SCHEDULE_CSV_COLUMNS)
   // WBS right after the name; progress columns before the logic and provenance columns.
   const cols = [...SCHEDULE_CSV_COLUMNS]
-  cols.splice(2, 0, PROGRESS_CSV_COLUMNS[0])
+  cols.splice(2, 0, PROGRESS_CSV_COLUMNS[0], ...(placed ? [{ key: 'wbsNames', label: 'WBS Names' }] : []))
   cols.splice(cols.findIndex(c => c.key === 'preds'), 0, ...PROGRESS_CSV_COLUMNS.slice(1))
   return exportCsv(rows, cols)
 }
