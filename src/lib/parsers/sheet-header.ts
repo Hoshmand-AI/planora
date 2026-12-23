@@ -47,7 +47,8 @@ const SYNONYMS: Record<Field, string[]> = {
   // Used as the duration only when the sheet has no other duration column
   baselineDuration: ['baselineduration', 'blduration', 'baseline1duration', 'bl1duration', 'blprojectduration', 'baselinedur'],
   // MS Project "Export to Excel" columns that say which rows are summaries or not scheduled
-  outlineLevel: ['outlinelevel', 'outlinelvl', 'tasklevel', 'indentlevel', 'wbslevel'],
+  // ("WBS Level" and "Task Level" are not among them: in a P6 or hand-made sheet that is the level of the activity's WBS)
+  outlineLevel: ['outlinelevel', 'outlinelvl'],
   active: ['active', 'isactive'],
   summary: ['summary', 'issummary', 'summarytask'],
   // P6 "Predecessor Details" ("A1010: FS 5") carries the type and lag the plain column leaves out
@@ -101,7 +102,8 @@ function unitWord(t: string): ColumnUnit | null {
  * Unit of a duration/lag column: a title such as "Original Duration(d)", "Lag (h)" or "Duration (weeks)" on the
  * header row or the row next to it (P6 puts field names and titles on two rows; others put a row of units under the
  * titles) wins; else words in the title itself ("Duration weeks"); else a P6 field name ending in _hr_cnt means
- * hours. `unknown` is a bracketed word in the title that is no unit RunF9 knows.
+ * hours. `unknown` is a bracketed word in the title that is no unit RunF9 knows, and not the field's own abbreviation
+ * ("Original Duration (OD)").
  */
 export function unitNear(grid: Cell[][], row: number, col: number): { unit: ColumnUnit | null; unknown?: string } {
   const texts = [row, row + 1, row - 1].map(r => (r >= 0 && grid[r] ? cellText(grid[r][col] ?? null).slice(0, 200) : ''))
@@ -111,7 +113,7 @@ export function unitNear(grid: Cell[][], row: number, col: number): { unit: Colu
     for (const m of t.matchAll(/[([]([^)\]]*)[)\]]/g)) {
       const u = unitWord(m[1])
       if (u) return { unit: u }
-      if (i === 0 && m[1].trim()) unknown ??= m[1].trim()
+      if (i === 0 && m[1].trim() && !SYN_LOOKUP.has(normHeader(m[1])) && !/^(bl\d*|ad|cd|pct|at completion|planned|original|remaining|total|free|baseline)$/i.test(m[1].trim())) unknown ??= m[1].trim()
     }
   }
   const words = TRAILING_UNIT.exec(texts[0])
@@ -172,7 +174,9 @@ function groupKind(t: string): GroupKind | null {
 /**
  * A header on two rows: group titles ("Baseline", "Current") above their own Start/Finish titles. Excel repeats a
  * merged title in every cell it covers; CSV and Word leave the covered cells blank, so the last title is carried
- * right over blank cells that have a title below. Null when the two rows are not such a pair.
+ * right over blank cells that have a title below. Null when the two rows are not such a pair: a sheet title
+ * ("Riverside Tower - Baseline Schedule") above the table groups nothing, so the group titles must tell apart two
+ * Start or two Finish columns, and a title that also stands over the ID or the name is not a group.
  */
 function combineRows(grid: Cell[][], top: number): HeaderInfo | null {
   const a = grid[top], b = grid[top + 1]
@@ -180,20 +184,25 @@ function combineRows(grid: Cell[][], top: number): HeaderInfo | null {
   const width = Math.max(a.length, b.length)
   const titles: { label: string; field: Field | null; rank: number }[] = []
   const combined: string[] = []
+  const overKey = new Set(Array.from(b, (c, i) => { const f = matchHeader(cellText(c)); return f === 'code' || f === 'name' ? cellText(a[i]) : '' }))
+  const under: Record<'start' | 'finish', Set<string>> = { start: new Set(), finish: new Set() }
   let group = '', groups = 0
   for (let c = 0; c < width; c++) {
     const t = cellText(a[c]), s = cellText(b[c])
     const sub = s ? matchHeader(s) : null
-    if (t && t !== s) group = t.length <= 40 ? t : ''
+    if (t && t !== s) group = t.length <= 40 && !overKey.has(t) ? t : ''
     else if (t === s || !s) group = ''
     const isSub = !!group && !!sub && SUB_FIELDS.has(sub) && matchHeader(group) === null
     if (!isSub) {
       if (!t) group = ''
       // A title of its own on one of the rows (or merged down over both).
       const own = s && (sub || !t) ? s : t
-      titles.push({ label: own, field: own ? matchHeader(own) : null, rank: 1 })
+      const field = own ? matchHeader(own) : null
+      if (field === 'start' || field === 'finish') under[field].add('')
+      titles.push({ label: own, field, rank: 1 })
       continue
     }
+    if (sub === 'start' || sub === 'finish') under[sub].add(group.toLowerCase())
     const kind = groupKind(group)
     const label = `${group} ${s}`
     const direct = matchHeader(label)
@@ -205,7 +214,7 @@ function combineRows(grid: Cell[][], top: number): HeaderInfo | null {
     titles.push({ label, field, rank: kind === 'current' ? 0 : kind === 'plan' ? 2 : kind ? 1 : 3 })
     if (field) { groups++; combined.push(label) }
   }
-  return groups >= 2 ? mapTitles(titles, top + 1, top, combined) : null
+  return groups >= 2 && (under.start.size >= 2 || under.finish.size >= 2) ? mapTitles(titles, top + 1, top, combined) : null
 }
 
 export function detectHeader(grid: Cell[][]): HeaderInfo | null {
@@ -224,7 +233,11 @@ export function detectHeader(grid: Cell[][]): HeaderInfo | null {
   const at = best?.row
   for (const top of at === undefined ? Array.from({ length: Math.min(HEADER_ROWS, grid.length) }, (_, i) => i) : [at, at - 1]) {
     const two = top >= 0 ? combineRows(grid, top) : null
-    if (two && named(two) && two.fields.size >= bestScore) { best = two; break }
+    if (!two || !named(two) || two.fields.size < bestScore) continue
+    // On a tie, two rows must not lose the live dates that one row gives.
+    if (two.fields.size === bestScore && (['start', 'finish'] as Field[]).some(f => best?.fields.has(f) && !two.fields.has(f))) continue
+    best = two
+    break
   }
   if (best && !best.fields.has('duration') && best.fields.has('baselineDuration')) {
     best.fields.set('duration', best.fields.get('baselineDuration')!)

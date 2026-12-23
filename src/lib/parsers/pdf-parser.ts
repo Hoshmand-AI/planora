@@ -7,9 +7,10 @@ import type { Activity } from '@/lib/db'
 import { makeActivity, round2, type ParsedSchedule } from './types'
 import { ExceptionCollector } from './exceptions'
 import { lacksDataDate, noteMissingDataDate, MAX_SHEET_ROWS } from './excel-parser'
-import { findDataDate, parseDateCell, parseNumber, readDateStyle, readDuration, weekdaysInclusive, US_DATES, type DateStyle } from './field-values'
+import { agreedDataDate, findDataDates, parseDateCell, parseNumber, readDateStyle, readDuration, weekdaysInclusive, US_DATES, type DateStyle } from './field-values'
 import { matchHeader, type Field } from './sheet-header'
 import { storableText } from './text-decode'
+import { fmtDate } from '@/lib/format'
 
 /** Text of one PDF page (1-based page number). */
 export interface PdfPageText { page: number; text: string }
@@ -73,7 +74,7 @@ const HAS_DATE = new RegExp(DATED.source)
 /** Column titles as printed, longest first, with the field each stands for (null = a column that is not read). */
 const TITLES: [string, Field | null][] = [
   ['original duration', 'duration'], ['orig(?:inal)? dur', 'duration'], ['planned duration', 'duration'], ['remaining duration', 'remaining'], ['rem(?:aining)? dur', 'remaining'],
-  ['at completion duration', null], ['actual duration', null], ['baseline duration', null], ['duration', 'duration'], ['od', 'duration'], ['rd', 'remaining'],
+  ['at completion duration', null], ['actual duration', null], ['baseline duration', null], ['duration', 'duration'], ['dur', 'duration'], ['od', 'duration'], ['rd', 'remaining'],
   ['(?:activity |physical |duration )?% complete', 'pct'], ['% comp', 'pct'], ['percent complete', 'pct'], ['total float', 'totalFloat'], ['total slack', 'totalFloat'], ['tf', 'totalFloat'], ['free float', 'freeFloat'], ['free slack', 'freeFloat'], ['ff', 'freeFloat'],
   ['(?:bl|baseline|target)(?: project)?\\d? start', 'baselineStart'], ['(?:bl|baseline|target)(?: project)?\\d? finish', 'baselineFinish'], ['actual start', 'actualStart'], ['actual finish', 'actualFinish'],
   ['late start', 'lateStart'], ['late finish', 'lateFinish'], ['(?:early |planned |scheduled )?start(?: date)?', 'start'], ['(?:early |planned |scheduled )?finish(?: date)?', 'finish'], ['end(?: date)?', 'finish'],
@@ -94,7 +95,7 @@ const family = (s: string) => s.replace(/[A-Z]+/g, 'A').replace(/\d+/g, '9')
 const firstToken = (line: string) => /^\S+/.exec(line)?.[0] ?? ''
 const idLike = (t: string) => t.length >= 2 && t.length <= 30 && /\d/.test(t) && /[A-Z]/.test(t) && /^[A-Z0-9][A-Z0-9._/#-]*$/.test(t) && !new RegExp(`^${DATE}$`).test(t) && !new RegExp(`^\\d+${UNIT}$`, 'i').test(t)
 /** Words that introduce a date which is not an activity's: a run date, a data date, a page footer. */
-const NOT_A_ROW = /(?:date|printed|run|as of|page|revision|rev\.?|issued|updated?|layout|filter|project (?:start|finish)|must finish by)\s*:?\s*$/i
+const NOT_A_ROW = /(?:date|printed|run|as of|page|revision|rev\.?|issued|updated?|layout|filter|project (?:start|finish)|must finish by)[\s:\u00b7\u2022|\u2013\u2014-]*$/i
 
 /** Puts back together a date or an ID that a narrow column broke at its hyphens ("02-\nNov-\n26", "CIV-\n10100"). */
 function mendBreaks(text: string): string {
@@ -118,37 +119,114 @@ function printedColumns(text: string): Field[] {
   return best.includes('start') && best.includes('finish') && best.length >= 4 ? best.filter((f): f is Field => !!f) : []
 }
 
+/** `band`: the ID is a WBS code, not an activity's. `minor`: the ID looks like few others, so the row is checked further. */
+interface TextRow { id: string; text: string; band?: boolean; minor?: boolean }
+
+/** What a row may hold before its first date: a longer text is prose that only starts like a row. */
+const MAX_NAME_TEXT = 300
+/** Room left in a row that has no date yet for one more line of its name. */
+const fits = (row: TextRow, line: string) => { const at = line.search(HAS_DATE); return row.text.length + (at < 0 ? line.length : at) <= MAX_NAME_TEXT }
+/** Marks, numbers or a date that continue a row after its first date. */
+const goesOn = (line: string) => /^(?:A\b|\*|[+-]?\d[\d.,]*(?:\s|%|$))/.test(line) || line.search(HAS_DATE) === 0
+
+/** How many numbers and dates a row has, for comparing it with the other rows of the table. */
+interface Shape { before: number; dates: number; after: number }
+const mostCommon = (values: number[]) => { const n = new Map<number, number>(); for (const v of values) n.set(v, (n.get(v) ?? 0) + 1); return [...n].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0] ?? 0 }
+
+/**
+ * Which first words are activity IDs. The IDs of the table are the largest family whose rows carry dates and numbers;
+ * another family belongs to it when its rows have the same shape, and holds WBS bands when its rows have dates but no
+ * numbers where the activities have them. Single rows with an unusual ID ("NTP-1" among A1000s) are judged one by one.
+ */
+function idFamilies(lines: string[]): { ids: Set<string>; bands: Set<string>; isId: (id: string, at: number) => boolean; judge: (at: number) => 'row' | 'band' | 'missed' | null } {
+  const starts: { at: number; row: TextRow }[] = []
+  for (const [at, line] of lines.entries()) {
+    const t = firstToken(line), cur = starts[starts.length - 1]?.row
+    if (idLike(t)) starts.push({ at, row: { id: t, text: line.slice(t.length).trim() } })
+    else if (cur && (HAS_DATE.test(cur.text) ? goesOn(line) : fits(cur, line))) cur.text += ` ${line}`
+  }
+  // "B2" and "P50" are of one family with A1000 but not written like it: among many IDs, such a row is judged by its shape.
+  const lengths = new Map<string, number>(), sizes = new Map<string, number>()
+  for (const id of new Set(starts.map(s => s.row.id))) { const x = id.replace(/\d/g, '9').replace(/[A-Z]/g, 'A'); lengths.set(x, (lengths.get(x) ?? 0) + 1); sizes.set(family(id), (sizes.get(family(id)) ?? 0) + 1) }
+  const usualId = (id: string) => lengths.get(id.replace(/\d/g, '9').replace(/[A-Z]/g, 'A'))! >= sizes.get(family(id))! * 0.1
+  /** "P50 / P80 ... Data date 03/02/2026": the only date is a label's, not the row's. */
+  const labelled = (at: number) => { const r = read.get(at); return !!r?.dates.length && NOT_A_ROW.test(r.name) }
+  const read = new Map<number, PrintedRow>()
+  const families = new Map<string, { ids: Set<string>; rows: PrintedRow[] }>()
+  for (const { at, row } of starts) {
+    const f = families.get(family(row.id)) ?? families.set(family(row.id), { ids: new Set(), rows: [] }).get(family(row.id))!
+    f.ids.add(row.id)
+    const r = readRow(row)
+    if (r && r.name.length <= MAX_NAME_TEXT) { read.set(at, r); if (r.dates.length) f.rows.push(r) }
+  }
+  const all = [...families]
+  const shapeOf = (r: PrintedRow): Shape => ({ before: r.numbers.length, dates: r.dates.length, after: r.after.length })
+  const weight = ([, f]: (typeof all)[number]) => new Set(f.rows.filter(r => r.numbers.length + r.after.length).map(r => r.id)).size * 4 + new Set(f.rows.map(r => r.id)).size
+  const main = [...all].sort((a, b) => weight(b) - weight(a) || b[1].ids.size - a[1].ids.size)[0]
+  if (!main || !main[1].rows.length) {
+    // No row with an ID has a date: a table of durations, or no table at all.
+    const most = Math.max(0, ...all.map(([, f]) => f.ids.size))
+    return { ids: new Set(all.filter(([, f]) => f.ids.size >= Math.max(1, most * 0.1)).map(([f]) => f)), bands: new Set(), isId: () => true, judge: () => null }
+  }
+  const shapes = main[1].rows.map(shapeOf)
+  const usual: Shape = { before: mostCommon(shapes.map(x => x.before)), dates: mostCommon(shapes.map(x => x.dates)), after: mostCommon(shapes.map(x => x.after)) }
+  const numbered = usual.before + usual.after > 0
+  const judgeRow = (r: PrintedRow): 'row' | 'band' | 'missed' => {
+    const x = shapeOf(r)
+    if (!x.dates) return 'row' // a name and a duration with its unit
+    // A milestone can print one of its two dates. How many numbers is not compared: a name may end in one ("Package 12").
+    const dated = x.dates === usual.dates || (x.dates === 1 && usual.after > 0)
+    if (dated && x.before >= Math.min(1, usual.before) && x.after >= Math.min(1, usual.after)) return 'row'
+    return numbered && x.dates === usual.dates && (usual.before && !x.before || usual.after && !x.after) && /[._/-]/.test(r.id) ? 'band' : 'missed'
+  }
+  const ids = new Set([main[0]]), bands = new Set<string>()
+  for (const [name, f] of all) {
+    if (name === main[0] || f.ids.size < Math.max(2, main[1].ids.size * 0.1) || f.rows.length < 2) continue
+    const verdicts = f.rows.map(judgeRow)
+    if (verdicts.filter(v => v === 'row').length * 2 >= verdicts.length) ids.add(name)
+    else if (verdicts.filter(v => v === 'band').length * 2 > verdicts.length) bands.add(name)
+  }
+  const judge = (at: number) => {
+    const r = read.get(at)
+    if (!r || !/[A-Za-z]{2}/.test(r.name) || r.name.length > 150 || NOT_A_ROW.test(r.name)) return null
+    return judgeRow(r)
+  }
+  return { ids, bands, isId: (id, at) => usualId(id) && !labelled(at), judge }
+}
+
 /** Lines joined into rows: a row starts at its activity ID and takes in the lines its name and dates wrapped onto. */
-function printedRows(text: string): { id: string; text: string }[] {
+function printedRows(text: string): { rows: TextRow[]; missed: string[] } {
   const lines = mendBreaks(text).split('\n').map(l => l.replace(/[\s\u00a0]+/g, ' ').trim()).filter(Boolean).map(l => l.slice(0, 2000))
-  const families = new Map<string, Set<string>>()
-  for (const l of lines) { const t = firstToken(l); if (idLike(t)) (families.get(family(t)) ?? families.set(family(t), new Set()).get(family(t))!).add(t) }
-  const most = Math.max(0, ...[...families.values()].map(s => s.size))
-  const ids = new Set([...families].filter(([, s]) => s.size >= Math.max(1, most * 0.1)).map(([f]) => f))
+  const { ids, bands, isId, judge } = idFamilies(lines)
   const has = (s: string) => HAS_DATE.test(s)
   // MS Project prints its row number as the ID, and some layouts a row number before the activity ID.
   const numbered = lines.filter(l => /^\d{1,6} (?!%)\S*[A-Za-z]/.test(l) && !new RegExp(`^\\d+ ${UNIT}\\b`, 'i').test(l) && has(l))
   const dated = lines.filter(has).length
   const rowNumbers = !ids.size && numbered.length >= 2 && numbered.length >= dated * 0.6
-  const idOf = (l: string) => {
-    const t = firstToken(l)
-    if (ids.size) return idLike(t) && ids.has(family(t)) ? t : ''
-    return rowNumbers && /^\d{1,6} \S*[A-Za-z]/.test(l) ? t : ''
-  }
-  const rows: { id: string; text: string }[] = []
-  let cur: { id: string; text: string } | null = null
-  for (let line of lines) {
+  const rows: TextRow[] = [], missed: string[] = []
+  let cur: TextRow | null = null
+  const start = (row: TextRow) => { cur = row; rows.push(row) }
+  lines.forEach((whole, at) => {
+    let line = whole
+    const open = cur as TextRow | null
     // "12 A1010 Excavate": the row number is not the activity ID.
     const second = /^\d{1,6} (\S+) /.exec(line)?.[1]
     if (ids.size && second && idLike(second) && ids.has(family(second))) line = line.slice(line.indexOf(' ') + 1)
-    const id = idOf(line)
-    if (id) { cur = { id, text: line.slice(id.length).trim() }; rows.push(cur); continue }
+    const t = firstToken(line), rest = line.slice(t.length).trim()
+    if (ids.size && idLike(t)) {
+      if (ids.has(family(t)) && isId(t, at)) return start({ id: t, text: rest })
+      if (bands.has(family(t))) return start({ id: t, text: rest, band: true })
+      // An unusual ID while the row above still waits for its dates is a word of that row's name.
+      const verdict = open?.id && !has(open.text) && fits(open, line) ? null : judge(at)
+      if (verdict === 'row') return start({ id: t, text: rest, minor: true })
+      if (verdict === 'band') return start({ id: t, text: rest, band: true })
+      if (verdict === 'missed' && rows.some(r => r.id)) { missed.push(line.slice(0, 80)); cur = null; return }
+    } else if (rowNumbers && /^\d{1,6} \S*[A-Za-z]/.test(line)) return start({ id: t, text: rest })
     // The rest of a row: a name that wrapped before its dates, or the marks and numbers printed after them.
-    if (cur?.id && (!has(cur.text) || /^(?:A\b|\*|[+-]?\d[\d.,]*(?:\s|%|$))/.test(line) || (has(line) && line.search(HAS_DATE) === 0))) { cur.text += ` ${line}`; continue }
-    cur = { id: '', text: line }
-    rows.push(cur)
-  }
-  return rows
+    if (open?.id && (has(open.text) ? goesOn(line) : fits(open, line))) { open.text += ` ${line}`; return }
+    start({ id: '', text: line })
+  })
+  return { rows, missed }
 }
 
 /** Numbers standing alone at the end of `left`, right to left peeled off; what remains is the name. */
@@ -165,15 +243,15 @@ function leadingNumbers(right: string): string[] {
   return out
 }
 
-interface PrintedRow { id: string; name: string; numbers: string[]; dates: { text: string; actual: boolean }[]; after: string[] }
+interface PrintedRow { id: string; band?: boolean; minor?: boolean; name: string; numbers: string[]; dates: { text: string; actual: boolean }[]; after: string[] }
 
-function readRow(row: { id: string; text: string }): PrintedRow | null {
+function readRow(row: TextRow): PrintedRow | null {
   const found = [...row.text.matchAll(DATED)]
   if (!found.length) {
     // An undated activity: its ID, a name and a duration with a unit.
     const { name, numbers } = trailingNumbers(row.text)
     const timed = numbers.some(n => /[a-z]/i.test(n))
-    return row.id && timed && /[A-Za-z]{2}/.test(name) ? { id: row.id, name, numbers, dates: [], after: [] } : null
+    return row.id && timed && /[A-Za-z]{2}/.test(name) ? { id: row.id, minor: row.minor, name, numbers, dates: [], after: [] } : null
   }
   const left = row.text.slice(0, found[0].index).trim()
   const last = found[found.length - 1]
@@ -187,7 +265,7 @@ function readRow(row: { id: string; text: string }): PrintedRow | null {
     const between = found.slice(1).map((d, i) => row.text.slice(found[i].index + found[i][0].length, d.index)).join(' ')
     if (/[A-Za-z]{2,}/.test(between)) return null
   }
-  return { id: row.id, name, numbers, dates: found.map(d => ({ text: d[1], actual: /A$/.test(d[2] ?? '') })), after: leadingNumbers(right) }
+  return { id: row.id, band: row.band, minor: row.minor, name, numbers, dates: found.map(d => ({ text: d[1], actual: /A$/.test(d[2] ?? '') })), after: leadingNumbers(right) }
 }
 
 /** The heuristic reader behind parsePDF, on the PDF's text layer. No activities when the text holds no schedule rows. */
@@ -197,8 +275,9 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
   const isTitles = (l: string) => { const rest = l.replace(TITLE, ' ').replace(/[^A-Za-z]/g, ''); return !!matchHeader(l) || rest.length < l.replace(/[^A-Za-z]/g, '').length * 0.4 }
   const projectName = lines.find(l => !isTitles(l) && /[A-Za-z]/.test(l))?.replace(/\s+/g, ' ').slice(0, 200) || 'Imported PDF Schedule'
   const columns = printedColumns(text)
-  const read = printedRows(text).map(readRow).filter((r): r is PrintedRow => !!r)
-  const withIds = read.some(r => r.id)
+  const printed = printedRows(text)
+  const read = printed.rows.map(readRow).filter((r): r is PrintedRow => !!r)
+  const withIds = read.some(r => r.id && !r.band)
 
   const ex = new ExceptionCollector('import', 'pdf')
   const alerts: string[] = [], notes: string[] = []
@@ -218,13 +297,13 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
   const rightCols = firstText < 0 ? rightAll : rightAll.slice(0, firstText)
   // How many numbers most rows have before their dates: a name that ends in a number ("Dig level 2") has one more.
   const counts = new Map<number, number>()
-  for (const r of kept) if (r.id || !withIds) counts.set(r.numbers.length, (counts.get(r.numbers.length) ?? 0) + 1)
+  for (const r of kept) if (!r.band && (r.id || !withIds)) counts.set(r.numbers.length, (counts.get(r.numbers.length) ?? 0) + 1)
   const usual = [...counts].filter(([n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0
 
-  const dataDateText = findDataDate(lines.map(l => [l]))
+  const dataDateTexts = findDataDates(lines.map(l => [l]))
   const { style, note: dateNote } = readDateStyle([
-    ...kept.map(r => ({ texts: r.dates.map(d => slashed(d.text)), start: slashed(r.dates[0]?.text), finish: slashed(r.dates[1]?.text), days: readDuration(r.numbers[r.numbers.length > 1 && !leftCols.length ? r.numbers.length - Math.min(usual, r.numbers.length) : 0] ?? null)?.days ?? null })),
-    { texts: [typeof dataDateText?.value === 'string' ? slashed(dataDateText.value) : null] },
+    ...kept.filter(r => !r.band).map(r => ({ texts: r.dates.map(d => slashed(d.text)), start: slashed(r.dates[0]?.text), finish: slashed(r.dates[1]?.text), days: readDuration(r.numbers[r.numbers.length > 1 && !leftCols.length ? r.numbers.length - Math.min(usual, r.numbers.length) : 0] ?? null)?.days ?? null })),
+    { texts: dataDateTexts.map(d => (typeof d.value === 'string' ? slashed(d.value) : null)), title: true },
   ])
   if (dateNote) { alerts.push(dateNote); ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Date order', disposition: 'converted', count: kept.length, message: dateNote }) }
 
@@ -232,7 +311,31 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
   let band = '', bands = 0
   const bandNames: string[] = [], unnumbered: string[] = [], spanned: string[] = [], unread: string[] = [], unnamed: string[] = []
   let floats = 0
-  for (const r of kept) {
+  /** A row whose dates sum up the activities printed below it: a band titled "L1 Structure", say, with rolled-up values. */
+  const sumsUp = (at: number): boolean => {
+    const span = (r: PrintedRow) => { const d = r.dates.map(x => parseFlexDate(x.text, style)); return [d[0] ?? '', d[1] ?? d[0] ?? ''] }
+    const [s, f] = span(kept[at])
+    let min = '', max = ''
+    const spans = new Set<string>()
+    for (let k = at + 1; s && f && k < Math.min(kept.length, at + 2000); k++) {
+      if (!kept[k].id || kept[k].band || kept[k].minor) continue
+      const [a, b] = span(kept[k])
+      if (!a || !b) continue
+      if (a < s || b > f) return false
+      spans.add(`${a} ${b}`)
+      if (!min || a < min) min = a
+      if (b > max) max = b
+      if (spans.size >= 2 && min === s && max === f) return true
+    }
+    return false
+  }
+  for (const [at, r] of kept.entries()) {
+    if (r.band || (r.minor && sumsUp(at))) {
+      band = [r.id, r.name, ...(r.band ? r.numbers : [])].join(' ').trim()
+      bands++
+      bandNames.push(band)
+      continue
+    }
     const want = leftCols.length || (columns.length ? 0 : usual)
     // A full cell touches the next one: "Completion0" is the end of the name and the first number.
     const glued = r.numbers.length === want - 1 ? /^(.*[a-z]{3,})(\d{1,4})$/.exec(r.name) : null
@@ -307,7 +410,15 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
     }))
   }
 
-  const dataDate = dataDateText ? parseFlexDate(String(dataDateText.value).replace(DATE_AT_START, '$1'), style) : null
+  const { date: dataDate, differ } = agreedDataDate(dataDateTexts, v => parseFlexDate(String(v).replace(DATE_AT_START, '$1'), style))
+  if (differ.length) {
+    alerts.push(`This PDF prints different data dates (${differ.slice(0, 4).map(d => fmtDate(d)).join(', ')}), so none was used. Set the data date.`)
+    ex.add({ severity: 'loss', entity: 'project', lead: true, field: 'Data date', disposition: 'dropped', count: differ.length, examples: differ, message: 'The print gives different data dates; none was used' })
+  }
+  if (printed.missed.length) {
+    alerts.push(`${printed.missed.length.toLocaleString('en-US')} row${printed.missed.length === 1 ? '' : 's'} that may be activities ${printed.missed.length === 1 ? 'was' : 'were'} NOT imported, because ${printed.missed.length === 1 ? 'it does' : 'they do'} not have the columns of the other rows: ${printed.missed.slice(0, 3).map(m => `"${m}"`).join(', ')}${printed.missed.length > 3 ? ', …' : ''}`)
+    ex.add({ severity: 'loss', entity: 'activity', field: 'Rows not imported', disposition: 'dropped', count: printed.missed.length, examples: printed.missed, message: 'The row starts like an activity ID but does not have the numbers and dates of the other rows' })
+  }
   if (dataDate) ex.add({ severity: 'info', entity: 'project', lead: true, field: 'Data date', disposition: 'converted', example: dataDate, message: 'The data date was read from the printed text' })
   const needsDataDate = !dataDate && lacksDataDate(activities)
   if (needsDataDate) noteMissingDataDate(ex, activities, t => alerts.push(t))
@@ -326,7 +437,7 @@ export function parsePdfText(input: string, scheduleId: string): ParsedSchedule 
     alerts.push(`${unread.length.toLocaleString('en-US')} printed date${unread.length === 1 ? '' : 's'} could not be read and ${unread.length === 1 ? 'was' : 'were'} left blank: ${unread.slice(0, 3).join(', ')}${unread.length > 3 ? ', …' : ''}`)
     ex.add({ severity: 'loss', entity: 'activity', field: 'Dates', disposition: 'dropped', count: unread.length, examples: unread, message: 'The printed text is not a date RunF9 can read; it was left blank' })
   }
-  if (bands) ex.add({ severity: 'warning', entity: 'activity', field: 'Grouping rows', disposition: 'converted', count: bands, examples: bandNames, message: 'Rows without an activity ID were read as the group titles of the activities below them' })
+  if (bands) ex.add({ severity: 'warning', entity: 'activity', field: 'Grouping rows', disposition: 'converted', count: bands, examples: bandNames, message: 'Rows without an activity ID, or with a WBS code and no duration, were read as the group titles of the activities below them' })
   if (floats && !columns.length) ex.add({ severity: 'warning', entity: 'activity', field: 'Total Float', disposition: 'converted', count: floats, message: 'The last number after the dates was read as total float (no column titles were found)' })
   ex.add({ severity: 'loss', entity: 'other', field: 'Constraints, codes, resources', disposition: 'dropped', count, message: 'Constraints, activity codes and resources are not read from a PDF. Actual dates, percent complete and float are read where they are printed' })
 

@@ -2,7 +2,7 @@
 // summary rows and WBS bands with rolled-up durations and dates, so they look like activities; imported as work
 // they double-count durations and become the critical path. Inactive MS Project tasks are found here too.
 
-import { cellText, type Cell } from './field-values'
+import { cellText, parseDurationDays, type Cell } from './field-values'
 import type { Field } from './sheet-header'
 
 export interface SheetRow {
@@ -27,6 +27,8 @@ export interface RowReader {
   /** The cell holds something, readable as a date or not */
   filled(row: Cell[], f: Field): boolean
   raw(row: Cell[], f: Field): Cell
+  /** The row's text is bold (Excel only) */
+  bold(row: Cell[]): boolean
 }
 
 export interface RowArrangement {
@@ -34,6 +36,8 @@ export interface RowArrangement {
   outlineBroken: boolean
   /** Bands told apart only by their missing name or ID and their rolled-up values (a guess to report) */
   guessedBands: SheetRow[]
+  /** Rows with deeper rows below them that were kept as work: no dates show a roll-up, and they have a duration and logic of their own */
+  unprovenSummaries: SheetRow[]
 }
 
 const NO = /^(n|no|false|0|inactive)$/i
@@ -44,7 +48,7 @@ const indentOf = (v: Cell) => (typeof v === 'string' ? (/^[\s\u00a0]*/.exec(v)![
 
 /** Sets `kind`, `group` and `parents` on every row, in place. */
 export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
-  const out: RowArrangement = { outlineBroken: false, guessedBands: [] }
+  const out: RowArrangement = { outlineBroken: false, guessedBands: [], unprovenSummaries: [] }
   const blankWork = (x: SheetRow) => r.text(x.row, 'duration') === '' && !r.filled(x.row, 'start') && !r.filled(x.row, 'finish')
   const inactive = (x: SheetRow) => r.has('active') && NO.test(r.text(x.row, 'active'))
 
@@ -55,8 +59,14 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
   let summaries: Set<SheetRow> | null = null
   if (outlined || flagged.some(Boolean)) {
     const deeper = rows.map((_, i) => outlined && i + 1 < rows.length && levels[i] !== null && levels[i + 1] !== null && levels[i + 1]! > levels[i]!)
-    out.outlineBroken = outlined && outlineOutOfOrder(rows, levels, deeper, flagged, r)
-    summaries = new Set(rows.filter((_, i) => flagged[i] || (!out.outlineBroken && deeper[i])))
+    const refs = references(rows, r)
+    out.outlineBroken = outlined && outlineOutOfOrder(rows, levels, deeper, flagged, r, inactive)
+    if (outlined && !out.outlineBroken) {
+      out.unprovenSummaries = rows.filter((x, i) => deeper[i] && !flagged[i] && !(r.has('summary') && YES.test(r.text(x.row, 'summary')))
+        && !r.filled(x.row, 'start') && !r.filled(x.row, 'finish') && r.text(x.row, 'duration') !== '' && (hasLogic(x, r) || refs.has(x.code.toLowerCase())))
+    }
+    const unproven = new Set(out.unprovenSummaries)
+    summaries = new Set(rows.filter((x, i) => flagged[i] || (!out.outlineBroken && deeper[i] && !unproven.has(x))))
   }
   if (summaries && outlined && !out.outlineBroken) {
     const stack: { level: number; x: SheetRow; path: string }[] = []
@@ -87,19 +97,36 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
   const both = rows.filter(x => x.code && x.name).length
   const mostlyBoth = r.has('code') && r.has('name') && both >= 2 && both >= rows.length * 0.5
   const shapes = new Set(mostlyBoth ? rows.filter(x => x.code && x.name).map(x => shape(x.code)) : [])
-  const refs = new Set<string>()
-  if (mostlyBoth) for (const x of rows) for (const f of ['preds', 'succs', 'predDetails', 'succDetails'] as const) for (const t of r.text(x.row, f).split(/[^A-Za-z0-9._-]+/)) if (t) { refs.add(t.toLowerCase()); refs.add(t.toLowerCase().replace(/(fs|ss|ff|sf)$/, '')) }
-  const isBand = (x: SheetRow, i: number): 'plain' | 'guess' | null => {
+  const refs = mostlyBoth ? references(rows, r) : new Set<string>()
+  // A WBS code with its title, a blank duration and rolled-up dates (RunF9's own P6 layout, and P6 layouts that show
+  // the code): the code leads other codes, or no row with a duration has a code like it.
+  const durated = r.has('duration') ? rows.filter(x => x.code && r.text(x.row, 'duration') !== '') : []
+  const workShapes = new Set(durated.map(x => shape(x.code)))
+  const parentsOf = (code: string) => { const p = code.split('.'); return p.slice(1).map((_, i) => p.slice(0, i + 1).join('.')) }
+  const undurated = durated.length >= 2 ? rows.filter(x => x.code && x.name && r.text(x.row, 'duration') === '' && !hasLogic(x, r) && r.text(x.row, 'type') === '' && !refs.has(x.code.toLowerCase())) : []
+  const leads = new Map<string, number>()
+  for (const x of undurated) for (const p of parentsOf(x.code)) leads.set(p, (leads.get(p) ?? 0) + 1)
+  const coded = new Set(undurated.filter(x => leads.has(x.code) || !workShapes.has(shape(x.code))))
+  const heading = rows.map(x => coded.has(x) || (mostlyBoth && (!x.code || !x.name)))
+  const isBand = (x: SheetRow, i: number): 'plain' | 'coded' | 'guess' | null => {
     if (r.has('code') && !x.code && blankWork(x)) return 'plain'
-    if (r.has('duration') && blankWork(x) && !r.text(x.row, 'preds') && !r.text(x.row, 'succs') && !r.text(x.row, 'predDetails') && !r.text(x.row, 'succDetails')) return 'plain'
-    if (!mostlyBoth) return null
+    if (r.has('duration') && blankWork(x) && !hasLogic(x, r)) return 'plain'
+    // One activity below is proof enough when the code belongs to the same tree as another band's.
+    if (coded.has(x)) {
+      const inTree = leads.has(x.code) || parentsOf(x.code).some(p => (leads.get(p) ?? 0) >= 2)
+      return rollsUp(rows, i, r, heading, inTree) ? (inTree ? 'coded' : 'guess') : null
+    }
+    if (!mostlyBoth || (x.code && x.name)) return null
     // P6 prints a band's title in the first column (the activity ID) with the name left blank and the values rolled up.
-    if (x.code && !x.name) return shapes.has(shape(x.code)) || refs.has(x.code.toLowerCase()) ? null : 'guess'
-    if (!x.code && x.name) return rollsUp(rows, i, r) ? 'guess' : null
-    return null
+    if (x.code && (shapes.has(shape(x.code)) || refs.has(x.code.toLowerCase()))) return null
+    // Without any dates in the sheet, words among IDs that have none ("Harbor Tower") are a title.
+    if (x.code && !r.has('start') && !r.has('finish')) return /[a-z]\s+[a-z]/i.test(x.code) && ![...shapes].some(s => /\s/.test(s)) && !hasLogic(x, r) ? 'guess' : null
+    const indent = indentOf(labelCell(x)), next = rows[i + 1]
+    return rollsUp(rows, i, r, heading, indent > 0 || (!!next && indentOf(labelCell(next)) > indent) || (boldIsRare && r.bold(x.row))) ? 'guess' : null
   }
-  const bands = rows.map(isBand)
   const labelCell = (x: SheetRow) => r.raw(x.row, x.code ? 'code' : 'name')
+  const boldIsRare = rows.filter(x => r.bold(x.row)).length <= rows.length / 2
+  const bands = rows.map(isBand)
   const indents = rows.map((x, i) => (bands[i] ? indentOf(labelCell(x)) : 0))
   const nested = new Set(indents.filter((_, i) => bands[i])).size > 1
   const stack: { indent: number; path: string }[] = []
@@ -111,8 +138,8 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
       while (stack.length && stack[stack.length - 1].indent >= indents[i]) stack.pop()
       counters.length = stack.length + 1
       counters[stack.length] = (counters[stack.length] ?? 0) + 1
-      const title = x.name || x.code
-      stack.push({ indent: indents[i], path: nested ? `${counters.join('.')} ${title}` : title })
+      const title = x.code && x.name ? `${x.code} ${x.name}` : x.name || x.code
+      stack.push({ indent: indents[i], path: nested && !(x.code && x.name) ? `${counters.join('.')} ${title}` : title })
       return
     }
     x.group = stack.length ? stack[stack.length - 1].path : ''
@@ -122,41 +149,62 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
 }
 
 /** True when the outline levels cannot come from an unsorted, unfiltered export. */
-function outlineOutOfOrder(rows: SheetRow[], levels: (number | null)[], deeper: boolean[], flagged: boolean[], r: RowReader): boolean {
+function outlineOutOfOrder(rows: SheetRow[], levels: (number | null)[], deeper: boolean[], flagged: boolean[], r: RowReader, inactive: (x: SheetRow) => boolean): boolean {
   for (let i = 1; i < levels.length; i++) if (levels[i] !== null && levels[i - 1] !== null && levels[i]! > levels[i - 1]! + 1) return true
   // MS Project numbers its rows in order.
   const ids = rows.map(x => (/^\d+$/.test(x.code) ? +x.code : null))
   if (ids.every(n => n !== null) && ids.some((n, i) => i > 0 && n! <= ids[i - 1]!)) return true
   // A Summary column that says No where the levels say Yes.
   if (r.has('summary') && deeper.some((d, i) => d && !flagged[i] && NO.test(r.text(rows[i].row, 'summary')))) return true
-  // A summary spans the work under it.
-  let checked = 0, wrong = 0
-  deeper.forEach((d, i) => {
-    if (!d) return
-    const s = r.date(rows[i].row, 'start'), f = r.date(rows[i].row, 'finish'), cs = r.date(rows[i + 1].row, 'start'), cf = r.date(rows[i + 1].row, 'finish')
-    if (!s || !f || !cs || !cf) return
-    checked++
-    if (cs < s || cf > f) wrong++
-  })
-  return checked >= 2 && wrong > checked / 2
+  // A summary spans all the work under it, and lasts at least as long as each part; one that does not shows that the
+  // levels are not an outline. Inactive tasks are not rolled up.
+  const above: { i: number; s: string | null; f: string | null; days: number | null }[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const level = levels[i]
+    if (level === null) continue
+    while (above.length && levels[above[above.length - 1].i]! >= level) above.pop()
+    if (inactive(rows[i])) continue
+    const s = r.date(rows[i].row, 'start'), f = r.date(rows[i].row, 'finish'), days = parseDurationDays(r.text(rows[i].row, 'duration'))
+    for (const p of above) {
+      if (flagged[p.i]) continue
+      if (p.s && p.f ? (s && s < p.s) || (f && f > p.f) : days !== null && p.days !== null && days > p.days * 1.5 && !s && !f) return true
+    }
+    if (deeper[i]) above.push({ i, s, f, days })
+  }
+  return false
 }
 
-/** A row without an ID whose dates are exactly the earliest start and latest finish of the activities below it. */
-function rollsUp(rows: SheetRow[], i: number, r: RowReader): boolean {
+const LOGIC = ['preds', 'succs', 'predDetails', 'succDetails'] as const
+const hasLogic = (x: SheetRow, r: RowReader) => LOGIC.some(f => r.text(x.row, f) !== '')
+
+/** Every word of the logic columns that may be an activity ID, in lower case. */
+function references(rows: SheetRow[], r: RowReader): Set<string> {
+  const refs = new Set<string>()
+  for (const x of rows) for (const f of LOGIC) for (const t of r.text(x.row, f).split(/[^A-Za-z0-9._-]+/)) if (t) { refs.add(t.toLowerCase()); refs.add(t.toLowerCase().replace(/(fs|ss|ff|sf)$/, '')) }
+  return refs
+}
+
+/**
+ * A row whose dates are exactly the earliest start and latest finish of the activities below it. Two activities with
+ * different dates are needed: a single one, or several on the same days, matches by chance unless there is another
+ * sign that the row is a title.
+ */
+function rollsUp(rows: SheetRow[], i: number, r: RowReader, heading: boolean[], otherSign: boolean): boolean {
   const s = r.date(rows[i].row, 'start'), f = r.date(rows[i].row, 'finish')
   if (!s || !f) return false
-  let min = '', max = '', count = 0
+  let min = '', max = ''
+  const spans = new Set<string>()
   for (let j = i + 1; j < Math.min(rows.length, i + 2000); j++) {
-    if (!rows[j].code) { if (count === 1 && min === s && max === f) return true; continue }
+    if (heading[j]) continue
     const a = r.date(rows[j].row, 'start') ?? r.date(rows[j].row, 'finish'), b = r.date(rows[j].row, 'finish') ?? a
     if (!a || !b) continue
     if (a < s || b > f) break
-    count++
+    spans.add(`${a} ${b}`)
     if (!min || a < min) min = a
     if (b > max) max = b
-    if (count >= 2 && min === s && max === f) return true
+    if ((spans.size >= 2 || otherSign) && min === s && max === f) return true
   }
-  return count === 1 && min === s && max === f
+  return false
 }
 
 /** The cell of a Summary column reads yes/no (in some sheets "Summary" is the task's title instead). */

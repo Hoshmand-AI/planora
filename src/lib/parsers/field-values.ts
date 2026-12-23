@@ -4,7 +4,7 @@
 
 import type { Relationship } from '@/lib/db'
 import type { WorkCalendar } from '@/lib/planning/types'
-import { addCalendarDays, isValidDate, workDaysBetween } from '@/lib/planning/calendar'
+import { addCalendarDays, countWorkDaysInclusive, isValidDate, workDaysBetween } from '@/lib/planning/calendar'
 import { isoFromUtcDate, round2, serialToIso } from './types'
 
 export type Cell = string | number | boolean | Date | null
@@ -18,18 +18,30 @@ export function cellText(v: Cell | undefined): string {
 /* ─── numbers ───────────────────────────────────────────── */
 
 /** "2,5" is two and a half: one comma followed by one or two digits. */
-const DECIMAL_COMMA = /^\s*[+-]?\s*\d+,\d{1,2}\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
+const DECIMAL_COMMA = /^\s*[+-]?\s*(?:\d+,\d{1,2}|0,\d+)\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
 /** "1,250" is a thousands separator, unless the rest of the file writes decimals with a comma. */
-const GROUPED = /^\s*[+-]?\s*\d{1,3}(?:,\d{3})+\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
+const GROUPED = /^\s*[+-]?\s*[1-9]\d{0,2}(?:,\d{3})+\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
+/** "1.250" is one and a quarter, unless the file has shown that it writes decimals with a comma. */
+const POINT_GROUPED = /^\s*[+-]?\s*[1-9]\d{0,2}(?:\.\d{3})+\s*(?:%|[a-z]+\.?)?\s*\??\s*$/i
 export const usesDecimalComma = (s: string) => DECIMAL_COMMA.test(s)
 export const looksGrouped = (s: string) => GROUPED.test(s)
+export const looksPointGrouped = (s: string) => POINT_GROUPED.test(s)
+
+/** How a file writes numbers. */
+export interface NumberStyle {
+  /** A single comma is the decimal sign, also before three digits */
+  decimalComma?: boolean
+  /** A point before three digits separates thousands: only when cells of the file prove the decimal comma */
+  pointGroups?: boolean
+}
 
 /** A written number with its separators resolved; null when it is not a number. */
-export function parseNumber(s: string, decimalComma = false): number | null {
+export function parseNumber(s: string, { decimalComma = false, pointGroups = false }: NumberStyle = {}): number | null {
   let t = s.replace(/[\s\u00a0]/g, '')
   if (t.includes(',') && t.includes('.')) t = t.lastIndexOf(',') > t.lastIndexOf('.') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '')
-  else if (t.includes(',')) t = /^[+-]?\d{1,3}(,\d{3})+$/.test(t) && !(decimalComma && /^[^,]*,\d{3}$/.test(t)) ? t.replace(/,/g, '') : t.replace(',', '.')
-  else if (decimalComma && /^[+-]?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '')
+  else if (t.includes(',')) t = /^[+-]?[1-9]\d{0,2}(,\d{3})+$/.test(t) && !(decimalComma && /^[^,]*,\d{3}$/.test(t)) ? t.replace(/,/g, '') : t.replace(',', '.')
+  // "0.125" is never a grouped number; "1.234.567" can be nothing else.
+  else if ((pointGroups && /^[+-]?[1-9]\d{0,2}\.\d{3}$/.test(t)) || (decimalComma && /^[+-]?[1-9]\d{0,2}(\.\d{3}){2,}$/.test(t))) t = t.replace(/\./g, '')
   return /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(t) ? parseFloat(t) : null
 }
 
@@ -55,6 +67,12 @@ export function elapsedToWorkDays(calendarDays: number, workDaysPerWeek = 5): nu
   return Math.sign(exact) * Math.max(1, Math.round(Math.abs(exact)))
 }
 
+/** Calendar days of a duration as work days: those counted from its start when that is known, else the week's share. */
+export function calendarSpanWorkDays(calendarDays: number, start: string | null, cal: WorkCalendar): number {
+  if (!isValidDate(start) || !Number.isInteger(calendarDays) || calendarDays < 1 || calendarDays > 20000) return elapsedToWorkDays(calendarDays, cal.workDays.length)
+  return Math.max(1, countWorkDaysInclusive(start, addCalendarDays(start, calendarDays - 1), cal))
+}
+
 export interface DurationValue {
   days: number
   /** Unit as written, '' when the number stood alone */
@@ -64,7 +82,7 @@ export interface DurationValue {
 }
 
 /** Reads "10d", "10", "80h" (8-hour days), "2w", "1,5 days", "10d 4h", "28 edays". null if blank or unreadable. */
-export function readDuration(v: Cell | undefined, opts: { decimalComma?: boolean; workDaysPerWeek?: number } = {}): DurationValue | null {
+export function readDuration(v: Cell | undefined, opts: NumberStyle & { workDaysPerWeek?: number } = {}): DurationValue | null {
   if (v === null || v === undefined || v instanceof Date || typeof v === 'boolean') return null
   if (typeof v === 'number') return isFinite(v) ? { days: v, unit: '' } : null
   const s = v.toLowerCase().replace(/\?/g, '').replace(/[\s\u00a0]+/g, ' ').trim()
@@ -76,7 +94,7 @@ export function readDuration(v: Cell | undefined, opts: { decimalComma?: boolean
   }
   const m = s.match(/^([+-]? ?[\d.,][\d.,]*) ?(calendar |cal\.? |work |working )?([a-z]*)\.?$/)
   if (!m) return null
-  const n = parseNumber(m[1], opts.decimalComma)
+  const n = parseNumber(m[1], opts)
   if (n === null) return null
   const unit = m[3]
   const elapsed = m[2]?.startsWith('cal') && /^(d|days?)$/.test(unit) ? 1 : ELAPSED_UNITS[unit]
@@ -86,7 +104,7 @@ export function readDuration(v: Cell | undefined, opts: { decimalComma?: boolean
 }
 
 /** "10d" / "10" / "80h" (8h days) / "2w" / "1.5 days" / "-3d" → work days. null if unparseable/blank. */
-export function parseDurationDays(v: Cell | undefined, opts: { decimalComma?: boolean; workDaysPerWeek?: number } = {}): number | null {
+export function parseDurationDays(v: Cell | undefined, opts: NumberStyle & { workDaysPerWeek?: number } = {}): number | null {
   return readDuration(v, opts)?.days ?? null
 }
 
@@ -160,8 +178,8 @@ export function isBlankDate(v: Cell | undefined): boolean {
   return !s || /^(n\/?a|[-\u2013\u2014]+|none|nil|null)$/i.test(s)
 }
 
-/** One row's dates, for deciding the file's day/month order. */
-export interface DateSample { texts: (Cell | undefined)[]; start?: Cell; finish?: Cell; days?: number | null }
+/** One row's dates, for deciding the file's day/month order. `days` is the duration in work days, its unit applied. */
+export interface DateSample { texts: (Cell | undefined)[]; start?: Cell; finish?: Cell; days?: number | null; /** The date stands above the table, not in a row of it */ title?: boolean }
 
 export interface DateReading {
   style: DateStyle
@@ -181,18 +199,19 @@ export function weekdaysInclusive(a: string, b: string): number {
 
 /**
  * Decides, once for the file, whether all-number dates are month/day or day/month: a first number above 12 can
- * only be a day. When every date could be either, the reading whose finishes follow the starts and whose spans
- * match the durations wins, and month/day is kept when that does not decide.
+ * only be a day. When every date could be either, month/day is kept unless the rows clearly read better as day/month
+ * (finishes after starts, spans that match the durations) and the durations then agree with the dates.
  */
 export function readDateStyle(samples: DateSample[]): DateReading {
-  let firstBig = '', secondBig = '', any = '', dotAny = '', dotFirstBig = false, dotSecondBig = false
+  let firstBig = '', secondBig = '', any = '', anyTitle = '', dotAny = '', dotFirstBig = false, dotSecondBig = false
   for (const s of samples) {
     for (const v of s.texts) {
       if (typeof v !== 'string') continue
       const n = numericDate(v)
       if (!n || (n.first > 12 && n.second > 12)) continue
       if (n.dots) { dotAny ||= v.trim(); dotFirstBig ||= n.first > 12; dotSecondBig ||= n.second > 12; continue }
-      any ||= v.trim()
+      if (s.title) anyTitle ||= v.trim()
+      else any ||= v.trim()
       if (n.first > 12) firstBig ||= v.trim()
       if (n.second > 12) secondBig ||= v.trim()
     }
@@ -207,10 +226,15 @@ export function readDateStyle(samples: DateSample[]): DateReading {
   } else if (firstBig && secondBig) {
     notes.push(`This file mixes day/month and month/day dates (${firstBig} and ${secondBig}). They were read as month/day/year; check every date, and save them as real dates or yyyy-mm-dd.`)
   } else if (any && !secondBig) {
-    const mdy = fit(samples, { order: 'mdy', dots }), dmy = fit(samples, { order: 'dmy', dots })
-    if (dmy > mdy) order = 'dmy'
-    const why = dmy === mdy ? 'nothing in the file shows which it is' : 'that order fits the durations and finish dates'
+    const fits = samples.map(s => [fit(s, { order: 'mdy', dots }), fit(s, { order: 'dmy', dots })]).filter((f): f is [number, number] => f[0] !== null && f[1] !== null)
+    const us = fits.filter(([m, d]) => m > d).length, eu = fits.filter(([m, d]) => d > m).length
+    if (eu >= Math.max(1, fits.length * 0.1) && eu >= us * 2 && !durationsDisagree(samples, { order: 'dmy', dots })) order = 'dmy'
+    const why = us === eu ? 'nothing in the file shows which it is' : order === 'dmy' || us > eu ? 'that order fits the durations and finish dates' : 'the durations and finish dates do not clearly show another order'
     notes.push(`Every date could be month/day or day/month; they were read as ${order === 'dmy' ? 'day/month/year' : 'month/day/year'} (${shown(any, { order, dots })}), because ${why}. Check a date you know.`)
+  }
+  else if (anyTitle && !secondBig) {
+    const iso = parseDateCell(anyTitle, { order, dots }), other = parseDateCell(anyTitle, { order: 'dmy', dots })
+    if (iso !== other) notes.push(`The date above the table, ${shown(anyTitle, { order, dots })}, was read as month/day/year. Check it.`)
   }
   if (dotAny) notes.push(`Dates with dots were read as ${dots === 'dmy' ? 'day.month.year' : 'month.day.year'} (${shown(dotAny, { order, dots })}).`)
   return { style: { order, dots }, note: notes.length ? notes.join(' ') : null }
@@ -218,43 +242,84 @@ export function readDateStyle(samples: DateSample[]): DateReading {
 
 const longDate = (iso: string) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 
-/** How well an order explains the rows: a finish on or after its start, and a span close to the duration. */
-function fit(samples: DateSample[], style: DateStyle): number {
-  let score = 0
+/** How well an order explains one row: a finish on or after its start, and a span close to the duration. Null without text dates. */
+function fit(s: DateSample, style: DateStyle): number | null {
+  if (typeof s.start !== 'string' && typeof s.finish !== 'string') return null
+  const a = parseDateCell(s.start, style), b = parseDateCell(s.finish, style)
+  if (!a || !b) return null
+  if (b < a) return -2
+  if (s.days == null || !(s.days >= 0)) return 1
+  const { work, all } = spanOf(a, b)
+  return Math.min(Math.abs(work - s.days), Math.abs(all - s.days)) <= Math.max(2, s.days * 0.25) ? 4 : 1
+}
+
+const spanOf = (a: string, b: string) => ({ work: weekdaysInclusive(a, b), all: Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000) + 1 })
+
+/** A duration far from the days between its dates (wrong unit, or dates in the wrong order). */
+export const farFromSpan = (days: number, work: number, all: number) => Math.min(Math.abs(work - days), Math.abs(all - days)) > Math.max(2, 0.5 * Math.min(work, days))
+/** Enough rows are off to doubt how the file was read. */
+export const manyOff = (off: number, of: number) => off >= 2 && off >= of / 3
+
+/** The check the reader makes after reading (durations against the file's own dates), made before choosing an order. */
+function durationsDisagree(samples: DateSample[], style: DateStyle): boolean {
+  let off = 0, of = 0
   for (const s of samples) {
-    if (typeof s.start !== 'string' && typeof s.finish !== 'string') continue
     const a = parseDateCell(s.start, style), b = parseDateCell(s.finish, style)
-    if (!a || !b) continue
-    if (b < a) { score -= 2; continue }
-    score += 1
-    if (s.days == null || !(s.days >= 0)) continue
-    const work = weekdaysInclusive(a, b), all = Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000) + 1
-    const off = Math.min(Math.abs(work - s.days), Math.abs(all - s.days))
-    if (off <= Math.max(2, s.days * 0.25)) score += 3
+    if (!s.days || !a || !b || b < a) continue
+    const { work, all } = spanOf(a, b)
+    of++
+    if (farFromSpan(s.days, work, all)) off++
   }
-  return score
+  return manyOff(off, of)
 }
 
 /* ─── data date ─────────────────────────────────────────── */
 
-const DATA_DATE_LABEL = /\b(data\s*date|status\s*date|progress\s*date|cut-?\s*off\s*date|(?:updated?|progress|status|schedule)?\s*as\s+of(?:\s+date)?)\b\s*[:=\u2013-]?\s*/i
+const DATA_DATE_LABEL = /\b(data\s*date|status\s*date|progress\s*date|cut-?\s*off\s*date|(?:updated?|progress|status|schedule)?\s*as\s+of(?:\s+date)?)\b\s*[:=\u2013-]?\s*/gi
+/** Another date than this update's: "Previous Data Date", "Baseline Data Date", "Contract as of". */
+const OTHER_DATE = /\b(?:previous|prev\.?|prior|last|baseline|bl\d*|original|contract|next|old)(?:\s+(?:period|month|updated?|schedule|project|revision|contract))*$/i
+const DATE_TEXT = /^(?:[a-z]{3,9}\.?,?\s+)?(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}[-\s][a-z]{3,9}\.?[-\s,]+\d{2,4}|[a-z]{3,9}\.?\s+\d{1,2},?\s+\d{2,4})(?!\d)/i
 
-/** A labelled data date in the title rows ("Data Date: 16-Mar-26", or the label with the date in the next cell). */
-export function findDataDate(rows: (Cell | undefined)[][]): { label: string; value: Cell } | null {
-  let weak: { label: string; value: Cell } | null = null
+export interface StatedDate { label: string; value: Cell }
+
+/**
+ * Every date labelled as the data date in the title rows ("Data Date: 16-Mar-26", or the label with the date in a cell
+ * to its right). "As of" counts only on its own or after a word for the schedule or its update, and only when no
+ * data date is named.
+ */
+export function findDataDates(rows: (Cell | undefined)[][]): StatedDate[] {
+  const named: StatedDate[] = [], asOf: StatedDate[] = []
   for (const row of rows) {
     for (let c = 0; c < row.length; c++) {
       const t = cellText(row[c])
       if (!t || t.length > 200 || row[c] instanceof Date) continue
-      const m = DATA_DATE_LABEL.exec(t)
-      if (!m) continue
-      const rest = t.slice(m.index + m[0].length).trim()
-      let value: Cell = rest || null
-      for (let k = c + 1; !rest && value === null && k < Math.min(row.length, c + 6); k++) if (cellText(row[k]) && cellText(row[k]) !== t) value = row[k] ?? null
-      if (value === null) continue
-      const found = { label: m[1].replace(/\s+/g, ' '), value }
-      if (/as\s+of$/i.test(m[1])) { if (/\d/.test(cellText(value))) weak ??= found } else return found
+      const labels = [...t.matchAll(DATA_DATE_LABEL)]
+      labels.forEach((m, i) => {
+        const before = t.slice(i ? labels[i - 1].index + labels[i - 1][0].length : 0, m.index).trim()
+        const weak = /as\s+of(?:\s+date)?$/i.test(m[1])
+        if (weak) {
+          const words = `${before} ${m[1].replace(/as\s+of.*$/i, '')}`.replace(/\blast(?=\s+(?:up)?dated?\b)/i, '').trim()
+          if (OTHER_DATE.test(words.trim()) || (/[a-z]/i.test(words) && !/\b(schedules?|updated?|status|progress)\b/i.test(words))) return
+        } else if (OTHER_DATE.test(before)) return
+        const rest = t.slice(m.index + m[0].length, labels[i + 1]?.index).trim()
+        let value: Cell = rest ? DATE_TEXT.exec(rest)?.[0] ?? rest : null
+        for (let k = c + 1; !rest && value === null && k < Math.min(row.length, c + 6); k++) {
+          const next = cellText(row[k])
+          if (!next || next === t) continue
+          if (!(row[k] instanceof Date) && next.search(DATA_DATE_LABEL) >= 0) break
+          value = row[k] ?? null
+        }
+        if (value === null || (weak && !/\d/.test(cellText(value)))) return
+        ;(weak ? asOf : named).push({ label: m[1].replace(/\s+/g, ' ').trim(), value })
+      })
     }
   }
-  return weak
+  return named.length ? named : asOf
+}
+
+/** The data date among those stated: the one they agree on, or none with the dates that differ. */
+export function agreedDataDate(found: StatedDate[], read: (v: Cell) => string | null): { date: string | null; from: StatedDate | null; differ: string[] } {
+  const dated = found.map(from => ({ from, date: read(from.value) })).filter((d): d is { from: StatedDate; date: string } => !!d.date)
+  const distinct = [...new Set(dated.map(d => d.date))]
+  return distinct.length === 1 ? { date: distinct[0], from: dated[0].from, differ: [] } : { date: null, from: null, differ: distinct }
 }

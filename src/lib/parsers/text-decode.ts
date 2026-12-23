@@ -2,6 +2,7 @@
 // Kept free of the parsers so each of them (and the cost reader) can use it.
 
 import { decodeCp1252 } from './xer-codec'
+import { zipEntries } from './zip-directory'
 
 /** NUL characters and broken surrogate halves: PostgreSQL refuses both inside JSON, so no parsed text may carry them. */
 const UNSTORABLE = /\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
@@ -42,9 +43,13 @@ export function sniffFile(data: Buffer): FileKind {
   if (!data.length) return 'empty'
   if (data.length >= 4 && data.readUInt32BE(0) === 0xd0cf11e0) return 'ole'
   if (data.length >= 4 && data[0] === 0x50 && data[1] === 0x4b && (data[2] === 3 || data[2] === 5 || data[2] === 7)) {
-    if (data.includes('xl/workbook.xml')) return 'xlsx'
-    if (data.includes('word/document.xml')) return 'docx'
-    if (data.includes('ppt/slides/') || data.includes('ppt/presentation.xml')) return 'pptx'
+    // By the names in the ZIP directory: a Word file can hold a whole workbook uncompressed among its bytes. Only a
+    // damaged ZIP without a directory is searched as bytes, so that it still gets the message for its type.
+    const names = zipEntries(data)?.map(e => e.name)
+    const has = (part: string) => (names ? names.some(n => (part.endsWith('/') ? n.startsWith(part) : n === part)) : data.includes(part))
+    if (has('word/document.xml')) return 'docx'
+    if (has('ppt/slides/') || has('ppt/presentation.xml')) return 'pptx'
+    if (has('xl/workbook.xml')) return 'xlsx'
     return 'zip'
   }
   if (data.subarray(0, 1024).includes('%PDF-')) return 'pdf'

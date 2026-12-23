@@ -11,9 +11,10 @@ import { spreadsheetResourceData } from './resources'
 import { isCostColumn } from './costs'
 import { ExceptionCollector } from './exceptions'
 import { decodeText, storableText } from './text-decode'
+import { zipEntries } from './zip-directory'
 import {
-  cellText, elapsedLagDays, elapsedToWorkDays, findDataDate, isBlankDate, looksGrouped, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
-  usesDecimalComma, weekdaysInclusive, type Cell, type DateSample,
+  agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, farFromSpan, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, manyOff, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
+  usesDecimalComma, weekdaysInclusive, type Cell, type DateSample, type NumberStyle,
 } from './field-values'
 import { detectHeader, matchHeader, normHeader, unitNear, UNIT_DAYS, UNIT_NAME, type ColumnUnit, type Field, type HeaderInfo } from './sheet-header'
 import { arrangeRows, isYesNo, type SheetRow } from './sheet-rows'
@@ -118,8 +119,8 @@ interface PredRef {
   unreadable?: boolean
 }
 
-/** Candidate interpretations of one predecessor token, most specific first. */
-export function predCandidates(token: string): PredRef[] {
+/** Candidate interpretations of one predecessor token, most specific first; `numbers` is how the file writes numbers. */
+export function predCandidates(token: string, numbers: NumberStyle = {}): PredRef[] {
   const t = token.trim()
   if (!t) return []
   // A predecessor reference is short; a huge cell is taken as written (and never run through the patterns below).
@@ -128,8 +129,8 @@ export function predCandidates(token: string): PredRef[] {
   const T = (s: string) => s.toUpperCase() as Relationship['type']
   const link = (ref: string, type: Relationship['type'], num: string, unit: string): PredRef => {
     const n = num.replace(/\s/g, ''), u = unit.toLowerCase().replace(/\s/g, '')
-    if (u === '%' || u === 'e%') return { ref, type, lag: 0, percent: parseNumber(n, true) ?? 0, ...(u === 'e%' ? { elapsedPercent: true } : {}) }
-    const d = readDuration(`${n}${u}`, { decimalComma: true })
+    if (u === '%' || u === 'e%') return { ref, type, lag: 0, percent: parseNumber(n, numbers) ?? 0, ...(u === 'e%' ? { elapsedPercent: true } : {}) }
+    const d = readDuration(`${n}${u}`, numbers)
     return { ref, type, lag: d?.days ?? 0, ...(d?.elapsedDays !== undefined ? { elapsedDays: d.elapsedDays } : {}), ...(d ? {} : { unreadable: true }) }
   }
   const UNIT = '([a-z]*|e?\\s*%)'
@@ -205,26 +206,11 @@ export const MAX_WORKBOOK_XML_BYTES = 200 * 1024 * 1024
  * unpacking anything; null when the directory cannot be read (the loader then reports the file).
  */
 export function workbookXmlBytes(buffer: Buffer): number | null {
-  const EOCD = 0x06054b50, ENTRY = 0x02014b50
-  let end = -1
-  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 22 - 65535); i--) if (buffer.readUInt32LE(i) === EOCD) { end = i; break }
-  if (end < 0) return null
-  const count = buffer.readUInt16LE(end + 10)
-  let at = buffer.readUInt32LE(end + 16)
-  let total = 0
-  for (let n = 0; n < count; n++) {
-    if (at + 46 > buffer.length || buffer.readUInt32LE(at) !== ENTRY) return null
-    const size = buffer.readUInt32LE(at + 24)
-    const nameLen = buffer.readUInt16LE(at + 28), extraLen = buffer.readUInt16LE(at + 30), commentLen = buffer.readUInt16LE(at + 32)
-    const name = buffer.toString('latin1', at + 46, at + 46 + nameLen).toLowerCase()
-    // 0xFFFFFFFF marks a ZIP64 entry: over 4 GB, far beyond the limit.
-    if (/^xl\/(worksheets\/[^/]+\.xml|sharedstrings\.xml)$/.test(name)) total += size === 0xffffffff ? Number.MAX_SAFE_INTEGER / 4 : size
-    at += 46 + nameLen + extraLen + commentLen
-  }
-  return total
+  // 0xFFFFFFFF marks a ZIP64 entry: over 4 GB, far beyond the limit.
+  return zipEntries(buffer)?.reduce((total, e) => total + (/^xl\/(worksheets\/[^/]+\.xml|sharedstrings\.xml)$/.test(e.name) ? (e.size === 0xffffffff ? Number.MAX_SAFE_INTEGER / 4 : e.size) : 0), 0) ?? null
 }
 
-interface LoadedSheet { name: string; grid: Cell[][]; cut?: { rows: number; cols: number }; /** A CSV separated by semicolons (written where the comma is the decimal sign) */ semicolons?: boolean; /** Cells with an error (#REF!) or a formula that was never calculated: they hold no value */ noValue?: { col: number; row: number; what: string }[] }
+interface LoadedSheet { name: string; grid: Cell[][]; hidden?: boolean; /** Rows whose first filled cell is bold */ bold?: Set<Cell[]>; cut?: { rows: number; cols: number }; /** A CSV separated by semicolons (written where the comma is the decimal sign) */ semicolons?: boolean; /** Cells with an error (#REF!) or a formula that was never calculated: they hold no value */ noValue?: { col: number; row: number; what: string }[] }
 
 async function loadSheets(buffer: Buffer, isCsv: boolean): Promise<LoadedSheet[]> {
   if (isCsv) {
@@ -244,6 +230,7 @@ async function loadSheets(buffer: Buffer, isCsv: boolean): Promise<LoadedSheet[]
   wb.eachSheet(ws => {
     const grid: Cell[][] = []
     const noValue: NonNullable<LoadedSheet['noValue']> = []
+    const bold = new Set<Cell[]>()
     const rows = Math.min(ws.rowCount, MAX_SHEET_ROWS)
     const cols = Math.min(ws.columnCount, MAX_SHEET_COLS)
     for (let r = 1; r <= rows; r++) {
@@ -256,9 +243,11 @@ async function loadSheets(buffer: Buffer, isCsv: boolean): Promise<LoadedSheet[]
         if (cell === null && v && typeof v === 'object') noValue.push({ col: c - 1, row: r, what: errorIn(v) })
       }
       grid.push(out)
+      const first = out.findIndex(v => cellText(v) !== '')
+      if (first >= 0 && row.getCell(first + 1).font?.bold) bold.add(out)
     }
     const cut = ws.rowCount > rows || ws.columnCount > cols ? { rows: ws.rowCount - rows, cols: ws.columnCount - cols } : undefined
-    sheets.push({ name: ws.name, grid, noValue, ...(cut ? { cut } : {}) })
+    sheets.push({ name: ws.name, grid, noValue, bold, hidden: ws.state === 'hidden' || ws.state === 'veryHidden', ...(cut ? { cut } : {}) })
   })
   return sheets
 }
@@ -344,9 +333,9 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 const listed = (items: string[], max = 5) => `${items.slice(0, max).join(', ')}${items.length > max ? ', …' : ''}`
 
 /** Activity-like rows of a table (an ID or name with a date or a duration), and how much of a schedule its columns are. */
-function weigh(t: SheetTable): { rows: number; keys: Set<string>; score: number } {
+function weigh(t: SheetTable): { rows: number; keys: Set<string>; names: Set<string>; score: number } {
   const at = (row: Cell[], f: Field) => (t.h.fields.has(f) ? row[t.h.fields.get(f)!] ?? null : null)
-  const keys = new Set<string>()
+  const keys = new Set<string>(), names = new Set<string>()
   let rows = 0
   for (const row of t.x.grid.slice(t.h.row + 1)) {
     const key = cellText(at(row, 'code')) || cellText(at(row, 'name'))
@@ -354,10 +343,29 @@ function weigh(t: SheetTable): { rows: number; keys: Set<string>; score: number 
     if (parseDurationDays(at(row, 'duration')) === null && !(['start', 'finish'] as const).some(f => parseDateCell(at(row, f)) || parseDateCell(at(row, f), { order: 'dmy', dots: 'dmy' }))) continue
     rows++
     keys.add(key.toLowerCase())
+    names.add(cellText(at(row, 'name')).toLowerCase())
   }
   const core = (['code', 'name', 'duration', 'start', 'finish'] as Field[]).filter(f => t.h.fields.has(f)).length + (t.h.fields.has('preds') || t.h.fields.has('predDetails') ? 1 : 0)
   // A sheet of assignments repeats the activity IDs and has no activity names.
-  return { rows, keys, score: keys.size * core * (t.h.fields.has('name') ? 1 : 0.25) }
+  return { rows, keys, names, score: keys.size * core * (t.h.fields.has('name') ? 1 : 0.25) }
+}
+
+/** Sheets kept for comparison or out of use, by their name. */
+const OLD_SHEET = /\b(baselines?|bl\d*|old|previous|prior|archived?|superseded|obsolete|backup)\b/i
+
+/**
+ * The sheet that is the schedule: the first one, unless it is plainly something else (a short list of milestones, an
+ * assignment table) next to a much larger schedule. A longer sheet alone proves nothing: a baseline or an earlier
+ * update still lists the activities deleted since. Hidden sheets are read only when no visible one has activities;
+ * sheets named as a baseline or an old copy come after the others.
+ */
+function pickSheet(candidates: SheetTable[], scoreOf: (c: SheetTable) => number): SheetTable | undefined {
+  const open = candidates.filter(c => !c.x.hidden && scoreOf(c) > 0)
+  const pool = open.length ? open : candidates
+  const firstLarge = (list: SheetTable[]) => { const most = Math.max(...list.map(scoreOf)); return list.find(c => scoreOf(c) >= most * 0.5) }
+  const old = pool.filter(c => OLD_SHEET.test(c.x.name.replace(/_/g, ' '))), live = pool.filter(c => !old.includes(c))
+  const a = firstLarge(live), b = firstLarge(old)
+  return a && b ? (scoreOf(a) >= scoreOf(b) * 0.2 ? a : b) : a ?? b
 }
 
 export async function parseSpreadsheet(buffer: Buffer, fileName: string, scheduleId: string): Promise<ParsedSchedule> {
@@ -372,20 +380,20 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   // Relationship Type and Lag columns). Reading only the activity sheet dropped every relationship.
   const relAll = isCsv ? [] : sheets.map(x => ({ x, rows: readRelationshipSheet(x) })).filter((r): r is { x: LoadedSheet; rows: RelRow[] } => !!r.rows && r.rows.length > 0)
   const candidates = sheets.map(x => ({ x, h: detectHeader(x.grid) })).filter((c): c is SheetTable => !!c.h && !relAll.some(r => r.x === c.x))
-  // The sheet with the most schedule in it, not the first that looks like a table (a short "Milestones" sheet often
-  // comes first). With a relationship sheet, the activity sheet is the one whose activity IDs it refers to (a
-  // workbook can also carry an MS Project sheet numbered by row, as RunF9's own export does).
+  // With a relationship sheet, the activity sheet is the one whose activity IDs it refers to (a workbook can also
+  // carry an MS Project sheet numbered by row, as RunF9's own export does).
   const weights = new Map(candidates.map(c => [c, candidates.length > 1 ? weigh(c) : null]))
-  let pick = candidates[0]
-  for (const c of candidates) if ((weights.get(c)?.score ?? 0) > (weights.get(pick)?.score ?? 0)) pick = c
+  let pick = candidates.length > 1 ? pickSheet(candidates, c => weights.get(c)!.score)! : candidates[0]
   if (relAll.length && candidates.length > 1) {
     const refs = new Set(relAll.flatMap(r => r.rows.flatMap(x => [x.pred.toLowerCase(), x.succ.toLowerCase()])))
     const cover = (c: SheetTable) => {
       const col = c.h.fields.get('code')
       return col === undefined ? 0 : c.x.grid.slice(c.h.row + 1).filter(r => refs.has(cellText(r[col] ?? null).toLowerCase())).length
     }
-    const most = Math.max(...candidates.map(cover))
-    if (most > 0) pick = candidates.find(c => cover(c) === most)!
+    const visible = candidates.filter(c => !c.x.hidden && cover(c) > 0), pool = visible.length ? visible : candidates
+    const most = Math.max(...pool.map(cover))
+    // The sheet chosen above stays when the links fit it about as well as any other.
+    if (most > 0 && !(pool.includes(pick) && cover(pick) >= most * 0.8)) pick = pool.find(c => cover(c) === most)!
   }
   if (!pick) {
     throw new Error('No schedule table found: expected a header row (within the first 15 rows) with columns such as "Activity ID", "Activity Name", "Duration", "Start", "Finish"')
@@ -396,12 +404,20 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   if (!isCsv && sheets.length > 1) {
     const read = [sheet.name, ...relSheets.map(r => r.x.name)]
     warn(2, `Read worksheet${read.length > 1 ? 's' : ''} ${read.map(n => `"${n}"`).join(' and ')} (workbook has ${sheets.length} sheets)`)
+    const mine = weights.get(pick)
+    // The same schedule numbered by row for MS Project (as in RunF9's own import workbook): nothing is lost with it.
+    const twin = (c: SheetTable) => {
+      const w = weights.get(c)
+      const rowNumbered = (k: Set<string>) => k.size > 0 && [...k].every(x => /^\d+$/.test(x))
+      return !!mine && !!w && w.rows > 0 && c.h.fields.has('code') && w.rows === mine.rows && rowNumbered(w.keys) && !rowNumbered(mine.keys) && [...w.names].every(n => mine.names.has(n))
+    }
+    const twins = candidates.filter(c => c !== pick && twin(c))
+    for (const c of twins) ex.add({ severity: 'info', entity: 'other', field: `Worksheet "${c.x.name}"`, disposition: 'dropped', message: `The sheet lists the same activities as "${sheet.name}", numbered by row; it was not needed` })
     // P6's USERDATA sheet holds only the exporter's layout settings.
-    const others = sheets.filter(x => x !== sheet && !relSheets.some(r => r.x === x) && !/^userdata$/i.test(x.name.trim()) && x.grid.some(r => r.some(c => cellText(c) !== '')))
+    const others = sheets.filter(x => x !== sheet && !twins.some(c => c.x === x) && !relSheets.some(r => r.x === x) && !/^userdata$/i.test(x.name.trim()) && x.grid.some(r => r.some(c => cellText(c) !== '')))
     if (others.length) ex.add({ severity: 'warning', entity: 'other', field: 'Worksheets', disposition: 'dropped', count: others.length, examples: others.map(x => x.name), message: `Only worksheet${read.length > 1 ? 's' : ''} ${read.map(n => `"${n}"`).join(' and ')} ${read.length > 1 ? 'were' : 'was'} read; the other sheets were not imported` })
     // Sheets that hold activities too: how many rows were left out, and what they look like.
-    const mine = weights.get(pick)
-    const unread = candidates.filter(c => c !== pick && (weights.get(c)?.rows ?? 0) > 0)
+    const unread = candidates.filter(c => c !== pick && !twins.includes(c) && (weights.get(c)?.rows ?? 0) > 0)
     if (mine && unread.length) {
       const fieldsOf = (h: HeaderInfo) => [...h.fields.keys()].sort().join()
       const share = (c: SheetTable) => { const k = weights.get(c)!.keys; return [...k].filter(x => mine.keys.has(x)).length / k.size }
@@ -482,16 +498,55 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const timeFields = (['duration', 'remaining', 'totalFloat', 'freeFloat'] as Field[]).filter(f => F.has(f))
   const numberTexts = dataRows.flatMap(r => [...timeFields, 'pct' as Field].map(f => ({ r, v: get(r, f) }))).filter((c): c is { r: Cell[]; v: string } => typeof c.v === 'string')
   const commas = numberTexts.filter(c => usesDecimalComma(c.v))
+  // A semicolon file has a decimal comma, but only a cell that uses one shows that points separate thousands.
   const decimalComma = commas.length > 0 || !!sheet.semicolons
+  const numbers: NumberStyle = { decimalComma, pointGroups: commas.length > 0 }
   if (commas.length) ex.add({ severity: 'warning', entity: 'activity', field: 'Decimal comma', disposition: 'converted', count: commas.length, examples: commas.map(c => `${txt(c.r, 'code') || txt(c.r, 'name')} (${c.v.trim()})`), message: 'A comma before one or two digits was read as a decimal sign (2,5 = 2.5)' })
   const grouped = decimalComma ? numberTexts.filter(c => looksGrouped(c.v)) : []
   if (grouped.length) {
-    warn(0, `Numbers such as ${grouped[0].v.trim()} were read with a decimal comma (${parseNumber(grouped[0].v.replace(/[^\d.,+-]/g, ''), true)}), like the rest of this file. Check them if the comma is a thousands separator.`)
+    warn(0, `Numbers such as ${grouped[0].v.trim()} were read with a decimal comma (${parseNumber(grouped[0].v.replace(/[^\d.,+-]/g, ''), numbers)}), like the rest of this file. Check them if the comma is a thousands separator.`)
     ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Decimal comma or thousands', disposition: 'converted', count: grouped.length, examples: grouped.map(c => `${txt(c.r, 'code') || txt(c.r, 'name')} (${c.v.trim()})`), message: 'A comma before three digits was read as a decimal sign, because the rest of the file uses one' })
   }
-  const titleDate = findDataDate(sheet.grid.slice(0, header.top))
-  const samples: DateSample[] = dataRows.map(r => ({ texts: DATE_FIELDS.map(([f]) => get(r, f)), start: get(r, 'start'), finish: get(r, 'finish'), days: parseDurationDays(get(r, 'duration'), { decimalComma }) }))
-  samples.push({ texts: [titleDate?.value, ...dataRows.map(r => get(r, 'dataDate'))] })
+  const LAG_POINT = /(?:FS|SS|FF|SF)[\s:]*[+-]?\s*[1-9]\d{0,2}\.\d{3}(?!\d)|[+-]\s*[1-9]\d{0,2}\.\d{3}(?!\d)/i
+  const lagTexts = numbers.pointGroups ? dataRows.flatMap(r => (['preds', 'succs', 'predDetails', 'succDetails'] as Field[]).map(f => ({ r, v: txt(r, f) }))).filter(c => LAG_POINT.test(c.v)) : []
+  const pointed = numbers.pointGroups ? [...numberTexts.filter(c => looksPointGrouped(c.v)), ...lagTexts] : []
+  if (pointed.length) {
+    warn(0, `Numbers such as ${pointed[0].v.trim()} were read with the point as a thousands separator (1.250 = 1250), because this file writes decimals with a comma. Check them.`)
+    ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Point as thousands', disposition: 'converted', count: pointed.length, examples: pointed.map(c => `${txt(c.r, 'code') || txt(c.r, 'name')} (${c.v.trim()})`), message: 'A point before three digits was read as a thousands separator, because the rest of the file uses a decimal comma' })
+  }
+
+  /* units: a bare number under an hours, weeks or months title is in that unit; a value with its own unit keeps it */
+  const units = new Map<Field, ColumnUnit>()
+  for (const f of timeFields) {
+    const u = unitNear(sheet.grid, header.row, F.get(f)!)
+    const title = cellText(sheet.grid[header.row][F.get(f)!] ?? null)
+    if (u.unit) units.set(f, u.unit)
+    else if (u.unknown) {
+      warn(0, `The unit in the title "${title}" is not one RunF9 knows, so its numbers were read as work days.`)
+      ex.add({ severity: 'warning', entity: 'activity', lead: true, field: `Column "${title}"`, disposition: 'defaulted', count: Math.max(1, dataRows.filter(r => txt(r, f)).length), message: `Unknown unit "${u.unknown}": the numbers were read as work days` })
+    }
+    if (u.unit && u.unit !== 'd') {
+      const bare = dataRows.filter(r => readDuration(get(r, f), numbers)?.unit === '')
+      if (!bare.length) continue
+      const how = u.unit === 'h' ? 'hours were divided by the calendar\'s hours per day' : u.unit === 'cd' ? 'calendar days became the work days they cover from the start date, or the calendar\'s share of a week without one' : `${UNIT_NAME[u.unit]} became work days (${u.unit === 'w' ? '5 a week' : u.unit === 'mo' ? '20 a month' : '480 minutes a day'})`
+      if (u.unit !== 'h') warn(0, `"${title || f}" is in ${UNIT_NAME[u.unit]}: ${how}.`)
+      ex.add({ severity: u.unit === 'h' ? 'info' : 'warning', entity: 'activity', lead: true, field: `Column "${title || f}"`, disposition: 'converted', count: bare.length, examples: bare.map(r => `${txt(r, 'code') || txt(r, 'name')} (${txt(r, f)})`), message: `The column is in ${UNIT_NAME[u.unit]}: ${how}` })
+    }
+  }
+  /** A cell of a duration or float column in work days; calendar days are counted from `start` when it is given. */
+  const days = (v: Cell, f: Field, cal: WorkCalendar, start: string | null = null): number | null => {
+    const d = readDuration(v, { ...numbers, workDaysPerWeek: cal.workDays.length })
+    if (!d) return null
+    if (d.elapsedDays !== undefined) return start ? calendarSpanWorkDays(d.elapsedDays, start, cal) : d.days
+    const u = d.unit === '' ? units.get(f) : undefined
+    if (!u || u === 'd') return d.days
+    return u === 'h' ? round2(d.days / cal.hoursPerDay) : u === 'cd' ? calendarSpanWorkDays(d.days, start, cal) : round2(d.days * UNIT_DAYS[u])
+  }
+
+  const titleDates = findDataDates(sheet.grid.slice(0, header.top))
+  const calNamed = (name: string) => (name ? inferCalendar(name) : DEFAULT_CALENDAR)
+  const samples: DateSample[] = dataRows.map(r => ({ texts: DATE_FIELDS.map(([f]) => get(r, f)), start: get(r, 'start'), finish: get(r, 'finish'), days: days(get(r, 'duration'), 'duration', calNamed(txt(r, 'calendar'))) }))
+  samples.push({ texts: dataRows.map(r => get(r, 'dataDate')) }, { texts: titleDates.map(d => d.value), title: true })
   const { style: dateStyle, note: dateNote } = readDateStyle(samples)
   if (dateNote) {
     warn(0, dateNote)
@@ -518,34 +573,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const parsePct = (v: Cell): number => {
     if (typeof v === 'number') return pctIsFraction ? round2(v * 100) : v
     const s = cellText(v).replace('%', '')
-    const n = parseNumber(s, decimalComma) ?? parseFloat(s)
+    const n = parseNumber(s, numbers) ?? parseFloat(s)
     return isNaN(n) ? 0 : n
-  }
-
-  /* units: a bare number under an hours, weeks or months title is in that unit; a value with its own unit keeps it */
-  const units = new Map<Field, ColumnUnit>()
-  for (const f of timeFields) {
-    const u = unitNear(sheet.grid, header.row, F.get(f)!)
-    const title = cellText(sheet.grid[header.row][F.get(f)!] ?? null)
-    if (u.unit) units.set(f, u.unit)
-    else if (u.unknown) {
-      warn(0, `The unit in the title "${title}" is not one RunF9 knows, so its numbers were read as work days.`)
-      ex.add({ severity: 'warning', entity: 'activity', lead: true, field: `Column "${title}"`, disposition: 'defaulted', count: Math.max(1, dataRows.filter(r => txt(r, f)).length), message: `Unknown unit "${u.unknown}": the numbers were read as work days` })
-    }
-    if (u.unit && u.unit !== 'd') {
-      const bare = dataRows.filter(r => readDuration(get(r, f), { decimalComma })?.unit === '')
-      if (!bare.length) continue
-      const how = u.unit === 'h' ? 'hours were divided by the calendar\'s hours per day' : u.unit === 'cd' ? 'calendar days became work days at the calendar\'s days per week' : `${UNIT_NAME[u.unit]} became work days (${u.unit === 'w' ? '5 a week' : u.unit === 'mo' ? '20 a month' : '480 minutes a day'})`
-      if (u.unit !== 'h') warn(0, `"${title || f}" is in ${UNIT_NAME[u.unit]}: ${how}.`)
-      ex.add({ severity: u.unit === 'h' ? 'info' : 'warning', entity: 'activity', lead: true, field: `Column "${title || f}"`, disposition: 'converted', count: bare.length, examples: bare.map(r => `${txt(r, 'code') || txt(r, 'name')} (${txt(r, f)})`), message: `The column is in ${UNIT_NAME[u.unit]}: ${how}` })
-    }
-  }
-  const days = (v: Cell, f: Field, cal: WorkCalendar): number | null => {
-    const d = readDuration(v, { decimalComma, workDaysPerWeek: cal.workDays.length })
-    if (!d) return null
-    const u = d.unit === '' ? units.get(f) : undefined
-    if (!u || u === 'd') return d.days
-    return u === 'h' ? round2(d.days / cal.hoursPerDay) : u === 'cd' ? elapsedToWorkDays(d.days, cal.workDays.length) : round2(d.days * UNIT_DAYS[u])
   }
 
   /* rows: drop repeated titles and deleted rows, then tell work from the headings above it */
@@ -571,7 +600,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   })
   // A duration that is there but has no value does not make its row a heading.
   const broken = new Set(noValue.filter(c => c.col === F.get('duration')).map(c => sheet.grid[c.row - 1]))
-  const arranged = arrangeRows(rows, { has: f => F.has(f), text: (row, f) => (f === 'duration' && broken.has(row) ? '?' : txt(row, f)), date, filled: (r, f) => !isBlankDate(get(r, f)), raw: get })
+  const arranged = arrangeRows(rows, { has: f => F.has(f), text: (row, f) => (f === 'duration' && broken.has(row) ? '?' : txt(row, f)), date, filled: (r, f) => !isBlankDate(get(r, f)), raw: get, bold: row => !!sheet.bold?.has(row) })
   const byKind = (k: SheetRow['kind']) => rows.filter(r => r.kind === k)
   const label = (r: SheetRow) => r.name || r.code
   const summaries = byKind('summary'), inactive = byKind('inactive'), bands = byKind('band')
@@ -580,11 +609,19 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     warn(2, `${inactive.length} inactive task${inactive.length === 1 ? ' was' : 's were'} left out (MS Project does not schedule inactive tasks): ${listed(inactive.map(label))}`)
     ex.add({ severity: 'warning', entity: 'activity', field: 'Active', disposition: 'dropped', count: inactive.length, examples: inactive.map(label), message: 'Inactive tasks left out (MS Project does not schedule them)' })
   }
-  if (arranged.guessedBands.length) warn(2, `${plural(arranged.guessedBands.length, 'row')} without ${arranged.guessedBands.every(b => !b.name) ? 'a name' : 'an ID'} (${listed(arranged.guessedBands.map(label), 3)}) ${arranged.guessedBands.length === 1 ? 'was' : 'were'} read as group titles, not as work`)
-  if (summaries.length + bands.length) ex.add({ severity: summaries.length || arranged.guessedBands.length ? 'warning' : 'info', entity: 'activity', field: 'Grouping rows', disposition: 'converted', count: summaries.length + bands.length, examples: [...summaries, ...arranged.guessedBands, ...bands].map(label), message: 'Band / summary rows were read as the WBS of the activities below them' })
+  // Nothing marks these rows as titles, only their dates: work may have been taken out, so it ranks with the losses.
+  if (arranged.guessedBands.length) warn(1, `${plural(arranged.guessedBands.length, 'row')} without ${arranged.guessedBands.every(b => !b.name) ? 'a name' : arranged.guessedBands.every(b => !b.code) ? 'an ID' : 'an ID, a name or a duration'} (${listed(arranged.guessedBands.map(label), 3)}) ${arranged.guessedBands.length === 1 ? 'was' : 'were'} read as group titles, not as work, because ${arranged.guessedBands.length === 1 ? 'its dates sum' : 'their dates sum'} up the rows below. Check that no activity is missing.`)
+  if (arranged.guessedBands.length) ex.add({ severity: 'loss', entity: 'activity', field: 'Rows taken as group titles', disposition: 'converted', count: arranged.guessedBands.length, examples: arranged.guessedBands.map(label), message: 'Rows without an ID, a name or a duration whose dates sum up the rows below were read as titles, not imported as activities' })
+  const sure = bands.filter(b => !arranged.guessedBands.includes(b))
+  if (summaries.length + sure.length) ex.add({ severity: summaries.length ? 'warning' : 'info', entity: 'activity', field: 'Grouping rows', disposition: 'converted', count: summaries.length + sure.length, examples: [...summaries, ...sure].map(label), message: 'Band / summary rows were read as the WBS of the activities below them' })
   if (arranged.outlineBroken) {
-    warn(0, `The outline levels are out of order, so this sheet looks sorted or filtered. Summary rows could not be told from work${summaries.length ? ' except where the Summary column marks them' : ' and were imported as activities'}. Export it again unsorted, with all rows shown.`)
+    warn(0, `The outline levels do not fit the rows below them, so this sheet looks sorted or filtered, or the levels are not an outline. Summary rows could not be told from work${summaries.length ? ' except where the Summary column marks them' : ' and were imported as activities'}. Export it again unsorted, with all rows shown.`)
     ex.add({ severity: 'warning', entity: 'activity', lead: true, field: 'Outline Level', disposition: 'dropped', count: rows.length, message: 'Outline levels out of order (sorted or filtered sheet): summary rows could not be recognized from them' })
+  }
+
+  if (arranged.unprovenSummaries.length) {
+    warn(1, `${plural(arranged.unprovenSummaries.length, 'row')} (${listed(arranged.unprovenSummaries.map(label), 3)}) ${arranged.unprovenSummaries.length === 1 ? 'has' : 'have'} deeper rows below but also a duration and logic, and the sheet has no dates to tell a summary from work: imported as activities. If they are summaries, export the Summary column or the dates too.`)
+    ex.add({ severity: 'warning', entity: 'activity', field: 'Outline Level (possible summaries)', disposition: 'converted', count: arranged.unprovenSummaries.length, examples: arranged.unprovenSummaries.map(label), message: 'Rows with deeper rows below them were imported as activities: they have a duration and logic, and no dates show that they are summaries' })
   }
 
   const activities: Activity[] = []
@@ -621,7 +658,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     if (calName && !calendars.has(calName)) calendars.set(calName, inferCalendar(calName))
     const cal = (calName && calendars.get(calName)) || DEFAULT_CALENDAR
     const typeLabel = parseTypeLabel(txt(row, 'type'))
-    let duration = days(durCell, 'duration', cal)
+    let duration = days(durCell, 'duration', cal, start)
     if (duration === null && start && finish) {
       if (!F.has('duration')) { duration = weekdaysInclusive(start, finish); computedDurations++ }
       // A blank or unreadable duration between two different dates is their span, not zero.
@@ -646,7 +683,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
 
     const tf = days(get(row, 'totalFloat'), 'totalFloat', cal)
     const ff = days(get(row, 'freeFloat'), 'freeFloat', cal)
-    const rd = days(get(row, 'remaining'), 'remaining', cal)
+    // Work that has not started has its remaining days ahead of its start; the rest of started work has no known start.
+    const rd = days(get(row, 'remaining'), 'remaining', cal, status === 'not_started' ? start : null)
     const isCritical = F.has('critical')
       ? truthy(get(row, 'critical'))
       : tf !== null && tf <= 0 && status !== 'complete'
@@ -667,9 +705,9 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
       warn(1, `Row ${rowNum}: unrecognized constraint "${cLabel}"`)
       ex.add({ severity: 'loss', entity: 'constraint', field: 'Constraint', disposition: 'dropped', example: `${exId} (${cLabel})`, message: 'Unrecognized constraint type was ignored' })
     }
-    const written = typeof durCell === 'string' ? readDuration(durCell, { decimalComma }) : null
+    const written = typeof durCell === 'string' ? readDuration(durCell, numbers) : null
     if (duration === null && cellText(durCell) !== '') ex.add({ severity: 'warning', entity: 'activity', field: 'Duration', disposition: 'defaulted', example: `${exId} (${cellText(durCell)})`, message: 'Unreadable duration; 0 days used' })
-    else if (written?.elapsedDays !== undefined) ex.add({ severity: 'warning', entity: 'activity', field: 'Duration (elapsed)', disposition: 'converted', example: `${exId} (${cellText(durCell)} = ${duration} work days)`, message: 'Elapsed (calendar) duration converted to work days at the calendar\'s days per week' })
+    else if (written?.elapsedDays !== undefined) ex.add({ severity: 'warning', entity: 'activity', field: 'Duration (elapsed)', disposition: 'converted', example: `${exId} (${cellText(durCell)} = ${duration} work days)`, message: 'Elapsed (calendar) duration converted to the work days it covers from its start, or at the calendar\'s days per week without one' })
     else if (written && written.unit && !/^(d|dy|dys|days?|wds?)$/.test(written.unit)) ex.add({ severity: 'info', entity: 'activity', field: 'Duration', disposition: 'converted', example: `${exId} (${cellText(durCell)})`, message: 'Duration in hours, weeks or months converted to work days (8 h, 5 d, 20 d)' })
     if (duration && start && finish && finish >= start && status !== 'in_progress' && activityType === 'task' && F.has('duration') && cellText(durCell)) {
       spans.push({ id: exId, days: duration, work: countWorkDaysInclusive(start, finish, cal), all: Math.round((Date.parse(finish) - Date.parse(start)) / 86_400_000) + 1 })
@@ -709,7 +747,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     for (const p of x.parents) nodeOf.get(p)?.leaves.push(act)
     if (F.has('resource')) {
       const u = get(row, 'resourceUnits')
-      resourceRows.push({ act, resources: txt(row, 'resource'), units: typeof u === 'string' && decimalComma ? parseNumber(u, true) ?? u : u, hoursPerDay: cal.hoursPerDay })
+      resourceRows.push({ act, resources: txt(row, 'resource'), units: typeof u === 'string' && decimalComma ? parseNumber(u, numbers) ?? u : u, hoursPerDay: cal.hoursPerDay })
     }
   }
 
@@ -719,8 +757,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     for (const [f, v] of unread) ex.add({ severity: 'loss', entity: 'activity', field: f, disposition: 'dropped', count: v.length, examples: v, message: 'The cell holds something that is not a date RunF9 can read; it was left blank' })
   }
   // Durations far from the file's own dates point at a wrong unit (weeks or hours read as days).
-  const off = spans.filter(s => Math.min(Math.abs(s.work - s.days), Math.abs(s.all - s.days)) > Math.max(2, 0.5 * Math.min(s.work, s.days)))
-  if (off.length >= 2 && off.length >= spans.length / 3) {
+  const off = spans.filter(s => farFromSpan(s.days, s.work, s.all))
+  if (manyOff(off.length, spans.length)) {
     const ratios = off.map(s => s.work / s.days).sort((a, b) => a - b)
     const mid = ratios[Math.floor(ratios.length / 2)]
     const hint = mid > 3.5 && mid < 7 ? ' The numbers look like weeks.' : mid > 15 && mid < 30 ? ' The numbers look like months.' : mid > 0.08 && mid < 0.16 ? ' The numbers look like hours.' : ''
@@ -811,7 +849,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     // An activity ID that matches as written wins: "A1000-1" is that activity, not A1000 with a one-day lead.
     const exact = resolve(token)
     if (exact) return { node: exact, cand: { ref: token.trim(), type: 'FS', lag: 0 } }
-    for (const cand of predCandidates(token)) { const node = resolve(cand.ref); if (node) return { node, cand } }
+    for (const cand of predCandidates(token, numbers)) { const node = resolve(cand.ref); if (node) return { node, cand } }
     return null
   }
   const addLinks = (self: Node, list: string, dir: 'pred' | 'succ') => {
@@ -877,9 +915,13 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
 
   /* data date: stated above the table, or in a column that says the same on every row */
   let dataDate: string | null = null
-  if (titleDate) {
-    dataDate = parseDateCell(titleDate.value, dateStyle)
-    if (dataDate) ex.add({ severity: 'info', entity: 'project', lead: true, field: 'Data date', disposition: 'converted', example: `${titleDate.label}: ${cellText(titleDate.value)}`, message: 'The data date was read from the text above the table' })
+  if (titleDates.length) {
+    const stated = agreedDataDate(titleDates, v => parseDateCell(v, dateStyle)), titleDate = stated.from ?? titleDates[0]
+    dataDate = stated.date
+    if (stated.differ.length) {
+      warn(0, `The text above the table gives different data dates (${stated.differ.map(d => fmtDate(d)).join(', ')}), so none was used. Set the data date.`)
+      ex.add({ severity: 'loss', entity: 'project', lead: true, field: 'Data date', disposition: 'dropped', count: stated.differ.length, examples: stated.differ, message: 'The text above the table gives different data dates; none was used' })
+    } else if (dataDate) ex.add({ severity: 'info', entity: 'project', lead: true, field: 'Data date', disposition: 'converted', example: `${titleDate.label}: ${cellText(titleDate.value)}`, message: 'The data date was read from the text above the table' })
     else {
       warn(0, `The data date "${cellText(titleDate.value)}" could not be read.`)
       ex.add({ severity: 'loss', entity: 'project', lead: true, field: 'Data date', disposition: 'dropped', example: cellText(titleDate.value), message: 'The data date above the table could not be read' })
