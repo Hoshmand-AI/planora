@@ -232,6 +232,109 @@ describe.skipIf(!URL_)('help on Postgres', () => {
     expect(await projectClassification(two, A)).toBeNull()
   }, 60_000)
 
+  it('deleting or publishing again never drops a marking: what stays of the project takes it, and the answer says so', async () => {
+    org = C; role = 'owner'
+    const { projectClassification, scheduleClassification, planClassification } = await import('./classification')
+    const { POST: publish } = await import('@/app/api/plans/[id]/publish/route')
+    const plans = await import('@/app/api/plans/[id]/route'), exporter = await import('@/app/api/schedules/[id]/export/route')
+    const { generateSchedule } = await import('@/lib/planning/generator')
+    const k = (value: unknown) => ({ status: 'known', value, answeredAt: '2026-01-01T00:00:00Z' })
+    const answers = { 'project.type': k('commercial_office'), 'project.state': k('TX'), 'project.scope': k('new_construction'), 'project.gross_sqft': k(20000), 'project.stories': k(2), 'project.target_start': k('2026-03-02'), 'project.federal': k(true) }
+    const g = generateSchedule({ answers: answers as never, today: '2026-01-15' })
+    const at = (id: string) => ({ params: Promise.resolve({ id }) })
+    const makePlan = async (extra: Record<string, unknown> = {}) => {
+      const id = randomUUID()
+      await db.query("INSERT INTO plans (id, org_id, user_id, name, answers, generated) VALUES ($1,$2,$3,'Works',$4,$5)", [id, C, `u_${C}`, JSON.stringify({ ...answers, ...extra }), JSON.stringify(g)])
+      return id
+    }
+    const pub = async (id: string) => { const r = await publish(new NextRequest(`http://localhost/api/plans/${id}/publish`, { method: 'POST', body: '{"confirm":true}' }), at(id)); expect(r.status).toBe(200); return r.json() }
+    const delPlan = async (id: string) => { const r = await plans.DELETE(new NextRequest(`http://localhost/api/plans/${id}`, { method: 'DELETE' }), at(id)); expect(r.status).toBe(200); return r.json() }
+    const del = async (id: string) => { const r = await route.DELETE(new NextRequest(`http://localhost/api/schedules?id=${id}`, { method: 'DELETE' }), { params: Promise.resolve({}) }); expect(r.status).toBe(200); return r.json() }
+    const mark = async (id: string, c: string | null) => { await db.query('UPDATE schedules SET classification=$3 WHERE id=$1 AND org_id=$2', [id, C, c]) }
+    const stored = async (id: string) => (await db.query('SELECT classification AS c FROM schedules WHERE id=$1 AND org_id=$2', [id, C])).rows[0].c
+    const csv = async (id: string) => (await exporter.GET(new NextRequest(`http://localhost/api/schedules/${id}/export?format=csv`), at(id))).status
+    const kept = async (action: string, id: string) => (await db.query('SELECT detail FROM audit_events WHERE org_id=$1 AND action=$2 AND target_id=$3', [C, action, id])).rows[0].detail.markingKept
+
+    // Published before the plan was marked, so nothing is stored with it: the plan's answer is all there is.
+    const p1 = await makePlan({ 'security.classification': k('cui') })
+    const first = await pub(p1), v1 = first.schedule.id as string
+    expect([first.schedule.classification, first.marking.note]).toEqual(['cui', expect.stringMatching(/^Marked CUI, like this plan\./)])
+    await mark(v1, null)
+    const gone = await delPlan(p1)
+    expect(gone.warning).toMatch(/^The schedule of this project that stays is now marked CUI, because the plan you deleted carried that marking\./)
+    expect([await stored(v1), await projectClassification(v1, C), await scheduleClassification(v1, C), await csv(v1)]).toEqual(['cui', 'cui', 'cui', 409])
+    expect(await kept('plan.deleted', p1)).toMatchObject({ marking: 'cui', schedules: [v1] })
+
+    // Marked on the first version only: the next one is stored with it.
+    const p2 = await makePlan()
+    const a = await pub(p2)
+    expect([a.schedule.classification, a.marking, await csv(a.schedule.id)]).toEqual([null, null, 200])
+    await mark(a.schedule.id, 'cui')
+    const b = await pub(p2)
+    expect([await stored(b.schedule.id), b.marking.classification, b.marking.note, await csv(b.schedule.id)]).toEqual(['cui', 'cui', expect.stringMatching(/like the version published before it/), 409])
+    expect((await db.query("SELECT detail->>'detail' AS d FROM audit_events WHERE org_id=$1 AND action='plan.publish' AND target_id=$2 ORDER BY seq DESC LIMIT 1", [C, p2])).rows[0].d).toMatch(/Marked CUI/)
+    // The last marked version deleted: the plan, the same content, takes the marking.
+    expect((await del(b.schedule.id)).warning).toBeUndefined()
+    expect((await del(a.schedule.id)).warning).toMatch(/plan it was published from is now marked CUI/)
+    expect(await planClassification(p2, C)).toBe('cui')
+    // An admin who lowers a plan's answer is told when a published schedule keeps it marked.
+    const c = await pub(p2)
+    const lower = await (await plans.PATCH(new NextRequest(`http://localhost/api/plans/${p2}`, { method: 'PATCH', body: JSON.stringify({ answers: { 'security.classification': { status: 'known', value: 'unclassified' } } }) }), at(p2))).json()
+    expect(lower.markingNote).toMatch(/still handled as CUI, because a schedule published from it is marked CUI/)
+    expect(await stored(c.schedule.id)).toBe('cui')
+
+    // Withheld is no marking while the plan is there. It counted as classified, which this cloud would open no more: CUI holds it.
+    const p3 = await makePlan({ 'security.classification': { status: 'withheld', answeredAt: '2026-01-01T00:00:00Z' } })
+    const w = await pub(p3)
+    expect([w.schedule.classification, await projectClassification(w.schedule.id, C)]).toEqual([null, 'classified'])
+    await delPlan(p3)
+    expect([await stored(w.schedule.id), await csv(w.schedule.id)]).toEqual(['cui', 409])
+    // A plan that is not marked says nothing.
+    const p4 = await makePlan(); const n = await pub(p4)
+    expect(await delPlan(p4)).toEqual({ success: true })
+    expect(await stored(n.schedule.id)).toBeNull()
+
+    // Uploads: a scheduler may not lower a marking, so deleting the marked one does not either, whatever the others say.
+    const up = async (date: string) => String((await send(file('Weir', date, 7))).data.schedule.id)
+    const [baseline, one, two] = [await up('2026-03-02'), await up('2026-04-02'), await up('2026-05-02')]
+    const other = String((await send(file('Dyke', '2026-03-02', 8))).data.schedule.id)
+    await mark(baseline, 'cui'); await mark(one, 'unclassified')
+    role = 'scheduler'
+    const r = await del(baseline)
+    role = 'owner'
+    expect(r.warning).toBe('The 2 uploads of this project that stay are now marked CUI, because the upload you deleted carried that marking. Only an organization admin can lower it in Analysis tools, under How RunF9 schedules this file.')
+    expect([await stored(one), await stored(two), await stored(other), await projectClassification(two, C)]).toEqual(['cui', 'cui', null, 'cui'])
+    expect((await kept('schedule.delete', baseline)).schedules.sort()).toEqual([one, two].sort())
+    // Another upload that carries it is enough: nothing to say.
+    expect(await del(one)).toEqual({ success: true })
+  }, 60_000)
+
+  it('retention deletes an old marked upload and plan without unmarking what stays', async () => {
+    org = C; role = 'owner'
+    const { runRetention } = await vi.importActual<typeof import('./maintenance')>('./maintenance')
+    const up = async (date: string) => String((await send(file('Lift', date, 9))).data.schedule.id)
+    const [old, recent] = [await up('2026-03-02'), await up('2026-04-02')]
+    const plan = randomUUID(), published = randomUUID()
+    await db.query(`INSERT INTO plans (id, org_id, user_id, name, answers, updated_at) VALUES ($1,$2,$3,'Old','{"security.classification":{"status":"known","value":"cui"}}', NOW() - INTERVAL '900 days')`, [plan, C, `u_${C}`])
+    await db.query("INSERT INTO schedules (id, user_id, org_id, name, version, source_type, file_name, uploaded_at, plan_id) VALUES ($1,$2,$3,'Old','Plan','generated','x',NOW(),$4)", [published, `u_${C}`, C, plan])
+    await db.query("UPDATE schedules SET classification='cui', uploaded_at=NOW() - INTERVAL '900 days' WHERE id=$1 AND org_id=$2", [old, C])
+    await db.query("UPDATE organizations SET settings=jsonb_set(COALESCE(settings,'{}'), '{projectRetentionDays}', '365') WHERE id=$1", [C])
+    const mine = (await runRetention()).orgs.find(o => o.orgId === C)
+    await db.query("UPDATE organizations SET settings=settings - 'projectRetentionDays' WHERE id=$1", [C])
+    expect(mine).toMatchObject({ plans: 1, schedules: 1, markingsKept: 2 })
+    expect((await db.query('SELECT id, classification FROM schedules WHERE org_id=$1 AND id = ANY($2)', [C, [old, recent, published]])).rows.sort((x, y) => (x.id === recent ? -1 : 1))).toEqual([{ id: recent, classification: 'cui' }, { id: published, classification: 'cui' }])
+  }, 60_000)
+
+  it('logic suggestions of a marked project are not offered as CSV', async () => {
+    org = C; role = 'owner'
+    const { GET } = await import('@/app/api/schedules/[id]/logic-suggestions/route')
+    const [first, next] = [await send(file('Sluice', '2026-03-02', 11)), await send(file('Sluice', '2026-04-02', 11))].map(x => String(x.data.schedule.id))
+    const csv = async () => (await (await GET(new NextRequest(`http://localhost/api/schedules/${next}/logic-suggestions`), { params: Promise.resolve({ id: next }) })).json()).csv
+    expect(await csv()).toBe(true)
+    await db.query("UPDATE schedules SET classification='cui' WHERE id=$1 AND org_id=$2", [first, C])
+    expect(await csv()).toBe(false)
+  })
+
   it('the dialog counts pages about many projects and deleted ones as controlled, and names nothing behind a wall', async () => {
     org = D
     const { GET } = await import('@/app/api/help/marking/route')

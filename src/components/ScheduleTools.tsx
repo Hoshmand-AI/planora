@@ -7,6 +7,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { Disclosure } from './Disclosure'
 import { ExportFormats } from './ExportMenu'
+import { MarkingSelect } from './MarkingSelect'
 import { FloatPaths } from './FloatPaths'
 import { FinishDistribution } from './FinishDistribution'
 import type { RiskCurve } from '@/lib/planning/risk-curve'
@@ -333,21 +334,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
               <option value="third_party">Third-party (we review it)</option>
             </select>
           </label>
-          <label className="block">Security classification{' '}
-            <select className="ml-1 border border-warm-300 rounded-lg px-2 h-9 bg-white" value={classification ?? ''} onChange={e => {
-              const next = e.target.value
-              const was = classification ?? 'unclassified'
-              const msg = next === 'unclassified'
-                ? was === 'unclassified' ? 'Mark this schedule Unclassified? The IPMDAR dataset will say so.' : `Remove the ${was === 'cui' ? 'CUI' : 'classified'} marking from this schedule? Exports will no longer carry the markings, and AI features and CSV export become available for it again, unless another upload of this project is still marked.`
-                : `Mark this schedule ${next === 'cui' ? 'CUI' : 'classified'}? Every export will carry the markings, and CSV export and cloud AI are turned off for it. Only keep ${next === 'cui' ? 'CUI' : 'classified material'} on a deployment your organization has approved for it.`
-              if (window.confirm(msg)) patch({ classification: next })
-            }}>
-              {!classification && <option value="">Not set</option>}
-              <option value="unclassified">Unclassified</option>
-              <option value="cui">CUI</option>
-              <option value="classified">Classified</option>
-            </select>
-          </label>
+          <MarkingSelect classification={classification} onChange={next => patch({ classification: next })} />
           <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); if (label.trim() && label.trim() !== version) patch({ version: label.trim() }) }}>
             <label htmlFor="ver-label">Version label</label>
             <input id="ver-label" className="border border-warm-300 rounded px-2 py-1 bg-white" maxLength={40} value={label} onChange={e => setLabel(e.target.value)} />

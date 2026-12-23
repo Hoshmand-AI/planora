@@ -3,7 +3,9 @@
 // extra secret. Each organization's retention settings decide what is deleted; deletions are
 // recorded in that organization's audit log.
 
-import { initSchema, purgeOrphanSiteData, query } from '@/lib/db'
+import { initSchema, purgeOrphanSiteData, query, withTransaction } from '@/lib/db'
+import { deploymentKind } from '@/lib/llm/provider'
+import { keepMarking, type CarriedMarking } from './marking-carry'
 import { normalizeSettings } from './settings'
 import { log, errorFields } from './log'
 import { runWithRequest } from './context'
@@ -11,7 +13,7 @@ import { randomUUID } from 'crypto'
 
 let lastLocalRun = 0
 
-export interface PurgeSummary { orgId: string; chatMessages: number; plans: number; schedules: number; siteCaptures: number; sitePlans: number }
+export interface PurgeSummary { orgId: string; chatMessages: number; plans: number; schedules: number; siteCaptures: number; sitePlans: number; /** Uploads and plans that took over the marking of something deleted */ markingsKept: number }
 
 export async function runRetention(): Promise<{ housekeeping: Record<string, number>; orgs: PurgeSummary[] }> {
   await initSchema()
@@ -27,13 +29,24 @@ export async function runRetention(): Promise<{ housekeeping: Record<string, num
   const rows = (await query('SELECT id, settings FROM organizations')).rows
   for (const o of rows) {
     const s = normalizeSettings(o.settings)
-    const sum: PurgeSummary = { orgId: o.id, chatMessages: 0, plans: 0, schedules: 0, siteCaptures: 0, sitePlans: 0 }
+    const sum: PurgeSummary = { orgId: o.id, chatMessages: 0, plans: 0, schedules: 0, siteCaptures: 0, sitePlans: 0, markingsKept: 0 }
     if (s.chatRetentionDays > 0) {
       sum.chatMessages = (await query(`DELETE FROM chat_messages c USING schedules s WHERE c.schedule_id=s.id AND s.org_id=$1 AND c.created_at < NOW() - make_interval(days => $2)`, [o.id, s.chatRetentionDays])).rowCount ?? 0
     }
     if (s.projectRetentionDays > 0) {
-      sum.plans = (await query(`DELETE FROM plans WHERE org_id=$1 AND updated_at < NOW() - make_interval(days => $2)`, [o.id, s.projectRetentionDays])).rowCount ?? 0
-      sum.schedules = (await query(`DELETE FROM schedules WHERE org_id=$1 AND uploaded_at < NOW() - make_interval(days => $2) AND (plan_id IS NULL OR plan_id NOT IN (SELECT id FROM plans WHERE org_id=$1))`, [o.id, s.projectRetentionDays])).rowCount ?? 0
+      // What stays of a project keeps the marking of what goes (marking-carry.ts), so an old baseline marked CUI does not
+      // unmark the updates after it.
+      const kept: CarriedMarking[] = []
+      const purge = (table: 'plans' | 'schedules', due: string) => withTransaction(async q => {
+        const ids = (await q(`SELECT id FROM ${table} WHERE org_id=$1 AND ${due}`, [o.id, s.projectRetentionDays])).rows.map(r => r.id as string)
+        if (!ids.length) return 0
+        kept.push(await keepMarking(q, o.id, { [table]: ids }, deploymentKind() === 'commercial_cloud'))
+        // Asked again: someone may have worked on it in between.
+        return (await q(`DELETE FROM ${table} WHERE org_id=$1 AND ${due} AND id = ANY($3::text[])`, [o.id, s.projectRetentionDays, ids])).rowCount ?? 0
+      })
+      sum.plans = await purge('plans', 'updated_at < NOW() - make_interval(days => $2)')
+      sum.schedules = await purge('schedules', 'uploaded_at < NOW() - make_interval(days => $2) AND (plan_id IS NULL OR plan_id NOT IN (SELECT id FROM plans WHERE org_id=$1))')
+      sum.markingsKept = kept.reduce((n, k) => n + k.schedules.length + k.plans.length, 0)
     }
     if (s.projectRetentionDays > 0) {
       // Site captures are filed under the project, not under one upload: they follow the same project retention

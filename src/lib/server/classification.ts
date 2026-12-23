@@ -7,6 +7,8 @@ import type { WorkspaceAccess } from './context'
 import { canSeeWorkspace } from './workspace-scope'
 
 export type DataClassification = 'unclassified' | 'cui' | 'classified'
+/** How a marking is written in a sentence. */
+export const MARK_NAME: Record<string, string> = { unclassified: 'unclassified', cui: 'CUI', classified: 'classified' }
 
 /** Classification from a stored interview answer. A withheld answer is treated as classified (as the interview does). */
 export function classificationFromAnswer(a: unknown): DataClassification | null {
@@ -128,6 +130,16 @@ export async function projectClassification(scheduleId: string, orgId: string): 
 }
 
 export const planClassification = ofPlan
+
+/**
+ * What a schedule published from the plan is stored with: the answer given and the marking of the versions published
+ * before it. A withheld answer is no marking: it is read from the plan while the plan is there (marking-carry.ts after).
+ */
+export async function publishedMarking(planId: string, orgId: string, answer: unknown): Promise<DataClassification | null> {
+  const own = (await query('SELECT DISTINCT classification AS own FROM schedules WHERE plan_id=$1 AND org_id=$2', [planId, orgId])).rows.map(r => r.own as string | null)
+  const m = mostRestrictive(...own, (answer as { status?: string } | undefined)?.status === 'withheld' ? null : classificationFromAnswer(answer))
+  return isRestrictedClassification(m) ? m : null
+}
 
 /** Routes whose JSON body names the schedule the model will be asked about. */
 const BODY_SCHEDULE_ROUTES = new Set(['/api/ask', '/api/reports'])

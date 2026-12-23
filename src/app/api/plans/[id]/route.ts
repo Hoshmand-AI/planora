@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import { api } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
-import { deletePlan, savePlan } from '@/lib/db'
+import { deletePlan, savePlan, withTransaction } from '@/lib/db'
 import { applyAnswers, elicit } from '@/lib/planning/elicitation'
 import type { Answer } from '@/lib/planning/types'
-import { classificationFromAnswer, classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, isLessRestrictive, planClassification, planMarkedClassified } from '@/lib/server/classification'
+import { classificationFromAnswer, classifiedCloudRefusal, CLASSIFIED_CLOUD_CODE, isLessRestrictive, isRestrictedClassification, MARK_NAME, planClassification, planMarkedClassified } from '@/lib/server/classification'
+import { carriedMarkingNote, keepMarking, WHERE_TO_MARK } from '@/lib/server/marking-carry'
 import { can } from '@/lib/server/permissions'
 import { deploymentKind } from '@/lib/llm/provider'
 import { elicitationContext, loadPlanContext, planView } from './context'
@@ -72,13 +73,23 @@ export const PATCH = api<{ id: string }>({ permission: 'plan.write', apiKey: tru
   const view = await planView(saved, ctx.orgId)
   // Date problems introduced by this change, so the UI can flag them right away.
   const newDateIssues = (view.elicitation.dateIssues || []).filter(i => !before.has(i.text))
-  return NextResponse.json({ ...view, errors, newDateIssues })
+  // A lower answer does not unmark the schedules already published from the plan, and those keep the plan marked.
+  const still = isLessRestrictive(markedAfter, markedBefore) ? await planClassification(plan.id, ctx.orgId).catch(() => 'classified' as const) : null
+  const markingNote = isRestrictedClassification(still) && isLessRestrictive(markedAfter, still)
+    ? `The plan is still handled as ${MARK_NAME[still!]}, because a schedule published from it is marked ${MARK_NAME[still!]}. Lower that one too, ${WHERE_TO_MARK.published}, if the marking was a mistake.` : null
+  return NextResponse.json({ ...view, errors, newDateIssues, ...(markingNote ? { markingNote } : {}) })
 })
 
+/** Deletes the plan. Schedules published from it stay, and keep the plan's marking: it is written to them first (`warning` says so). */
 export const DELETE = api<{ id: string }>({ permission: 'plan.write' }, async (req, { params, auth }) => {
   const r = await loadPlanContext(req, params.id, auth)
   const marking = await planClassification(r.plan.id, r.ctx.orgId).catch(() => 'classified' as const)
-  await deletePlan(r.plan.id, r.ctx.orgId)
-  await audit({ action: 'plan.deleted', targetType: 'plan', targetId: r.plan.id, detail: { plan: r.plan.name, version: r.plan.version, activities: r.plan.generated?.activities.length ?? 0, marking } })
-  return NextResponse.json({ success: true })
+  const kept = await withTransaction(async q => {
+    const carried = await keepMarking(q, r.ctx.orgId, { plans: [r.plan.id] }, deploymentKind() === 'commercial_cloud')
+    await deletePlan(r.plan.id, r.ctx.orgId, q)
+    return carried
+  })
+  await audit({ action: 'plan.deleted', targetType: 'plan', targetId: r.plan.id, detail: { plan: r.plan.name, version: r.plan.version, activities: r.plan.generated?.activities.length ?? 0, marking, ...(kept.marking ? { markingKept: kept } : {}) } })
+  const warning = carriedMarkingNote(kept, 'plan')
+  return NextResponse.json({ success: true, ...(warning ? { warning } : {}) })
 })

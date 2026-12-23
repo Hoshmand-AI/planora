@@ -4,6 +4,7 @@ import { loadScheduleData } from '@/lib/planning/service'
 import { suggestLogic } from '@/lib/logic-assist'
 import { learnSequencing } from '@/lib/logic-assist/firm-patterns'
 import { getOrgHistoryLogic } from '@/lib/db'
+import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { log } from '@/lib/server/log'
 
 /**
@@ -14,7 +15,8 @@ import { log } from '@/lib/server/log'
  * applying one goes through POST /api/schedules/[id]/edits (schedule.write, reason required, audited).
  * The firm's own sequencing patterns (learned from its past schedules that firm history uses, never
  * this one and never another firm's) favour the links the firm itself uses, with its link type and lag.
- *   GET → { schedule, editable, editsApplied, summary, suggestions, unresolved, firm: { projects, patterns } }
+ *   GET → { schedule, editable, editsApplied, summary, suggestions, unresolved, firm: { projects, patterns }, csv }
+ *   csv: false when the project is marked CUI or classified. The page builds its CSV itself, and a CSV cannot carry the marking.
  */
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (_req, { params, auth }) => {
   const data = await loadScheduleData(params.id, auth.orgId, { basis: 'scenario' })
@@ -32,5 +34,6 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     suggestions: result.suggestions,
     unresolved: result.unresolved,
     firm: { projects: firm?.projectCount ?? 0, patterns: firm?.patterns.length ?? 0 },
+    csv: !isRestrictedClassification(await projectClassification(schedule.id, auth.orgId)),
   })
 })
