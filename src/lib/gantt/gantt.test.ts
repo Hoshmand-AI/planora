@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Activity } from '@/lib/db'
 import { lookaheadRows } from '@/lib/export/analysis-xlsx'
 import { cleanColumns, comparator, COLUMN, finishVariance, layoutColumns, MIN_CHART } from './columns'
-import { buildGroups, depthOf, flatten, inWindow, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
+import { activitiesByCode, buildGroups, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
 import { DEFAULT_VIEW, ganttHref, readView, writeView } from './view'
 
 const act = (id: string, o: Partial<GanttActivity> = {}): GanttActivity => ({
@@ -160,5 +160,20 @@ describe('virtual rows', () => {
     expect(b - a).toBeLessThan(45)
     expect(visibleRange(tops, 0, 100)[0]).toBe(0)
     expect(visibleRange(tops, 1e9, 1e9 + 1)[1]).toBe(rows.length)
+  })
+})
+
+describe('activities without a row', () => {
+  const loe = act('LOE1', { activityType: 'loe' }), wbs = act('SUM1', { activityType: 'summary' })
+  it('a level of effort or summary activity named in the address or in the logic is found, though it has no row', () => {
+    const by = activitiesByCode([...work, loe, wbs])
+    expect([by.get('loe1'), by.get('sum1'), by.get('a1')]).toEqual([loe, wbs, work[0]])
+    expect([loe, wbs, work[0]].map(hasRow)).toEqual([false, false, true])
+    expect([loe, wbs, work[0]].map(kindOf)).toEqual(['Level of effort', 'WBS summary', null])
+  })
+  it('the activity with a row wins when two share an ID', () => {
+    const task = act('LOE1')
+    expect(activitiesByCode([task, loe]).get('loe1')).toBe(task)
+    expect(activitiesByCode([loe, task]).get('loe1')).toBe(task)
   })
 })

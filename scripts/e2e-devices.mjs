@@ -15,7 +15,11 @@ if (out) fs.mkdirSync(out, { recursive: true })
 const executablePath = fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined
 const DEVICES = ['iPhone SE', 'iPhone 15', 'iPhone 15 Pro Max', 'iPad Mini', 'iPad Pro 11', 'iPad Pro 11 landscape', 'Desktop Chrome']
 const browser = await chromium.launch(executablePath ? { executablePath } : {})
-const xer = fs.readFileSync(path.join(process.cwd(), 'src/lib/parsers/__fixtures__/sample.xer'))
+// The sample with a level of effort activity tied to the work, as most P6 files have: it is in the logic but has no row.
+const LOE = 'RUNF9-LOE'
+const xer = Buffer.from(fs.readFileSync(path.join(process.cwd(), 'src/lib/parsers/__fixtures__/sample.xer'), 'latin1')
+  .replace('%T\tTASKPRED', ['%R', '1099', '1', '10', '100', '0', 'CP_Phys', 'TT_LOE', 'TK_NotStart', LOE, 'Project management', '', '', '400', '400', ...Array(5).fill(''), '2026-04-08 08:00', '2026-06-16 17:00', '', '', '', ''].join('\t') + '\r\n%T\tTASKPRED')
+  .replace(/(%R\t1\t1002)/, '%R\t99\t1099\t1006\t1\t1\tPR_SS\t0\r\n$1'), 'latin1')
 // One account and one uploaded schedule, signed in once and reused by every device (sign-ups are rate limited per network).
 const setup = await browser.newContext()
 await setup.request.post(BASE + '/api/auth', { data: { action: 'signup', email: `devices${Date.now()}@example.com`, password: 'correct horse battery staple', name: 'Dana Device', company: 'Device Testing Construction Company' }, headers: { origin } })
@@ -112,6 +116,28 @@ for (const name of DEVICES) {
         }
         await page.keyboard.press('Escape'); await page.waitForTimeout(300)
         if (await panel.isVisible()) fail(name, 'Schedule: Escape does not close the activity')
+        const focus = () => page.evaluate(() => { const e = document.activeElement; return { tag: e.tagName, row: e.getAttribute('data-row') } })
+        // Closing the details of an activity the search has hidden: the keyboard goes to a row that is there, and nothing is
+        // left waiting that takes it out of the search field when the row comes back.
+        const find = page.getByLabel('Find an activity or WBS'), steel = page.locator('button[data-row][aria-pressed]').filter({ hasText: 'Erect Structural Steel' })
+        await find.fill('steel'); await tap(steel); await page.waitForTimeout(400)
+        await find.fill('footings'); await page.waitForTimeout(400)
+        await tap(panel.getByRole('button', { name: 'Close activity details' })); await page.waitForTimeout(500)
+        const left = await focus()
+        if (!left.row) fail(name, `Schedule: the focus is on ${left.tag} after closing a hidden activity`)
+        await find.fill(''); await tap(find); await page.keyboard.type('steel', { delay: 60 }); await page.waitForTimeout(500)
+        if ((await focus()).tag !== 'INPUT' || await find.inputValue() !== 'steel') fail(name, `Schedule: the search lost the keyboard at "${await find.inputValue()}"`)
+        else console.log('   ✓ the search keeps the keyboard when a closed activity comes back')
+        // A level of effort successor has no row, but opens like any other, and closing it returns to the list.
+        await tap(steel); await page.waitForTimeout(400)
+        await tap(panel.getByRole('region', { name: 'Successors' }).getByRole('button', { name: new RegExp(LOE) })); await page.waitForTimeout(500)
+        const shown = await panel.getAttribute('aria-label').catch(() => null)
+        if (shown !== `Activity ${LOE}` || !(await panel.getByText('Level of effort, not on the chart').isVisible()) || (await focus()).tag !== 'H2' || await find.inputValue() !== 'steel') fail(name, `Schedule: the level of effort successor did not open (${shown}, search "${await find.inputValue()}")`)
+        else console.log('   ✓ a level of effort activity opens from the logic')
+        if (out) await page.screenshot({ path: `${out}/${name.replace(/\W+/g, '-')}-loe.png` })
+        await page.keyboard.press('Escape'); await page.waitForTimeout(400)
+        if (await panel.isVisible() || !(await focus()).row) fail(name, 'Schedule: closing a level of effort activity does not return to the list')
+        await find.fill('')
       } else {
         // Phones get a list in place of the chart: every activity row must show its dates in words, and no zoom control.
         const row = await page.locator('button[aria-pressed]').filter({ hasText: /\d{2}\/\d{2}\/\d{4}/ }).first().textContent().catch(() => null)

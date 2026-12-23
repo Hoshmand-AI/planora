@@ -26,6 +26,16 @@ export const progressOf = (a: Pick<GanttActivity, 'actualStart' | 'actualFinish'
 export const startOf = (a: GanttActivity) => a.actualStart || a.earlyStart
 export const finishOf = (a: GanttActivity) => a.actualFinish || a.earlyFinish || a.actualStart || a.earlyStart
 export const isMilestone = (a: GanttActivity) => a.activityType === 'milestone' || a.duration === 0
+/** Tasks and milestones have a row. Level of effort and WBS summary activities take their dates from the work, so they are opened from the logic only. */
+export const hasRow = (a: Pick<GanttActivity, 'activityType'>) => a.activityType === 'task' || a.activityType === 'milestone'
+/** What an activity without a row is, in words. */
+export const kindOf = (a: Pick<GanttActivity, 'activityType'>) => (hasRow(a) ? null : a.activityType === 'loe' ? 'Level of effort' : 'WBS summary')
+/** Every activity by its ID as typed in the address, whatever its type: a link to one always opens it. */
+export const activitiesByCode = <T extends Pick<GanttActivity, 'activityId' | 'activityType'>>(all: readonly T[]): Map<string, T> => {
+  const out = new Map<string, T>()
+  for (const a of all) { const k = a.activityId.toLowerCase(); if (hasRow(a) || !out.has(k)) out.set(k, a) }
+  return out
+}
 export const DAY = 86_400_000
 export const at = (iso: string) => Date.parse(iso.slice(0, 10) + 'T00:00:00Z')
 export const isoOf = (t: number) => new Date(t).toISOString().slice(0, 10)

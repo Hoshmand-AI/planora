@@ -7,7 +7,7 @@
 import { useState } from 'react'
 import { Route, X } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
-import { finishOf, progressOf, startOf, type GanttActivity, type GanttLink } from '@/lib/gantt/model'
+import { finishOf, kindOf, progressOf, startOf, type GanttActivity, type GanttLink } from '@/lib/gantt/model'
 import { finishVariance } from '@/lib/gantt/columns'
 
 const SHOWN = 30
@@ -27,9 +27,10 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
   onOpen: (id: string) => void
   onClose: () => void
 }) {
-  const prog = progressOf(a), open = prog !== 'complete'
+  const prog = progressOf(a), open = prog !== 'complete', kind = kindOf(a)
   const moved = finishVariance(a)
   const rows: [string, string][] = [
+    ...(kind ? [['Type', `${kind}, not on the chart`] as [string, string]] : []),
     ['Status', prog === 'complete' ? 'Complete' : prog === 'in_progress' ? `In progress, ${Math.floor(a.percentComplete)}%` : 'Not started'],
     ['Start', `${fmtDate(startOf(a))}${a.actualStart ? ' (actual)' : ''}`],
     ['Finish', `${fmtDate(finishOf(a))}${a.actualFinish ? ' (actual)' : ''}`],
@@ -48,7 +49,7 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
           <h2 ref={headingRef} tabIndex={-1} className="text-subhead font-semibold leading-snug text-ink"><span className="tabular-nums text-warm-600">{a.activityId}</span> {a.name}</h2>
           <p className="truncate text-caption text-warm-600" title={place}>{place}{a.isCritical && open ? <>{place ? ' · ' : ''}<span className="font-semibold text-status-at-risk">On the critical path</span></> : ''}</p>
         </div>
-        {open && <button type="button" aria-pressed={tracing} onClick={onTrace} className="pressable max-md:order-last inline-flex min-h-[34px] flex-shrink-0 items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3 text-body font-semibold text-ink hover:bg-warm-100"><Route size={14} aria-hidden="true" /> {tracing ? 'Show everything' : <>Trace what drives this</>}</button>}
+        {open && !kind && <button type="button" aria-pressed={tracing} onClick={onTrace} className="pressable max-md:order-last inline-flex min-h-[34px] flex-shrink-0 items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3 text-body font-semibold text-ink hover:bg-warm-100"><Route size={14} aria-hidden="true" /> {tracing ? 'Show everything' : <>Trace what drives this</>}</button>}
         <button type="button" onClick={onClose} aria-label="Close activity details" className="grid h-9 w-9 flex-shrink-0 place-items-center rounded-lg text-warm-600 hover:bg-warm-100 hover:text-ink"><X size={18} aria-hidden="true" /></button>
       </div>
       <div className="grid gap-x-8 gap-y-4 px-4 pb-4 md:max-lg:grid-cols-2 md:max-lg:[&>dl]:row-span-2 lg:grid-cols-[minmax(240px,0.9fr)_minmax(0,1.2fr)_minmax(0,1.2fr)]">
@@ -78,7 +79,7 @@ function Links({ title, links, end, byId, onOpen }: { title: string; links: Gant
                 <span className="w-[52px] flex-shrink-0 tabular-nums text-warm-600">{l.type}{l.lag ? ` ${l.lag > 0 ? '+' : ''}${l.lag}d` : ''}</span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-ink"><span className="tabular-nums text-warm-600">{x.activityId}</span> {x.name}</span>
-                  <span className="block text-caption tabular-nums text-warm-600">{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? `, float ${x.totalFloat}d` : ''}{!l.driving && l.gap ? `, ${l.gap}d before it drives` : ''}</span>
+                  <span className="block text-caption tabular-nums text-warm-600">{kindOf(x) ? `${kindOf(x)}, ` : ''}{fmtDate(startOf(x))} to {fmtDate(finishOf(x))}{done ? ', done' : x.totalFloat != null ? `, float ${x.totalFloat}d` : ''}{!l.driving && l.gap ? `, ${l.gap}d before it drives` : ''}</span>
                 </span>
                 {l.driving && <span className="flex-shrink-0 rounded-full bg-status-at-risk-bg px-2 py-0.5 text-caption font-semibold text-status-at-risk">Driving</span>}
               </button>

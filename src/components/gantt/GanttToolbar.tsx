@@ -15,7 +15,8 @@ const day = 'h-9 rounded-lg border border-warm-300 bg-white px-2 text-body text-
 
 export interface Scope { label: string; count: number; onClear: () => void }
 
-export function GanttToolbar({ view, set, filters, counts, levels, columns, dropped, onColumns, scope, lookahead, chart }: {
+export function GanttToolbar({ searchRef, view, set, filters, counts, levels, columns, dropped, onColumns, scope, lookahead, chart }: {
+  searchRef: React.Ref<HTMLInputElement>
   view: GanttView
   set: (v: Partial<GanttView>) => void
   filters: { id: Filter; label: string }[]
@@ -50,7 +51,7 @@ export function GanttToolbar({ view, set, filters, counts, levels, columns, drop
         <label className="relative w-full sm:w-60">
           <span className="sr-only">Find an activity or WBS</span>
           <Search size={15} aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-warm-500" />
-          <input value={view.query} onChange={e => set({ query: e.target.value })} onKeyDown={e => { if (e.key === 'Escape' && view.query) { e.preventDefault(); set({ query: '' }) } }} placeholder="Find an activity or WBS"
+          <input ref={searchRef} value={view.query} onChange={e => set({ query: e.target.value })} onKeyDown={e => { if (e.key === 'Escape' && view.query) { e.preventDefault(); set({ query: '' }) } }} placeholder="Find an activity or WBS"
             className="h-9 w-full rounded-lg border border-warm-300 bg-white pl-9 pr-9 text-body text-warm-700 placeholder:text-warm-500" />
           {view.query && <button type="button" data-compact onClick={() => set({ query: '' })} aria-label="Clear the search" className="absolute right-1.5 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded text-warm-600 hover:text-ink"><X size={14} aria-hidden="true" /></button>}
         </label>

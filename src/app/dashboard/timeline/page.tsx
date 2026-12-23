@@ -12,7 +12,7 @@ import { GanttChart, type GanttHandle, type Mark } from '@/components/gantt/Gant
 import { GanttToolbar, type Scope } from '@/components/gantt/GanttToolbar'
 import { useGanttView } from '@/components/gantt/useGanttView'
 import { cleanColumns, comparator, DEFAULT_COLUMNS, type ColumnId, type SortKey } from '@/lib/gantt/columns'
-import { at, buildGroups, DAY, depthOf, FILTERS, finishOf, flatten, inWindow, pathTo, progressOf, searchTest, startOf, wbsPaths, windowOf, type Filter, type GanttActivity, type GanttLink, type Group, type Row, type WbsNode } from '@/lib/gantt/model'
+import { activitiesByCode, at, buildGroups, DAY, depthOf, FILTERS, finishOf, flatten, hasRow, inWindow, pathTo, progressOf, searchTest, startOf, wbsPaths, windowOf, type Filter, type GanttActivity, type GanttLink, type Group, type Row, type WbsNode } from '@/lib/gantt/model'
 import { drivingChain } from '@/lib/planning/driving'
 
 interface Impact { windowDays: number; changed: { id: string; code: string; name: string; what: string; before: string; after: string }[]; moved: { id: string; finishDays: number; startDays: number }[]; movedCount: number; finishMovedDays: number | null }
@@ -89,9 +89,9 @@ function Timeline() {
   useEffect(() => { const mq = window.matchMedia('(max-width: 767px)'); const on = () => setPhone(mq.matches); on(); mq.addEventListener('change', on); return () => mq.removeEventListener('change', on) }, [])
 
   /* ── The schedule, indexed once ── */
-  const work = useMemo(() => (data?.activities ?? []).filter(a => a.activityType === 'task' || a.activityType === 'milestone'), [data])
+  const work = useMemo(() => (data?.activities ?? []).filter(hasRow), [data])
   const byId = useMemo(() => new Map((data?.activities ?? []).map(a => [a.id, a])), [data])
-  const byCode = useMemo(() => new Map(work.map(a => [a.activityId.toLowerCase(), a])), [work])
+  const byCode = useMemo(() => activitiesByCode(data?.activities ?? []), [data])
   const paths = useMemo(() => wbsPaths(data?.nodes ?? []), [data])
   const [into, from] = useMemo(() => {
     const p = new Map<string, GanttLink[]>(), s = new Map<string, GanttLink[]>()
@@ -104,7 +104,8 @@ function Timeline() {
   const counts = useMemo(() => ({ ...Object.fromEntries(FILTERS.map(f => [f.id, work.filter(f.test).length])), changed: marks.size }) as Record<Filter, number>, [work, marks])
 
   const current = view.activity ? byCode.get(view.activity.toLowerCase()) ?? null : null
-  const traced = view.trace ? byCode.get(view.trace.toLowerCase()) ?? null : null
+  const target = view.trace ? byCode.get(view.trace.toLowerCase()) : undefined
+  const traced = target && hasRow(target) ? target : null
   const chain = useMemo(() => (traced && data ? drivingChain(data.links, traced.id) : null), [traced, data])
 
   /* ── What is shown ── */
@@ -144,6 +145,7 @@ function Timeline() {
   /* ── Opening an activity from anywhere: clear what hides it, open its groups, bring it into view ── */
   const pending = useRef<{ id: string; focus: boolean } | null>(null)
   const [asked, setAsked] = useState(0)
+  const search = useRef<HTMLInputElement>(null)
   const seek = useCallback((id: string, focus = false) => { pending.current = { id, focus }; setAsked(n => n + 1) }, [])
   // A neighbour opened from the pane replaces the pane, and with it the button that had the keyboard: it goes to the new heading.
   const heading = useRef<HTMLHeadingElement>(null), toHeading = useRef(false)
@@ -151,14 +153,19 @@ function Timeline() {
     const a = byId.get(id)
     if (!a) return
     seek(id)
-    set({ activity: a.activityId, ...(keep(a) ? {} : { filter: 'all', query: '', window: 'all', from: '', to: '', check: null, codes: [], trace: '' }) })
+    // One without a row (level of effort) is read in the details alone: nothing hides it, so the view stays as it is.
+    set({ activity: a.activityId, ...(!hasRow(a) || keep(a) ? {} : { filter: 'all', query: '', window: 'all', from: '', to: '', check: null, codes: [], trace: '' }) })
   }, [byId, keep, set, seek])
   useEffect(() => {
     const p = pending.current
     if (!p || !data) return
     if (!rows.some(r => r.key === p.id)) {
       const path = pathTo(groups, p.id)
-      if (path?.some(k => open[k] !== true)) setOpen(o => ({ ...o, ...Object.fromEntries(path.map(k => [k, true])) }))
+      if (path) { if (path.some(k => open[k] !== true)) setOpen(o => ({ ...o, ...Object.fromEntries(path.map(k => [k, true])) })); return }
+      // Filtered out, or an activity without a row. The request ends here: kept, it would take the keyboard when a later search
+      // brings the row back. A keyboard that was to go there goes to the row it was last on or the first in view, or to the search when there is none.
+      pending.current = null
+      if (p.focus) requestAnimationFrame(() => { if (!chart.current?.focus()) search.current?.focus() })
       return
     }
     pending.current = null
@@ -226,7 +233,7 @@ function Timeline() {
           <button type="button" aria-pressed={view.filter === 'changed'} onClick={() => set({ filter: view.filter === 'changed' ? 'all' : 'changed' })} className="mt-2 pressable rounded-lg border border-navy-900 bg-white px-3 py-1 text-caption font-semibold text-ink">{view.filter === 'changed' ? 'Show all activities' : 'Show only changed and moved'}</button>
         </div>
       )}
-      <GanttToolbar view={view} set={v => { if ('level' in v || 'group' in v) setOpen({}); set(v) }} filters={filters} counts={counts} levels={depthOf(groups)} columns={columns} dropped={dropped} onColumns={setColumns} scope={scope} chart={!phone}
+      <GanttToolbar searchRef={search} view={view} set={v => { if ('level' in v || 'group' in v) setOpen({}); set(v) }} filters={filters} counts={counts} levels={depthOf(groups)} columns={columns} dropped={dropped} onColumns={setColumns} scope={scope} chart={!phone}
         lookahead={view.window === '3w' && dataDate && selectedSchedule.sourceType !== 'generated' ? `/api/schedules/${selectedSchedule.id}/export?format=lookahead-xlsx` : null} />
       {first && traced && <p className="mb-3 text-body text-warm-600">{chain!.ids.size === 1 ? <>Nothing in the logic drives {traced.activityId}.</> : <>The chain starts at <span className="font-semibold text-ink">{first.activityId} {first.name}</span>.</>} {why}</p>}
 

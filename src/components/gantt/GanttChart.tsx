@@ -14,7 +14,7 @@ import { at, DAY, finishOf, isMilestone, offsets, progressOf, startOf, type Gant
 import { useVirtualRows } from './useVirtualRows'
 
 export interface Mark { changed?: boolean; days?: number }
-export interface GanttHandle { /** Brings a row into view; `focus` also moves the keyboard there */ show: (key: string, focus?: boolean) => void }
+export interface GanttHandle { /** Brings a row into view; `focus` also moves the keyboard there */ show: (key: string, focus?: boolean) => void; /** Moves the keyboard to the row it was last on, else the first in view; false when there are no rows */ focus: () => boolean }
 interface Props {
   rows: Row[]
   /** First and last instant drawn */
@@ -120,9 +120,16 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
   // The sheet opens over the list on a phone, after the row was asked for: clear it once it is there.
   const chosenAt = selected != null ? index.get(selected) : undefined
   useEffect(() => { if (phone && hasDetail && chosenAt != null) reveal(chosenAt, true) }, [phone, hasDetail, selected]) // eslint-disable-line
+  /** The keyboard goes to a row now when it is drawn, else once scrolling has drawn it. */
+  const take = useCallback((key: string) => {
+    const el = body.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(key)}"]`)
+    wantFocus.current = !el
+    el?.focus({ preventScroll: true })
+  }, [])
   useImperativeHandle(ref, () => ({
-    show: (key, focus) => { const i = index.get(key); if (i == null) return; if (focus) wantFocus.current = true; setCursor(key); reveal(i, true) },
-  }), [index, reveal])
+    show: (key, focus) => { const i = index.get(key); if (i == null) return; setCursor(key); reveal(i, true); if (focus) take(key) },
+    focus: () => { const r = rows[cur]; if (!r) return false; setCursor(r.key); reveal(cur); take(r.key); return true },
+  }), [index, reveal, rows, cur, take])
   useEffect(() => {
     if (!wantFocus.current || cursor == null) return
     const el = body.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(cursor)}"]`)
