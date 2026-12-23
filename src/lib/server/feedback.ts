@@ -13,7 +13,7 @@ import { deploymentKind } from '@/lib/llm/provider'
 import type { AuthContext } from '@/lib/auth'
 import { ApiError } from './api'
 import { isProjectPath } from '@/lib/help-state'
-import { hasControlMarkings, isRestrictedClassification, planClassification, programClassification, scheduleClassification } from './classification'
+import { hasControlMarkings, isRestrictedClassification, planClassification, programClassification, projectClassification } from './classification'
 import { emailConfigured, sendEmail, supportAddress } from './email'
 import { feedbackEmail } from './emails'
 
@@ -79,7 +79,7 @@ export function parseFeedback(b: Record<string, unknown>): FeedbackInput {
 const NAME: Record<string, string> = { cui: 'CUI', classified: 'classified' }
 /**
  * Whether the place a message is written from is marked CUI or classified, and why, in words for the dialog.
- * A plan answers for itself and a project page for its schedule. Every other page (the guide, Account, Firm
+ * A plan answers for itself and a project page for its project: a marking on any upload covers them all. Every other page (the guide, Account, Firm
  * insights, a master schedule) also counts what was open before it, because that is what people write about.
  * A failed lookup counts as marked.
  */
@@ -95,7 +95,7 @@ export async function placeMarking(i: FeedbackPlace, orgId: string): Promise<{ r
     const own = isProjectPath(i.page), aPlan = /^\/dashboard\/plan\/./.test(i.page ?? '')
     let because = await at(i, false)
     if (!because && !aPlan && i.scheduleId) {
-      const c = await scheduleClassification(i.scheduleId, orgId)
+      const c = await projectClassification(i.scheduleId, orgId)
       if (isRestrictedClassification(c)) because = `${own ? 'This project' : 'The project you last opened'} is marked ${NAME[c!]}.`
     }
     if (!because && !aPlan && !own) because = await at(i.from, true)

@@ -84,6 +84,20 @@ export async function programClassification(programId: string | null, orgId: str
   return mostRestrictive(...res.rows.flatMap(r => [r.own as string | null, classificationFromAnswer(r.c)]))
 }
 
+/**
+ * The most restrictive marking among every upload of the project a schedule belongs to (same project_key and
+ * workspace, the rule programClassification uses) and their plans. A marking set on the baseline covers the updates
+ * after it, which are stored without one. A schedule filed under no project answers for itself.
+ */
+export async function projectClassification(scheduleId: string, orgId: string): Promise<DataClassification | null> {
+  const res = await query(`SELECT DISTINCT u.classification AS own, p.answers->'security.classification' AS c FROM schedules s
+    JOIN schedules u ON u.org_id = s.org_id AND (u.id = s.id
+      OR (COALESCE(s.project_key, '') <> '' AND u.project_key = s.project_key AND COALESCE(u.workspace_id, '') = COALESCE(s.workspace_id, '')))
+    LEFT JOIN plans p ON p.id = u.plan_id AND p.org_id = u.org_id
+    WHERE s.id=$1 AND s.org_id=$2`, [scheduleId, orgId])
+  return mostRestrictive(...res.rows.flatMap(r => [r.own as string | null, classificationFromAnswer(r.c)]))
+}
+
 /** Classification of a schedule for export markings (same rules as the AI guard). */
 export const scheduleClassification = ofSchedule
 /** Classification of a plan for export markings. */

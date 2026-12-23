@@ -10,7 +10,7 @@ import { dataCenterSeries } from '@/lib/planning/sample-datacenter'
 const URL_ = process.env.HELP_TEST_DATABASE_URL
 if (URL_) process.env.DATABASE_URL = URL_
 const run = randomUUID().slice(0, 8)
-const A = `org_helpA_${run}`, B = `org_helpB_${run}`
+const A = `org_helpA_${run}`, B = `org_helpB_${run}`, C = `org_helpC_${run}`
 let org = A
 
 vi.mock('@/lib/auth', async orig => ({
@@ -39,14 +39,14 @@ describe.skipIf(!URL_)('help on Postgres', () => {
   beforeAll(async () => {
     db = await import('@/lib/db'); await db.initSchema()
     route = await import('@/app/api/schedules/route'); feedback = await import('./feedback')
-    for (const o of [A, B]) {
+    for (const o of [A, B, C]) {
       await db.query("INSERT INTO organizations (id, name, plan) VALUES ($1,$1,'free')", [o])
       await db.query(`INSERT INTO users (id, email, name, password_hash, org_id, role) VALUES ($1,$2,'Uma','x',$3,'owner')`, [`u_${o}`, `${o}@firm.test`, o])
     }
   }, 60_000)
   afterAll(async () => {
     if (!db) return
-    for (const o of [A, B]) await db.deleteOrganization(o, { id: 'test', email: 'test@example.com' }).catch(() => {})
+    for (const o of [A, B, C]) await db.deleteOrganization(o, { id: 'test', email: 'test@example.com' }).catch(() => {})
     await db.closePool()
   })
 
@@ -90,5 +90,45 @@ describe.skipIf(!URL_)('help on Postgres', () => {
     expect((await place(`/dashboard/programs?program=${empty.id}`)).restricted).toBe(true)
     // Another firm learns nothing from the id.
     expect((await feedback.placeMarking(feedback.parsePlace({ page: `/dashboard/programs?program=${empty.id}` }), A)).restricted).toBe(false)
+  })
+
+  it('a marking on one upload covers every update of the project, open or opened last', async () => {
+    org = C
+    const id = async (text: string, fields = {}) => String((await send(text, fields)).data.schedule.id)
+    // Only the baseline is marked: the next upload stores no marking of its own.
+    const baseline = await id(file('Depot', '2026-03-02'), { classification: 'cui' })
+    const update = await id(file('Depot', '2026-04-02'))
+    const other = randomUUID()
+    const stored = (await db.query('SELECT id, version, classification, project_key FROM schedules WHERE org_id=$1 AND id = ANY($2)', [C, [baseline, update]])).rows
+    expect(stored.find(r => r.id === update)).toMatchObject({ version: 'Update 1', classification: null })
+    const key = stored[0].project_key
+    const at = (scheduleId: string, page: string, o = C) => feedback.placeMarking(feedback.parsePlace({ page, scheduleId }), o)
+    for (const s of [baseline, update]) {
+      expect(await at(s, '/dashboard/project')).toEqual({ restricted: true, because: 'This project is marked CUI.' })
+      expect(await at(s, '/dashboard/help')).toEqual({ restricted: true, because: 'The project you last opened is marked CUI.' })
+    }
+    // What is sent from the update holds back the text and the name.
+    const auth = { orgId: C, orgName: 'Firm', userId: `u_${C}`, name: 'Uma', email: `${C}@firm.test` }
+    const sent = await feedback.sendFeedback(auth, feedback.parseFeedback({ kind: 'problem', message: 'Float looks wrong', page: '/dashboard/project', scheduleId: update, include: true }), 'https://runf9.test')
+    expect(sent).toMatchObject({ restricted: true, emailed: false })
+    expect((await db.query('SELECT schedule_name, restricted FROM feedback WHERE id=$1 AND org_id=$2', [sent.id, C])).rows[0]).toEqual({ schedule_name: null, restricted: true })
+
+    // The same project name in another workspace, or in another firm, is another project.
+    await db.query(`INSERT INTO schedules (id, user_id, org_id, name, version, source_type, file_name, uploaded_at, project_key, workspace_id)
+      SELECT $1, user_id, org_id, name, version, source_type, file_name, uploaded_at, project_key, 'w2' FROM schedules WHERE id=$2 AND org_id=$3`, [other, update, C])
+    expect((await at(other, '/dashboard/project')).restricted).toBe(false)
+    expect((await at(update, '/dashboard/project', A)).restricted).toBe(false)
+    // Uploads filed under no project do not mark each other.
+    await db.query("UPDATE schedules SET project_key='' WHERE org_id=$1 AND id = ANY($2)", [C, [baseline, update]])
+    expect((await at(update, '/dashboard/project')).restricted).toBe(false)
+    expect((await at(baseline, '/dashboard/project')).restricted).toBe(true)
+
+    // A plan behind any upload counts like a marking on it.
+    await db.query('UPDATE schedules SET project_key=$3, classification=NULL WHERE org_id=$1 AND id = ANY($2)', [C, [baseline, update], key])
+    expect((await at(update, '/dashboard/project')).restricted).toBe(false)
+    const plan = randomUUID()
+    await db.query(`INSERT INTO plans (id, org_id, user_id, name, answers) VALUES ($1,$2,$3,'Depot',$4)`, [plan, C, `u_${C}`, JSON.stringify({ 'security.classification': { status: 'known', value: 'classified' } })])
+    await db.query('UPDATE schedules SET plan_id=$1 WHERE id=$2 AND org_id=$3', [plan, baseline, C])
+    expect((await at(update, '/dashboard/project')).because).toBe('This project is marked classified.')
   })
 })
