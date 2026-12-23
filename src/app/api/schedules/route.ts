@@ -521,7 +521,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         await setScheduleImportExceptions(schedule.id, ctx.orgId, importExceptions, q)
         await createActivities(parsed.activities, q)
         await createRelationships(parsed.relationships, q)
-        if (parsed.wbsNodes?.length) await saveScheduleWbs(schedule.id, ctx.orgId, parsed.wbsNodes, q, parsed.wbsProject)
+        if (parsed.wbsNodes?.length || parsed.wbsProject) await saveScheduleWbs(schedule.id, ctx.orgId, parsed.wbsNodes ?? [], q, parsed.wbsProject)
         // Keep the original file for chain of custody (its SHA-256 is also in the audit log).
         await saveScheduleFile({ scheduleId: schedule.id, orgId: ctx.orgId, fileName: file.name, sha256, content: bytes, kept, from: source!.from }, q)
       })

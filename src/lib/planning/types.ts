@@ -127,8 +127,11 @@ export interface ScheduleOptions {
   mustFinishByAt?: string | null
 }
 
-/** One node of the source file's work breakdown structure; `seq` is its place in the file's order (parents before children). */
-export interface WbsNode { id: string; parentId: string | null; code: string; name: string; seq: number }
+/**
+ * One node of the source file's work breakdown structure; `seq` is its place in the file's order (parents before children).
+ * `fullCode`: the code is the whole path, not a part to put after the parent's ("HT-A" under "HT").
+ */
+export interface WbsNode { id: string; parentId: string | null; code: string; name: string; seq: number; fullCode?: boolean }
 
 /** The file's work breakdown structure as stored: its nodes, and the project they sit under (P6 project ID and name; null when the file names none). */
 export interface SourceWbs { project: { code: string; name: string } | null; nodes: WbsNode[] }
@@ -710,7 +713,7 @@ export interface GeneratedSchedule {
   milestoneTargets?: { key: string; label: string; target: string; activityId: string }[]
   /**
    * Uploaded schedules: the project the file's WBS hangs under, and the WBS itself (no nodes for spreadsheets and older
-   * uploads, whose activities only have the path text). `fullCodes`: each code is already the whole path, as in MS Project.
+   * uploads, whose activities have the path text at most). `fullCodes`: each code is already the whole path, as in MS Project.
    */
   sourceWbs?: { code: string; name: string | null; nodes: WbsNode[]; fullCodes?: boolean }
   /** Resources and assignments (activity ids are this schedule's); exports write them out (XER RSRC/TASKRSRC, MSP Resources/Assignments) */

@@ -41,6 +41,14 @@ function fit(text: string, font: PDFFont, size: number, max: number): string {
   return s + '…'
 }
 
+/** A WBS code cut from its start, so that the levels that tell it from its neighbors stay readable: "…L1.D0.D3". */
+function fitEnd(text: string, font: PDFFont, size: number, max: number): string {
+  let s = pdfSafe(text)
+  if (font.widthOfTextAtSize(s, size) <= max) return s
+  while (s.length > 1 && font.widthOfTextAtSize('…' + s, size) > max) s = s.slice(1)
+  return '…' + s
+}
+
 function wrap(text: string, font: PDFFont, size: number, max: number): string[] {
   const words = pdfSafe(text).split(/\s+/)
   const out: string[] = []
@@ -160,8 +168,13 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
   }
 
   /* ── Gantt pages ── */
-  const { rows } = buildWbs(s, projectName)
+  const { root, rows } = buildWbs(s, projectName)
   const COLS = [{ k: 'ID', w: 62 }, { k: 'Activity Name', w: 250 }, { k: 'Dur', w: 30 }, { k: 'Start', w: 58 }, { k: 'Finish', w: 58 }, { k: 'TF', w: 28 }]
+  // A band's code runs on past the ID column, and its name follows it, so neither is cut to the column's width. A project ID
+  // that is long itself (P6 allows 40 characters; other files have their name there) is left out of all the bands.
+  const nameEnd = M + COLS[0].w + COLS[1].w - 5, codeMax = (nameEnd - M) * 0.6
+  const codeWidth = (text: string) => bold.widthOfTextAtSize(pdfSafe(text), 6.8)
+  const withProject = codeWidth(root) <= COLS[0].w && rows.every(r => r.kind !== 'wbs' || codeWidth(r.code) <= codeMax)
   const tableW = COLS.reduce((a, c) => a + c.w, 0)
   const gx0 = M + tableW + 6, gx1 = W - M
   const showBaseline = opts.baseline ? s.activities.some(a => a.baselineStart && a.baselineFinish) : false
@@ -249,10 +262,8 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
       ? [r.code, r.name, '', fmtDate(r.node!.start), fmtDate(r.node!.finish), '']
       : [a!.code, a!.name, a!.type === 'milestone' ? '0' : String(num2(a!.duration)), `${fmtDate(barStart(a!))}${a!.actualStart ? ' A' : ''}`, `${fmtDate(barFinish(a!))}${a!.actualFinish ? ' A' : ''}`, isDone(a!) ? '' : tm ? String(num2(tm.totalFloat)) : '']
     let x = M
-    // A band's code runs on past the ID column, and its name follows it, so neither is cut to the column's width.
-    const nameEnd = M + COLS[0].w + COLS[1].w - 5
     if (isWbs) {
-      const code = fit(r.code, f, 6.8, (nameEnd - M) * 0.6)
+      const code = fitEnd(withProject ? r.code : r.node!.path, f, 6.8, codeMax)
       pg.drawText(code, { x: M + 3, y, size: 6.8, font: f, color: rgb(0.15, 0.15, 0.15) })
       const at = Math.max(M + COLS[0].w + 3 + (lvl - 1) * 8, M + 3 + f.widthOfTextAtSize(code, 6.8) + 8)
       pg.drawText(fit(r.name, f, 6.8, nameEnd - at), { x: at, y, size: 6.8, font: f, color: rgb(0.15, 0.15, 0.15) })

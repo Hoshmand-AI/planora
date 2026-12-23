@@ -94,9 +94,11 @@ export function buildWbs(s: GeneratedSchedule, projectName: string): { root: str
   const root = (s.sourceWbs && sourceRoot(s.sourceWbs.code)) || projectCode(projectName)
   const order = (a: PlanActivity, b: PlanActivity) => (t[a.id]?.earlyStart || '').localeCompare(t[b.id]?.earlyStart || '') || a.code.localeCompare(b.code)
   const nodes: WbsNode[] = []
-  if (hasSourceNodes(s)) return buildFileWbs(s, root, order, t)
-  // Uploaded schedules keep their own WBS (P6 PROJWBS path / MSP outline), not RunF9's phases.
+  // Uploaded schedules keep their own WBS, not RunF9's phases: the file's nodes, or else the path text of the activities. A file
+  // whose work all sits on the project has no bands (small P6 schedules are often built this way).
+  if (s.sourceWbs?.nodes.length) return buildFileWbs(s, root, order, t)
   if (s.activities.some(a => a.wbs)) return buildSourceWbs(s, root, order, t)
+  if (s.sourceWbs) return buildFileWbs(s, root, order, t)
   let pi = 0
   // Generated plans: judge by the template work packages (permits and procurement are shared by every type).
   const work = s.activities.filter(a => a.id.startsWith('t-'))
@@ -191,11 +193,6 @@ export function sourceWbsSplitter(paths: Iterable<string | null | undefined>): (
 
 /* ─── the file's own nodes ───────────────────────────── */
 
-const hasSourceNodes = (s: GeneratedSchedule) => {
-  const ids = new Set(s.sourceWbs?.nodes.map(n => n.id))
-  return s.activities.some(a => !!a.wbsId && ids.has(a.wbsId))
-}
-
 export interface PlacedNode { id: string; path: string; short: string; name: string; level: number; parent: PlacedNode | null }
 
 /**
@@ -208,8 +205,9 @@ export function placeNodes(nodes: readonly SourceNode[], fullCodes = false): Map
   for (const n of orderWbs([...nodes])) {
     const parent = (n.parentId && out.get(n.parentId)) || null
     const code = n.code.trim() || n.id
-    const own = fullCodes && parent && code.startsWith(`${parent.path}.`) && code.length > parent.path.length + 1 ? code.slice(parent.path.length + 1) : code
-    const at = (x: string) => (parent && !(fullCodes && own === code) ? `${parent.path}.${x}` : x)
+    const full = fullCodes || !!n.fullCode
+    const own = full && parent && code.startsWith(`${parent.path}.`) && code.length > parent.path.length + 1 ? code.slice(parent.path.length + 1) : code
+    const at = (x: string) => (parent && !(full && own === code) ? `${parent.path}.${x}` : x)
     let short = own
     for (let k = 2; used.has(at(short)); k++) short = `${own}-${k}`
     used.add(at(short))
@@ -247,8 +245,8 @@ export function wbsText(wbs: SourceWbs | null | undefined, sourceType?: string |
 
 /** The WBS code of an uploaded activity without the project, '' when it has none. */
 export function sourcePathOf(s: GeneratedSchedule): (a: PlanActivity) => string {
-  if (hasSourceNodes(s)) {
-    const placed = placeNodes(s.sourceWbs!.nodes, s.sourceWbs!.fullCodes)
+  if (s.sourceWbs?.nodes.length) {
+    const placed = placeNodes(s.sourceWbs.nodes, s.sourceWbs.fullCodes)
     return a => (a.wbsId && placed.get(a.wbsId)?.path) || ''
   }
   const split = sourceWbsSplitter(s.activities.map(a => a.wbs))

@@ -3,6 +3,7 @@
 // and the project got an invented code ("H").
 import { describe, it, expect } from 'vitest'
 import ExcelJS from 'exceljs'
+import { PDFParse } from 'pdf-parse'
 import type { Schedule } from '@/lib/db'
 import { parseScheduleFile } from '@/lib/parsers'
 import type { ParsedSchedule } from '@/lib/parsers/types'
@@ -15,7 +16,7 @@ import { lookaheadRows } from './analysis-xlsx'
 import { exportScheduleCsv } from './csv'
 import { buildIpmdarSpd } from './ipmdar-spd'
 import { exportMspXml } from './msp-xml'
-import { filterForGantt } from './pdf'
+import { exportPdf, filterForGantt, type GanttFilter } from './pdf'
 import { buildReport, type ReportInput } from './reports'
 import { buildWbs, wbsText } from './wbs'
 import { exportXer } from './xer'
@@ -54,6 +55,16 @@ const sheetRows = async (b: Buffer, name: string) => {
   wb.getWorksheet(name)!.eachRow(r => out.push({ v: (r.values as unknown[]).slice(1).map(x => String(x ?? '')), level: r.outlineLevel ?? 0 }))
   return out
 }
+
+/** The bands and activities of the Gantt, as printed. */
+const ganttText = async (g: Parameters<typeof exportPdf>[0], filter: GanttFilter = 'all') => {
+  const doc = new PDFParse({ data: await exportPdf(g, 'Harbor BL', null, { filter }) })
+  try { return (await doc.getText()).text } finally { await doc.destroy() }
+}
+const DAY = '<Start>2026-03-02T08:00:00</Start><Finish>2026-03-06T17:00:00</Finish><Duration>PT40H0M0S</Duration><DurationFormat>7</DurationFormat>'
+/** An MS Project file from [outline level, WBS code, name, summary] rows. */
+const mspXml = (rows: [level: number, wbs: string, name: string, summary?: boolean][]) => `<?xml version="1.0"?><Project xmlns="http://schemas.microsoft.com/project"><Name>H.mpp</Name><Title>Harbor Towers</Title><StartDate>2026-03-02T08:00:00</StartDate><MinutesPerDay>480</MinutesPerDay><Tasks>${
+  rows.map(([level, wbs, name, summary], i) => `<Task><UID>${i + 1}</UID><ID>${i + 1}</ID><Name>${name}</Name><WBS>${wbs}</WBS><OutlineLevel>${level}</OutlineLevel>${DAY}<Milestone>0</Milestone><Summary>${summary ? 1 : 0}</Summary></Task>`).join('')}</Tasks></Project>`
 
 describe('the WBS of an uploaded P6 file', () => {
   it('bands: file codes, names and order under the file\'s project ID; the activity on the project itself has no band', async () => {
@@ -156,5 +167,68 @@ describe('the WBS of an uploaded P6 file', () => {
     g.sourceWbs!.nodes = g.sourceWbs!.nodes.map(n => (n.code === 'B' ? { ...n, code: 'A' } : n))
     const codes = buildWbs(g, 'x').rows.filter(r => r.kind === 'wbs').map(r => r.node!.path)
     expect(codes).toEqual(['GEN', 'A', 'A.L1', 'A.L1.STR', 'A-2', 'A-2.L1', 'A-2.L1.STR', 'SW'])
+  })
+
+  it('Excel for import keeps MS Project codes that do not repeat the code above them with a point', async () => {
+    // A code mask with "-", and one code typed by hand among normal ones: neither may cost the other levels their names.
+    const files = [
+      mspXml([[1, 'HT', 'Harbor', true], [2, 'HT-A', 'Tower A', true], [3, 'HT-A-01', 'Level 1', true], [4, 'HT-A-01-1', 'Slab'], [2, 'HT-B', 'Tower B', true], [3, 'HT-B-1', 'Walls']]),
+      mspXml([[1, '1', 'Harbor', true], [2, '1.2', 'Tower A', true], [3, 'TB-L1', 'Level 1', true], [4, 'TB-L1.4', 'Pours', true], [5, 'TB-L1.4.1', 'Slab'], [2, '1.3', 'Tower B', true], [3, '1.3.1', 'Walls']]),
+    ]
+    for (const xml of files) {
+      const p = await read(xml, 'dash.xml'), { g } = uploaded(p)
+      const names = (q: ParsedSchedule) => { const by = new Map(q.wbsNodes!.map(n => [n.id, n])); return Object.fromEntries(q.activities.filter(a => a.activityType !== 'summary').map(a => [a.name, by.get(a.wbsId!)?.name])) }
+      const q = await read(await exportImportXlsx(g, 'Harbor BL'), 'back.xlsx')
+      const text = (x: ParsedSchedule) => Object.fromEntries(x.activities.filter(a => a.activityType !== 'summary').map(a => [a.name, a.wbs]))
+      expect(text(q)).toEqual(text(p))
+      expect(q.activities.map(a => a.activityId)).toEqual(p.activities.filter(a => a.activityType !== 'summary').map(a => a.activityId))
+      expect(q.warnings.join()).not.toContain('Not imported')
+      expect(names(q)).toEqual(names(p))
+      expect(q.wbsNodes!.length).toBe(p.wbsNodes!.length)
+      // Exported again, the workbook gives the bands of the file it came from.
+      const bands = (x: ParsedSchedule) => buildWbs(uploaded(x).g, 'x').rows.filter(r => r.kind === 'wbs').map(r => [r.node!.path, r.name, r.level])
+      expect(bands(q)).toEqual(bands(p))
+      expect(bands(q).map(b => b[0])).toEqual(expect.arrayContaining(xml === files[0] ? ['HT-A-01'] : ['1.2', 'TB-L1.4', '1.3']))
+      expect(text(await read(await exportImportXlsx(uploaded(q).g, 'Harbor BL'), 'again.xlsx'))).toEqual(text(p))
+    }
+  })
+
+  it('a file whose work all sits on the project gets no WBS of ours, with or without nodes in the file', async () => {
+    const onProject = XER.split('\r\n').map(l => { const c = l.split('\t'); if (c[0] === '%R' && c[7] === 'TT_Task') c[3] = '9'; return c.join('\t') })
+    const noNodes = onProject.filter(l => !/^%R\t1\d\t1\t\d+\tN\t/.test(l))
+    for (const [lines, count] of [[onProject, WBS.length], [noNodes, 0]] as const) {
+      const p = await read(lines.join('\r\n')), { g } = uploaded(p)
+      expect([p.wbsNodes!.length, p.activities.some(a => a.wbs || a.wbsId)]).toEqual([count, false])
+      for (const filter of ['all', 'critical', 'lookahead'] as const) {
+        const text = await ganttText(g, filter)
+        expect(text).toContain('Clear Site')
+        expect(text).not.toMatch(/KEEPME-01\.|Preconstruction|Structure/)
+      }
+      for (const q of [await read(exportXer(g, 'Harbor BL')), await read(await exportImportXlsx(g, 'Harbor BL'), 'back.xlsx')]) {
+        expect(wbsOf(q)).toEqual(wbsOf(p))
+        expect(q.wbsNodes!.map(n => [n.code, n.name])).toEqual(p.wbsNodes!.map(n => [n.code, n.name]))
+        expect(q.wbsProject).toEqual({ code: 'KEEPME-01', name: 'Harbor Towers' })
+      }
+      expect(exportMspXml(g, 'Harbor BL')).not.toMatch(/<OutlineLevel>[2-9]/)
+    }
+  })
+
+  it('a filter that keeps only work on the project keeps the file\'s WBS out of our phases', async () => {
+    const { g } = uploaded(await read(XER))
+    expect(buildWbs({ ...g, activities: g.activities.filter(a => a.code === 'P100') }, 'x').rows.map(r => r.code)).toEqual(['P100'])
+  })
+
+  it('PDF: a long project ID is left out of the bands, and a code too long for its place loses its start, not its end', async () => {
+    const { g } = uploaded(await read(XER))
+    expect(await ganttText(g)).toContain('KEEPME-01.B.L1.STR')
+    g.sourceWbs!.code = 'Broadway Medical Center Expansion Ph.2-3'
+    const text = await ganttText(g)
+    for (const [code, name] of BANDS) expect(text).toMatch(new RegExp(`^${code.replace(/\./g, '\\.')}\\s+${name}`, 'm'))
+    expect(text).not.toContain('Ph.2-3.')
+    const deep = Array.from({ length: 12 }, (_, i) => ({ id: `d${i}`, parentId: i ? `d${i - 1}` : null, code: `LEVEL${i}`, name: `Deep ${i}`, seq: i }))
+    g.sourceWbs!.nodes = deep
+    g.activities = g.activities.map(a => ({ ...a, wbsId: 'd11' }))
+    const cut = await ganttText(g)
+    for (const i of [8, 9, 10, 11]) expect(cut).toMatch(new RegExp(`…\\S*LEVEL${i - 1}\\.LEVEL${i}\\s+Deep ${i}`))
   })
 })

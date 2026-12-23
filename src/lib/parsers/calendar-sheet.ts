@@ -68,7 +68,8 @@ export interface WbsSheet extends SourceWbs {
 }
 /**
  * The WBS of the workbook, or null when it has none that can be read. Codes carry the project first ("HTM-U03.A.L1"), as P6
- * writes them; the project is not part of an activity's WBS, so it is taken off again.
+ * writes them; the project is not part of an activity's WBS, so it is taken off again. MS Project codes need not start with
+ * the code above them ("HT-A" under "HT", or one typed by hand): such a node keeps its whole code. No nodes: all work is on the project.
  */
 export function readWbsSheet(sheets: { name: string; grid: Grid }[]): WbsSheet | null {
   const s = sheets.find(x => x.name.trim().toUpperCase() === WBS_SHEET)
@@ -81,12 +82,13 @@ export function readWbsSheet(sheets: { name: string; grid: Grid }[]): WbsSheet |
   const nodes: WbsNode[] = [], byCode: WbsSheet['byCode'] = new Map([[root.code, { id: null, wbs: '' }]])
   for (const r of rows) {
     if (r === root || byCode.has(r.code)) continue
-    if (!known.has(r.parent) || !r.code.startsWith(`${r.parent}.`)) return null
-    const short = r.code.slice(r.parent.length + 1), path = r.code.slice(root.code.length + 1)
-    nodes.push({ id: r.code, parentId: r.parent === root.code ? null : r.parent, code: short, name: r.name || short, seq: nodes.length })
+    if (!known.has(r.parent) || !r.code.startsWith(`${root.code}.`) || r.code.length === root.code.length + 1) return null
+    const path = r.code.slice(root.code.length + 1), extendsParent = r.code.startsWith(`${r.parent}.`) && r.code.length > r.parent.length + 1
+    const short = extendsParent ? r.code.slice(r.parent.length + 1) : path
+    nodes.push({ id: r.code, parentId: r.parent === root.code ? null : r.parent, code: short, name: r.name || short, seq: nodes.length, ...(extendsParent ? {} : { fullCode: true }) })
     byCode.set(r.code, { id: r.code, wbs: r.name && r.name !== short ? `${path} ${r.name}` : path })
   }
-  return nodes.length ? { project: { code: root.code, name: root.name || root.code }, nodes, byCode } : null
+  return { project: { code: root.code, name: root.name || root.code }, nodes, byCode }
 }
 
 /** Sheets the importer reads for these purposes (never reported as ignored). */

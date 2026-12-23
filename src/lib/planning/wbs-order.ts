@@ -3,7 +3,7 @@
 import type { WbsNode } from './types'
 
 /** The nodes in the source's order, parents before their children; `seq` is the position. A parent not in the list (or a loop) makes a top node. */
-export function orderWbs(nodes: { id: string; parentId: string | null; code: string; name: string; seq?: number | null }[]): WbsNode[] {
+export function orderWbs(nodes: { id: string; parentId: string | null; code: string; name: string; seq?: number | null; fullCode?: boolean }[]): WbsNode[] {
   const byId = new Map(nodes.map(n => [n.id, n]))
   const under = new Map<string | null, typeof nodes>()
   for (const n of nodes) {
@@ -17,7 +17,7 @@ export function orderWbs(nodes: { id: string; parentId: string | null; code: str
       const { n, parentId: p } = stack.pop()!
       if (seen.has(n.id)) continue
       seen.add(n.id)
-      out.push({ id: n.id, parentId: p, code: n.code, name: n.name, seq: out.length })
+      out.push({ id: n.id, parentId: p, code: n.code, name: n.name, seq: out.length, ...(n.fullCode ? { fullCode: true } : {}) })
       const kids = [...(under.get(n.id) ?? [])].sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity) || 0)
       for (const k of kids.reverse()) stack.push({ n: k, parentId: n.id })
     }

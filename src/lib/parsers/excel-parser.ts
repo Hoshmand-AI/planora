@@ -387,6 +387,10 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     // The sheet chosen above stays when the links fit it about as well as any other.
     if (most > 0 && !(pool.includes(pick) && cover(pick) >= most * 0.8)) pick = pool.find(c => cover(c) === most)!
   }
+  // RunF9's own workbook: TASK holds the activities. Where the activity IDs are numbers themselves (MS Project files), its copy
+  // for MS Project, numbered by row, could pass for it.
+  const ownTask = ownWbs ? candidates.find(c => c.x.name.trim().toUpperCase() === 'TASK') : undefined
+  if (ownTask) pick = ownTask
   if (!pick) {
     throw new Error('No schedule table found: expected a header row (within the first 15 rows) with columns such as "Activity ID", "Activity Name", "Duration", "Start", "Finish"')
   }
@@ -401,7 +405,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     const twin = (c: SheetTable) => {
       const w = weights.get(c)
       const rowNumbered = (k: Set<string>) => k.size > 0 && [...k].every(x => /^\d+$/.test(x))
-      return !!mine && !!w && w.rows > 0 && c.h.fields.has('code') && w.rows === mine.rows && rowNumbered(w.keys) && !rowNumbered(mine.keys) && [...w.names].every(n => mine.names.has(n))
+      return !!mine && !!w && w.rows > 0 && c.h.fields.has('code') && w.rows === mine.rows && rowNumbered(w.keys) && (pick === ownTask || !rowNumbered(mine.keys)) && [...w.names].every(n => mine.names.has(n))
     }
     const twins = candidates.filter(c => c !== pick && twin(c))
     for (const c of twins) ex.add({ severity: 'info', entity: 'other', field: `Worksheet "${c.x.name}"`, disposition: 'dropped', message: `The sheet lists the same activities as "${sheet.name}", numbered by row; it was not needed` })
