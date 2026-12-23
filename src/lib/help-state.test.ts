@@ -54,7 +54,8 @@ describe('where feedback goes, in the dialog', () => {
     expect(whereItGoes(cloud, clear, 'ada@acme.test')).toBe('Emailed to support@x.test. The reply goes to ada@acme.test.')
     for (const c of [null, 'failed' as const, { restricted: true, because: 'This plan is marked CUI.' }]) {
       const t = whereItGoes(cloud, c, 'ada@acme.test')
-      expect(t).not.toMatch(/^Emailed|The reply goes/)
+      expect(t).not.toMatch(/^Emailed/)
+      expect(t).not.toContain('The reply goes')
       expect(t).toContain('Do not write controlled information here.')
     }
     expect(whereItGoes(cloud, { restricted: true, because: 'This plan is marked CUI.' }, null)).toMatch(/^This plan is marked CUI\. .*your text is not emailed/)

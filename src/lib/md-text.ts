@@ -9,7 +9,7 @@ const AT = 0xe100
 /** `text` so that Markdown shows it exactly as written; ordinary names (and IDs like A_100) are left as they are. */
 export function mdText(text: string): string {
   return text
-    .replace(/\\(?=[\\`*_[\]<>|])/g, '\\\\')
+    .replace(/\\/g, '\\\\')
     .replace(/[*`|]/g, '\\$&')
     .replace(/(?<![\p{L}\p{N}_])_+|_+(?![\p{L}\p{N}_])/gu, run => '\\_'.repeat(run.length))
     .replace(/\[(?=[^\]]*\]\()/g, '\\[').replace(/<(?=https?:)/gi, '\\<')

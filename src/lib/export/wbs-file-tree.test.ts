@@ -223,7 +223,7 @@ describe('the WBS of an uploaded P6 file', () => {
     expect(await ganttText(g)).toContain('KEEPME-01.B.L1.STR')
     g.sourceWbs!.code = 'Broadway Medical Center Expansion Ph.2-3'
     const text = await ganttText(g)
-    for (const [code, name] of BANDS) expect(text).toMatch(new RegExp(`^${code.replace(/\./g, '\\.')}\\s+${name}`, 'm'))
+    for (const [code, name] of BANDS) expect(text).toMatch(new RegExp(`^${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+${name}`, 'm'))
     expect(text).not.toContain('Ph.2-3.')
     const deep = Array.from({ length: 12 }, (_, i) => ({ id: `d${i}`, parentId: i ? `d${i - 1}` : null, code: `LEVEL${i}`, name: `Deep ${i}`, seq: i }))
     g.sourceWbs!.nodes = deep

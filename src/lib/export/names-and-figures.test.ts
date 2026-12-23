@@ -54,6 +54,8 @@ describe('names print as the file writes them', () => {
       expect(tableCells(`| A1 | ${mdText(n)} | 5 |`).map(c => plain(inlineRuns(c)))).toEqual(['A1', n, '5'])
       expect(showEscapes(hideEscapes(mdText(n)))).toBe(n)
     }
+    // A name that ends in a backslash leaves the formatting around it alone.
+    expect(plain(inlineRuns(`**${mdText('Pour A\\')}** next`))).toBe('Pour A\\ next')
     expect(mdText('Form & pour slab, A_100 (Level 2)')).toBe('Form & pour slab, A_100 (Level 2)')
   })
   it('in the PDF and the Word file of a report', async () => {
