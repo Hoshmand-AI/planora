@@ -8,14 +8,15 @@ import type { ScheduleEditChange } from '@/lib/planning/uploaded-edits'
 
 /** Changes stay highlighted for this many days. */
 export const HIGHLIGHT_DAYS = 7
-export const MAX_MOVED = 200
+/** The moved activities that carry their code and name. The rest carry only the days: the Gantt marks every one by its id. */
+export const MAX_NAMED = 200
 
 export interface ChangeImpact {
   windowDays: number
   /** Activities an edit touched directly in the window, newest first */
   changed: { id: string; code: string; name: string; what: string; before: string; after: string; by: string; at: string; reason: string }[]
-  /** Open activities whose dates differ from the schedule as submitted, largest move first */
-  moved: { id: string; code: string; name: string; startDays: number; finishDays: number }[]
+  /** Every open activity whose dates differ from the schedule as submitted, largest move first */
+  moved: { id: string; code?: string; name?: string; startDays: number; finishDays: number }[]
   movedCount: number
   /** How far the edits move the finish the schedule as submitted is held against (finishMove; calendar days, + is later), and whose it is when there are two */
   finishMovedDays: number | null
@@ -55,5 +56,5 @@ export async function loadChangeImpact(scheduleId: string, orgId: string, now = 
   }
   moved.sort((x, y) => Math.abs(y.finishDays) - Math.abs(x.finishDays) || Math.abs(y.startDays) - Math.abs(x.startDays))
   const move = finishMove(submitted.analysis, data.analysis, data.activities)
-  return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.slice(0, MAX_MOVED), movedCount: moved.length, finishMovedDays: move?.days ?? null, finishOf: move?.who ?? null }
+  return { windowDays: HIGHLIGHT_DAYS, changed, moved: moved.map(({ code, name, ...m }, i) => (i < MAX_NAMED ? { ...m, code, name } : m)), movedCount: moved.length, finishMovedDays: move?.days ?? null, finishOf: move?.who ?? null }
 }

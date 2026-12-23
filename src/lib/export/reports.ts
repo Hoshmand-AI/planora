@@ -93,7 +93,8 @@ export const MAX_ACTIVITY_ROWS = 10_000
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 const open = (a: Activity) => a.status !== 'complete' && !a.actualFinish
 const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !== 'loe'
-const STATUS = { on_track: 'On track', attention: 'Watch', at_risk: 'At risk', complete: 'Complete', no_baseline: 'No baseline yet' } as const
+/** A schedule's status in words. */
+export const STATUS = { on_track: 'On track', attention: 'Watch', at_risk: 'At risk', complete: 'Complete', no_baseline: 'No baseline yet' } as const
 
 /** "Baseline: Update 0 'Baseline' uploaded MM/DD/YYYY" — the source every table here measures against. */
 export function baselineLine(r: Pick<ReportInput, 'analysis' | 'activities'> & { schedule?: Pick<Schedule, 'sourceType'> }): string {

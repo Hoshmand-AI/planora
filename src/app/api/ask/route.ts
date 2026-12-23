@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { api } from '@/lib/server/api'
 import { getScheduleById, createChatMessage, getChatMessages } from '@/lib/db'
 import { loadScheduleData } from '@/lib/planning/service'
+import { assessScheduleDcma } from '@/lib/planning/dcma-service'
 import { askScheduleQuestion } from '@/lib/openai'
 import { randomUUID as uuid } from 'crypto'
 import { groundedAsk } from '@/lib/rag/answer'
@@ -17,7 +18,10 @@ export const POST = api({ permission: 'ai.use' }, async (req, { auth }) => {
 
   const data = await loadScheduleData(scheduleId, auth.orgId)
   if (!data) return NextResponse.json({ error: 'Schedule not found' }, { status: 404 })
-  const { schedule, activities, relationships, brief, hasLogic } = data
+  const { schedule, activities, relationships, brief, hasLogic, analysis } = data
+  // The checks as the Health page shows them; a question is still answered without them.
+  const dcma = await assessScheduleDcma(data, auth.orgId, auth.settings.quality).then(x => x.dcma).catch(() => null)
+  const context = { schedule, activities, relationships, brief, hasLogic, analysis, dcma }
 
   await createChatMessage({ id: uuid(), scheduleId, userId: auth.userId, role: 'user', content: question, createdAt: new Date().toISOString() })
 
@@ -27,13 +31,13 @@ export const POST = api({ permission: 'ai.use' }, async (req, { auth }) => {
   let documents = null
   if (useDocuments === true) {
     const { scope } = await projectScope(auth.orgId, String(scheduleId))
-    const grounded = await groundedAsk(String(question), { schedule, activities, relationships, brief, hasLogic }, {
+    const grounded = await groundedAsk(String(question), context, {
       scope, includeUnreviewed: includeUnreviewed === true, userId: auth.userId, projectClassification: await projectClassification(schedule.id, auth.orgId),
     })
     answer = grounded.answer
     documents = grounded.documents
   } else {
-    answer = await askScheduleQuestion(question, { schedule, activities, relationships, brief, hasLogic })
+    answer = await askScheduleQuestion(question, context)
   }
 
   const documentIds = documents ? [...new Set([...documents.sources, ...documents.flagged].map(s => s.documentId))] : []

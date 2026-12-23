@@ -185,12 +185,23 @@ function fromText(text: string): { best: Scored | null; runnerUp: Scored | null;
 }
 
 /**
+ * A delay or change event entered as an activity ("Differing Site Condition - Rock at Tower A Piers"). It names the work it
+ * hit, but it is not that work, so it has no place in the trade order. Read narrowly: impact glazing, impact fees and a
+ * ceiling suspension system are ordinary work.
+ */
+const EVENT = new RegExp([
+  '\\b(differing|changed|unforeseen|concealed) (site )?conditions?\\b', '\\bdelays?\\b', '\\bchange (orders?|directives?)\\b', '\\bstop work\\b',
+  '\\bsuspension of work\\b', '\\b(work|project|site) suspension\\b', '\\bsuspension (period|order|notice)\\b', '\\bimpacts?( (of|to|from|on|due|period|event)\\b|$)',
+].join('|'))
+
+/**
  * Classify one activity name (WBS path as a secondary signal). Deterministic; returns the work stage,
  * its category, a confidence and the terms that matched.
  */
 export function classifyName(name: string, wbs?: string | null): Classification {
   const n = normalizeName(name)
   const expansions = n.expansions.map(e => `${e.abbr.toUpperCase()} = ${e.full}`)
+  if (EVENT.test(n.text)) return result(null, null, null, 0, expansions, 'none')
   const own = fromText(n.text)
   const w = wbs ? fromText(normalizeName(wbs).text) : null
   const tax = taxonomyClassify(name, wbs ?? undefined)

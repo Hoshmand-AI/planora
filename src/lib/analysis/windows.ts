@@ -433,8 +433,8 @@ function relsInto(u: WindowUpdate, codeOf: Map<string, string>, code: string): M
 /** Work days an unstarted activity is scheduled on (its remaining duration when that differs from the original). */
 const effectiveDuration = (a: Activity, days: (d: number) => number) => days(scheduledRemaining(a) ?? a.duration)
 
-/** What changed on one driving-path activity between the two updates. */
-function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): DriverChange[] {
+/** What changed on one driving-path activity between the two updates. `attributed`: the calendar days it moved the finish. */
+function driverChanges(P: Pair, code: string, e0: Map<string, Activity>, attributed: number): DriverChange[] {
   const { E, L } = P
   const e = P.eBy.get(code), l = P.lBy.get(code)
   if (!l) return e ? [{ kind: 'logic', detail: 'deleted in the later update' }] : []
@@ -458,7 +458,12 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
     if (!l.actualStart && l.status === 'not_started' && fs && fs.slice(0, 10) < dd.slice(0, 10)) out.push({ kind: 'progress', detail: `forecast to start ${fmtDate(fs)} but not started by the data date ${fmtDate(dd)}` })
     else if (!l.actualFinish && l.status !== 'complete' && ff && ff.slice(0, 10) < dd.slice(0, 10)) out.push({ kind: 'progress', detail: `forecast to finish ${fmtDate(ff)} but still open at the data date ${fmtDate(dd)} (${l.remainingDuration} wd remaining)` })
     else if (l.actualFinish && ff && l.actualFinish.slice(0, 10) > ff.slice(0, 10)) out.push({ kind: 'progress', detail: `finished ${fmtDate(l.actualFinish)}, forecast ${fmtDate(ff)}` })
-    else if (l.actualStart && !e.actualStart && fs && l.actualStart.slice(0, 10) > fs.slice(0, 10)) out.push({ kind: 'progress', detail: `started ${fmtDate(l.actualStart)}, forecast ${fmtDate(fs)}` })
+    else if (l.actualStart && !e.actualStart && fs && l.actualStart.slice(0, 10) > fs.slice(0, 10)) {
+      // Work under way is explained by what is left of it too, and a late start never explains days gained.
+      const late = `started ${fmtDate(l.actualStart)}, forecast ${fmtDate(fs)}`
+      const left = l.actualFinish || l.status !== 'in_progress' ? null : `${num2(l.remainingDuration)} wd remaining of ${num2(l.duration)} at the data date ${fmtDate(dd)}`
+      out.push({ kind: 'progress', detail: !left ? late : attributed < 0 ? left : `${late}; ${left}` })
+    }
     else if (l.status === 'in_progress' && !l.actualFinish && ff && !out.length) {
       // Work it did before it was forecast to start: only the days from that start were ever forecast, not the wait before it.
       const early = !e.actualStart && l.actualStart && fs && fs.slice(0, 10) > dd.slice(0, 10) ? `started ${fmtDate(l.actualStart)}, ahead of the forecast ${fmtDate(fs)}; ` : ''
@@ -549,7 +554,7 @@ function pathDrivers(P: Pair, path: string[], e0: Step, l1: Step, hiddenAt: Set<
   const eBy = new Map(e0.res.activities.map(a => [a.activityId, a])), lBy = new Map(l1.res.activities.map(a => [a.activityId, a]))
   return attributePath(path, before, after).map(({ code, days, workDays, absorbed, at }) => ({
     code, name: P.lBy.get(code)?.name ?? P.eBy.get(code)?.name ?? code, days, workDays,
-    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: withLatePredecessor(driverChanges(P, code, eBy), days, latePredecessor(P, code, before, after)),
+    before: fin(eBy.get(code)), after: fin(lBy.get(code)), changes: withLatePredecessor(driverChanges(P, code, eBy, days), days, latePredecessor(P, code, before, after)),
     hiddenBy: path.slice(Math.max(0, path.indexOf(at))).find(x => hiddenAt.has(x)) ?? null,
     ...(absorbed ? { absorbed } : {}),
   }))

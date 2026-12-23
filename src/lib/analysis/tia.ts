@@ -25,8 +25,9 @@ import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
 import { dayDelta, lagCalendarText } from '@/lib/planning/cpm-input'
 import { constraintText } from '@/lib/planning/uploaded-edits'
-import { contractTarget, finishLimitOf } from '@/lib/planning/contract-target'
+import { contractTarget, finishLimitOf, MUST_FINISH } from '@/lib/planning/contract-target'
 import { analyzeSchedule, type ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
+import { finishPosition } from '@/lib/analysis/finish-position'
 import { fmtDate } from '@/lib/format'
 
 // 2: the CPM's late dates, FF leads and work with only SS / SF successors were corrected, and schedules can run to the minute.
@@ -656,6 +657,14 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
   }
   findings.push(`Project finish (logic-driven): ${fmtDate(pfB.logic)} → ${fmtDate(pfA.logic)} (${signed(projectFinish.impactCd.logic)} cd, ${signed(projectFinish.impactWd.logic)} wd on ${defCal.name}).`)
   if (target?.project) findings.push(`Against the required finish ${fmtDate(target.date)} (${target.dateSource}), the project finish is ${signed(calDays(target.date, pfB.logic))} cd before and ${signed(calDays(target.date, pfA.logic))} cd after insertion (+ = late).`)
+  else if (net.mustFinishBy) {
+    // The milestone is held to its own date: the file's Must Finish By is still the last activity's to meet.
+    const pos = finishPosition(after.analysis), late = calDays(net.mustFinishBy, pfA.logic) ?? 0, was = calDays(net.mustFinishBy, pfB.logic) ?? 0
+    const last = after.analysis.lastActivity
+    if (late > 0 && (pos.projectMissed || (pos.separate && pos.required?.source === MUST_FINISH))) {
+      findings.push(`The last activity${last ? ` (${last.code} ${last.name})` : ''} is forecast ${fmtDate(pfA.logic)}, ${late} calendar day${late === 1 ? '' : 's'} after the ${MUST_FINISH} ${fmtDate(net.mustFinishBy)}; without the fragnet it ${was > 0 ? `is ${was} calendar day${was === 1 ? '' : 's'} after it` : 'meets that date'}.`)
+    }
+  }
   findings.push(fragnetOnPath.length ? `Fragnet activities on the driving path to ${drivingPath.target ?? 'the project finish'} after insertion: ${fragnetOnPath.join(', ')}.` : `No fragnet activity is on the driving path to ${drivingPath.target ?? 'the project finish'} after insertion.`)
   const moved = milestones.filter(m => m.kind !== 'contract' && (m.impactCd.logic ?? 0) !== 0)
   if (moved.length) findings.push(`Other milestones that move: ${moved.map(m => `${m.code} ${signed(m.impactCd.logic)} cd`).join(', ')}.`)
