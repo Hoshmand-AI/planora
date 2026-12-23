@@ -20,10 +20,15 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-')
 const dump = path.join(outDir, `runf9-${stamp}.dump`)
 
 const started = Date.now()
-execFileSync(process.env.PG_BIN ? path.join(process.env.PG_BIN, 'pg_dump') : 'pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--compress=6', `--file=${dump}`, url], { stdio: 'inherit' })
-
-const db = new pg.Client({ connectionString: url, ssl: /localhost|127\.0\.0\.1|sslmode=disable/.test(url) ? false : { rejectUnauthorized: true } })
+const db = new pg.Client({ connectionString: url, ssl: /localhost|127\.0\.0\.1|sslmode=disable/.test(url) ? false : { rejectUnauthorized: true }, keepAlive: true })
 await db.connect()
+// The dump and the counts read one snapshot, so what people write while the backup runs is in neither.
+await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+// This connection waits while pg_dump runs; a server limit on idle transactions would end it on a long dump.
+await db.query('SET LOCAL idle_in_transaction_session_timeout = 0')
+const snapshot = (await db.query('SELECT pg_export_snapshot() AS id')).rows[0].id
+execFileSync(process.env.PG_BIN ? path.join(process.env.PG_BIN, 'pg_dump') : 'pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--compress=6', `--snapshot=${snapshot}`, `--file=${dump}`, url], { stdio: 'inherit' })
+
 const tables = (await db.query(`SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename`)).rows.map(r => r.tablename)
 const counts = {}
 for (const t of tables) counts[t] = Number((await db.query(`SELECT COUNT(*)::bigint AS n FROM "${t}"`)).rows[0].n)
@@ -31,6 +36,7 @@ const migration = tables.includes('schema_migrations') ? Number((await db.query(
 const auditHeads = tables.includes('audit_events')
   ? Object.fromEntries((await db.query(`SELECT DISTINCT ON (org_id) org_id, hash FROM audit_events ORDER BY org_id, seq DESC`)).rows.map(r => [r.org_id, r.hash]))
   : {}
+await db.query('COMMIT')
 await db.end()
 
 const sha256 = createHash('sha256').update(fs.readFileSync(dump)).digest('hex')

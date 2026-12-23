@@ -51,14 +51,27 @@ curl -H "Authorization: Bearer pk_live_…" https://runf9.ai/api/portfolio
 | GET | `/api/schedules/windows?id=…[&format=csv\|xlsx]` | read-only | Windows analysis of the update series `id` belongs to: per consecutive pair, data dates, finish-milestone movement, driving-path start/end and the movement split into progress, added/deleted activities and revisions (logic, durations, constraints, calendars) by half-step recalculation; plus the finish-float / BEI trend |
 | GET | `/api/schedules/{id}/evm[?format=xlsx]` | read-only | Earned value (BAC, PV, EV, AC, SV, CV, SPI, CPI, EAC by the CPI and CPI×SPI methods, ETC, VAC, TCPI, earned schedule SPI(t)/SV(t)) per update and WBS node, against the upload's resolved baseline, with the costs read from the stored original file (P6 resource assignments and expenses, MS Project cost fields, cost columns) and integrity checks oriented to ANSI/EIA-748 principles. Only real cost data is used: `status` is `not_available` with the missing inputs listed, or `partial` (no actual costs: PV/EV/SPI only, CPI never computed) |
 | GET | `/api/schedules/evm?id=…` | read-only | Earned value trend of the update series `id` belongs to, one point per data date (a same-date reissue supersedes the earlier upload) |
+| GET | `/api/schedules/{id}/brief` | read-only | The Daily Brief of the project, calculated without AI on the upload with the edits made in RunF9: what finished and started since the last working day, what starts and finishes today, what is overdue, what drives the finish, open risks, issues and change items, logic findings, and a version each for the project manager, the field and the client. `?asOf=YYYY-MM-DD` (default today), `&tz=` minutes behind UTC, `&whatIfActivity=<activity ID>&whatIfDays=<work days>`; `&view=alerts` returns only `{ alerts }` |
+| GET | `/api/schedules/{id}/changes` | read-only | What was edited in RunF9 in the last 7 days and which activities moved because of it: `changed`, `moved` (the 200 largest moves), `movedCount`, `finishMovedDays` |
+| GET | `/api/schedules/{id}/register` | read-only | The project register: risks, issues, potential change orders, change requests, change orders and contract amendments (`items`, `kinds`). It belongs to the project, so it carries across updates |
+| GET | `/api/schedules/{id}/resources` | read-only | Resource loading, peak against available, histograms and over-allocated periods with the activities behind them. `?bucket=day\|week\|month` (default week), `&resource=<id>`, `&availability={"<resourceId>": unitsPerDay}`, `&basis=scenario`. A file without resources returns `state: "no_resource_data"` |
+| GET | `/api/schedules/{id}/logic-suggestions` | read-only | Loose ends, work tied only to the finish, links against the usual trade order and links implied by others, with a proposed link for each loose end. Calculated without AI, on the schedule with the RunF9 edits |
+| GET | `/api/schedules/{id}/time-impact` | read-only | Delay events of an update with their number of runs, the activities and calendars a fragnet can use, and the previous update |
+| GET | `/api/schedules/{id}/time-impact/{eventId}` | read-only | One delay event with its fragnet, evidence and time impact analysis runs (newest first) |
+| GET | `/api/schedules/{id}/time-impact/{eventId}/runs` | read-only | The runs of a delay event, newest first |
+| GET | `/api/schedules/{id}/time-impact/{eventId}/runs/{runId}` | read-only | One run and its event; `?format=pdf\|docx\|xlsx\|md` downloads the time impact analysis report. Report downloads count against the hourly export limit and are audited as `tia.report` |
+| GET | `/api/plans/{id}/resources` | read-only | The same resource analysis for a generated plan (`bucket`, `resource`, `availability`). `400` before the plan has a schedule; `state: "no_resource_data"` for a plan without resources |
 | PATCH | `/api/plans/{id}` | scheduler | Record interview answers: `{ "answers": { "<questionId>": { "status": "known", "value": … } } }`. An invalid value (e.g. an option that is not listed) returns `400` with code `invalid_answer` and `errors` per question naming the valid options; nothing is saved. Yes/no questions accept `true`/`false` (or `"yes"`/`"no"`). |
 | POST | `/api/plans/{id}/generate` | scheduler | Generate or regenerate the schedule |
+
+Changes to the register, delay events and time impact runs, and leveling resources, need a signed-in member: on
+those paths a key can only read.
 
 ### Errors
 
 - A key used on any other endpoint gets `403` with code `api_key_not_allowed`.
 - An unknown, expired or revoked key gets `401` with code `invalid_api_key`.
-- Every error response includes a `requestId`. Quote it when you contact support.
+- Every response carries its request id in the `x-request-id` header; many error bodies also include it as `requestId`. Quote it when you contact support.
 
 ### Workspaces (ethical walls)
 
@@ -211,4 +224,4 @@ The signing secret (`whsec_…`) is shown once when you add the endpoint.
 | `RUNF9_SUPPORT_EMAIL` | Where Help and feedback messages are emailed (default: `EMAIL_REPLY_TO`, else support@hoshmand.ai). A self-hosted install emails feedback only when this is set; an air-gapped one never does. Messages are always listed under **Beta access** for platform operators |
 | `RUNF9_ACCESS_REQUEST_EMAIL` | Where "Request access" links on the landing and sign-in pages send email. Without it the sign-in page hides the link and the landing page's "Request access" opens the sign-in page |
 
-Every other setting, including on-premises and air-gapped ones, is listed in [operations/ON-PREM-INSTALL.md](operations/ON-PREM-INSTALL.md).
+The other settings, including on-premises and air-gapped ones, are described in [operations/ON-PREM-INSTALL.md](operations/ON-PREM-INSTALL.md).

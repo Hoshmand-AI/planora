@@ -108,7 +108,7 @@ const env = {
   RUNF9_ALLOWED_HOSTS: 'egress-control.example.com',
   JWT_SECRET: process.env.JWT_SECRET || 'no-egress-check-secret',
   // No cloud keys or email provider in an air-gapped install.
-  ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', RESEND_API_KEY: '', POSTMARK_API_TOKEN: '',
+  ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', RESEND_API_KEY: '', POSTMARK_TOKEN: '',
 }
 // An air-gapped network has no route to the internet, so no proxy: remove every proxy setting, or
 // traffic would go to the (local) proxy first and slip past the guard.

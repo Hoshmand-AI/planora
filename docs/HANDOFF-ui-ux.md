@@ -1,5 +1,7 @@
 # RunF9 UI/UX work: handoff
 
+_History: commit `d5670fa` shipped with PR 145; the current handoff is [HANDOFF.md](HANDOFF.md)._
+
 Written 2026-11-15 so the work can continue in another Claude Code session or account.
 Read `CLAUDE.md` at the repo root first: it holds the shipping rules, the check commands and the security rules.
 
