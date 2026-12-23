@@ -54,9 +54,12 @@ const NUM_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, f
   eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
   twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000 }
 const WORD = `(?:${Object.keys(NUM_WORDS).join('|')})`
-// "20", "twenty-five (25)", "three hundred and sixty-five (365)" as one group, never a part of a longer number.
+// Between two words of one number: "sixty-five", "three hundred", "hundred and sixty"; "ten-fifteen" is a range.
+const JOIN = String.raw`(?:(?<=ty)[- ](?=(?:one|two|three|four|five|six|seven|eight|nine)\b)|(?<=hundred|thousand)(?:-| and | )|[- ](?=hundred|thousand))`
+// "20", "twenty-five (25)", "three hundred and sixty-five (365)" as one group, never a part of a longer number. In a
+// range ("10-20 days") the last number counts.
 // Sentences have single spaces (see sentences()).
-const NUM = String.raw`(?<![\w-])((?:\d{1,4}(?:,\d{3})*|${WORD}(?:(?:-| |(?<=hundred|thousand) and )${WORD}){0,8})(?: ?\(\d{1,4}(?:,\d{3})*\))?)`
+const NUM = String.raw`(?<!\w|(?:ty|hundred|thousand)-)((?:\d{1,4}(?:,\d{3})*|${WORD}(?:${JOIN}${WORD}){0,8})(?: ?\(\d{1,4}(?:,\d{3})*\))?)`
 /** The value of what NUM matched: the figure in brackets when there is one (what contracts mean by it), else the words added up. */
 function num(s: string): number {
   const figure = /\(([\d,]+)\)/.exec(s)?.[1] ?? (/^\d/.test(s) ? s : null)

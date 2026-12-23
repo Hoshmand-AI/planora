@@ -89,7 +89,7 @@ describe('cost extraction', () => {
   })
 
   it('reads amounts written with a decimal comma, and leaves thousands groups alone', async () => {
-    expect(['1234,50', '1.234,50', '(1.234,50)', '-1.234,5', '1.234,50 €', '1.234.567,89'].map(v => parseMoney(v))).toEqual([1234.5, 1234.5, -1234.5, -1234.5, 1234.5, 1234567.89])
+    expect(['1234,50', '1.234,50', '(1.234,50)', '-1.234,5', '1.234,50 €', '1.234.567,89', '1234,50 kr.'].map(v => parseMoney(v))).toEqual([1234.5, 1234.5, -1234.5, -1234.5, 1234.5, 1234567.89, 1234.5])
     expect(['1,234', '$1,234.50', '(1,000)', '1.234', '1,234,567'].map(v => parseMoney(v))).toEqual([1234, 1234.5, -1000, 1.234, 1234567])
     // Beside a cell that proves the decimal comma, "1.234" is a thousands group too.
     const csv = 'Activity ID;Activity Name;Duration;Budgeted Cost;Actual Cost\nA1;One;2,5;1234,50;1.234,50\nA2;Two;5;1.234;1,234\n'

@@ -4,6 +4,7 @@ import path from 'path'
 import ExcelJS from 'exceljs'
 import { parseXER } from './xer-parser'
 import { parseMSProjectXML } from './xml-parser'
+import { weekPeriods } from './msp-time'
 import { parseP6Xml } from './p6-xml-parser'
 import { parseSpreadsheet } from './excel-parser'
 import { ExceptionCollector, exceptionHeader, summarizeExceptions, asExceptionReport, type ExceptionReport } from './exceptions'
@@ -196,6 +197,8 @@ describe('MS Project alternative work weeks', () => {
   it.each([['with a week of its own', `<WeekDays>${days('0')}</WeekDays>`], ['without one', '']])('a calendar %s keeps its usual week, and the import says so', (_, own) => {
     const p = parseMSProjectXML(file(own, push), 's')
     expect(p.calendars![0].workDays).toEqual([1, 2, 3, 4, 5])
+    // The reader of splits and lags sees the same week.
+    expect(weekPeriods(file(own, push)).get('1')![6] ?? []).toEqual([])
     expect(rec(p.exceptions, 'Calendar.WorkWeeks')).toMatchObject({ severity: 'loss', entity: 'calendar', count: 1, examples: ['Site'] })
     expect(p.warnings.join(' ')).toContain('Calendar "Site": an alternative work week is not read')
   })

@@ -19,7 +19,8 @@ const STANDARD_DAY: [number, number][] = [[480, 720], [780, 1020]]
 export function weekPeriods(xml: string): Map<string, WeekPeriods> {
   const raw = new Map(xmlBlocks(firstXmlBlock(xml, 'Calendars') ?? '', 'Calendar').map(b => {
     const week: WeekPeriods = Array(7).fill(null)
-    const named = b.split(/<Exceptions[\s>]/)[0]
+    // Without its alternative work weeks, whose WeekDays are not the calendar's own.
+    const named = withoutXmlBlocks(b, ['WorkWeeks']).split(/<Exceptions[\s>]/)[0]
     for (const wd of xmlBlocks(firstXmlBlock(named, 'WeekDays') ?? '', 'WeekDay')) {
       const day = parseInt(text(wd, 'DayType'), 10)
       if (!(day >= 1 && day <= 7)) continue

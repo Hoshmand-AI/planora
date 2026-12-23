@@ -57,14 +57,16 @@ export function screenScheduleText<T extends Pick<ScheduleContext, 'schedule' | 
   for (const t of [schedule.name, ...activities.flatMap(a => [a.name, a.wbs]), analysis?.finishMilestone?.name, analysis?.lastActivity?.name]) if (t && !withheld.has(t) && bad(t)) withheld.add(t)
   const longestFirst = [...withheld].sort((x, y) => y.length - x.length)
   let changed = withheld.size > 0
+  const withoutNames = (t: string) => longestFirst.reduce((x, n) => x.split(n).join(WITHHELD_NAME), t)
   const line = (t: string) => {
     if (!t) return t
-    const named = longestFirst.reduce((x, n) => x.split(n).join(WITHHELD_NAME), t)
+    const named = withoutNames(t)
     const out = bad(named) ? WITHHELD_LINE : named
     if (out !== t) changed = true
     return out
   }
-  const lines = (t: string) => t.split('\n').map(line).join('\n')
+  // The names first: one can hold a line break.
+  const lines = (t: string) => withoutNames(t).split('\n').map(line).join('\n')
   const name = (t: string) => (withheld.has(t) ? WITHHELD_NAME : t)
   const screened = {
     ...context,

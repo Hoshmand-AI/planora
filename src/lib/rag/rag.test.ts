@@ -368,6 +368,8 @@ describe('scheduling requirement extraction', () => {
     expect(kinds('The Contractor shall submit the baseline schedule within twenty-one (21) days.')).toMatchObject({ baseline_submittal: 'submit within 21 days' })
     // A range is not added up, and the tail of a number that is not understood is not read as one.
     expect(kinds('No activity duration shall exceed ten and fifteen working days.')).toMatchObject({ max_activity_duration: '15 working days' })
+    expect(kinds('No activity duration shall exceed 10-20 working days.')).toMatchObject({ max_activity_duration: '20 working days' })
+    expect(kinds('No activity duration shall exceed ten-fifteen working days.')).toMatchObject({ max_activity_duration: '15 working days' })
     expect(kinds('No activity duration shall exceed umpty-five working days.')).not.toHaveProperty('max_activity_duration')
   })
 

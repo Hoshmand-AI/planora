@@ -365,7 +365,7 @@ const cellStr = (v: Cell): string => (v == null ? '' : v instanceof Date ? v.toI
 const COMMA_AMOUNT = /^(?:\d+|[1-9]\d{0,2}(?:\.\d{3})+),\d{1,2}$|^0,\d+$/
 const POINT_GROUPS = /^[1-9]\d{0,2}(?:\.\d{3})+$/
 /** The digits and separators of a cell, without currency, brackets and sign; '' for text too long to be an amount. */
-const amountOf = (v: Cell): string => { const s = typeof v === 'string' ? v.trim() : ''; return s.length > 60 ? '' : s.replace(/[^\d.,]/g, '').replace(/^[.,]+/, '') }
+const amountOf = (v: Cell): string => { const s = typeof v === 'string' ? v.trim() : ''; return s.length > 60 ? '' : s.replace(/[^\d.,]/g, '').replace(/^[.,]+|[.,]+$/g, '') }
 /**
  * "$1,234.50" / "(1,000)" / "1.234,50" / 1234.5 → number; null when blank or not a number. `pointGroups`: other
  * cells of the sheet prove the decimal comma, so "1.234" is 1234.
