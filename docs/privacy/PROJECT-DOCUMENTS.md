@@ -1,7 +1,7 @@
 # Project documents: grounding, isolation and lifecycle
 
 Customers can attach a project's contracts, scheduling specifications and owner requirements to a
-project (Documents tab, `/api/schedules/{id}/documents`). Ask AI and AI reports can then answer
+project (Project records, `/api/schedules/{id}/documents`). Ask AI and AI reports can then answer
 from those documents with citations ("Use project documents"). This page covers what is stored, who
 can retrieve it, what reaches a model, and how it is deleted. Code: `src/lib/rag/*`, migration 20.
 
