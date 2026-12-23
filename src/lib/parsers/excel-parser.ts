@@ -11,6 +11,7 @@ import {
 import { spreadsheetResourceData } from './resources'
 import { isCostColumn } from './costs'
 import { ExceptionCollector } from './exceptions'
+import { isRunF9InfoSheet, readCalendarSheet, readSettingsSheet } from './calendar-sheet'
 
 type Cell = string | number | boolean | Date | null
 
@@ -448,6 +449,11 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const warnings: string[] = []
   const ex = new ExceptionCollector('import', isCsv ? 'csv' : 'excel')
 
+  // Calendars and settings from RunF9's own import workbook, when this is one.
+  const ownCalendars = isCsv ? null : readCalendarSheet(sheets)
+  const ownSettings = ownCalendars ? readSettingsSheet(sheets) : null
+  const calendarNamed = (name: string) => ownCalendars?.get(name) ?? inferCalendar(name)
+
   // Logic kept on its own sheet (P6 Excel import/export: TASKPRED with Predecessor, Successor,
   // Relationship Type and Lag columns). Reading only the activity sheet dropped every relationship.
   const relAll = isCsv ? [] : sheets.map(x => ({ x, rows: readRelationshipSheet(x) })).filter((r): r is { x: { name: string; grid: Cell[][] }; rows: RelRow[] } => !!r.rows && r.rows.length > 0)
@@ -473,7 +479,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     const read = [sheet.name, ...relSheets.map(r => r.x.name)]
     warnings.push(`Read worksheet${read.length > 1 ? 's' : ''} ${read.map(n => `"${n}"`).join(' and ')} (workbook has ${sheets.length} sheets)`)
     // P6's USERDATA sheet holds only the exporter's layout settings.
-    const others = sheets.filter(x => x !== sheet && !relSheets.some(r => r.x === x) && !/^userdata$/i.test(x.name.trim()) && x.grid.some(r => r.some(c => cellText(c) !== '')))
+    const others = sheets.filter(x => x !== sheet && !relSheets.some(r => r.x === x) && !/^userdata$/i.test(x.name.trim()) && !(ownCalendars && isRunF9InfoSheet(x.name)) && x.grid.some(r => r.some(c => cellText(c) !== '')))
     if (others.length) ex.add({ severity: 'warning', entity: 'other', field: 'Worksheets', disposition: 'dropped', count: others.length, examples: others.map(x => x.name), message: `Only worksheet${read.length > 1 ? 's' : ''} ${read.map(n => `"${n}"`).join(' and ')} ${read.length > 1 ? 'were' : 'was'} read; the other sheets were not imported` })
   }
   // A sheet longer or wider than the reader's limits is cut: say so, loudly, for every sheet that was read.
@@ -564,7 +570,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     if (F.has('duration') && cellText(durCell) === '' && !start && !finish && !txt(row, 'preds') && !txt(row, 'succs')) { group = name; groupRows++; return }
 
     const calName0 = txt(row, 'calendar')
-    const hpd0 = calName0 ? (calendars.get(calName0) ?? inferCalendar(calName0)).hoursPerDay : 8
+    const hpd0 = calName0 ? (calendars.get(calName0) ?? calendarNamed(calName0)).hoursPerDay : 8
     let duration = days(durCell, 'duration', hpd0)
     if (duration === null && !F.has('duration') && start && finish) {
       duration = weekdaysBetween(start, finish)
@@ -612,7 +618,7 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     else if (typeof durCell === 'string' && /[a-z]/i.test(durCell) && !/^\s*[+-]?\d+(\.\d+)?\s*(d|dy|dys|day|days|wd|wds)?\.?\s*$/i.test(durCell)) ex.add({ severity: 'info', entity: 'activity', field: 'Duration', disposition: 'converted', example: `${exId} (${durCell})`, message: 'Duration in hours, weeks or months converted to work days (8 h, 5 d, 20 d)' })
 
     const calName = txt(row, 'calendar')
-    if (calName && !calendars.has(calName)) calendars.set(calName, inferCalendar(calName))
+    if (calName && !calendars.has(calName)) calendars.set(calName, calendarNamed(calName))
 
     const act = makeActivity(scheduleId, {
       activityId: code || String(activities.length + 1),
@@ -651,10 +657,11 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     warnings.push(`No duration column: ${computedDurations} durations computed as Mon–Fri days between Start and Finish`)
     ex.add({ severity: 'warning', entity: 'activity', field: 'Duration', disposition: 'defaulted', count: computedDurations, message: 'No duration column: durations computed as Monday–Friday days between Start and Finish' })
   }
-  if (calendars.size) {
-    warnings.push(`Calendar definitions inferred from names only (${Array.from(calendars.keys()).join(', ')}); verify work days, hours and holidays`)
-    ex.add({ severity: 'warning', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', count: calendars.size, examples: Array.from(calendars.keys()), message: 'Calendars inferred from their names only (work days and hours); no holidays' })
-  } else ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', message: 'No calendar column: activities use the standard Monday–Friday, 8-hour calendar' })
+  const inferred = Array.from(calendars.keys()).filter(n => !ownCalendars?.has(n))
+  if (inferred.length) {
+    warnings.push(`Calendar definitions inferred from names only (${inferred.join(', ')}); verify work days, hours and holidays`)
+    ex.add({ severity: 'warning', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', count: inferred.length, examples: inferred, message: 'Calendars inferred from their names only (work days and hours); no holidays' })
+  } else if (!calendars.size) ex.add({ severity: 'info', entity: 'calendar', field: 'Calendar', disposition: 'defaulted', message: 'No calendar column: activities use the standard Monday–Friday, 8-hour calendar' })
   if (groupRows) ex.add({ severity: 'info', entity: 'activity', field: 'Grouping rows', disposition: 'converted', count: groupRows, message: 'Band / summary rows were read as the WBS of the activities below them' })
 
   /* resolve logic */
@@ -756,13 +763,14 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
 
   return {
     projectName: baseName || sheet.name || 'Imported Schedule',
-    dataDate: null,
-    projectStart: starts[0] ?? null,
+    dataDate: ownSettings?.dataDate ?? null,
+    projectStart: ownSettings?.projectStart ?? starts[0] ?? null,
+    ...(ownSettings ? { progressMode: ownSettings.progressMode, mustFinishBy: ownSettings.mustFinishBy ?? null } : {}),
     projectFinish: finishes[finishes.length - 1] ?? null,
     activities,
     relationships,
     calendars: calList,
-    defaultCalendarId: calList.length ? mostCommonCalendar(activities) : null,
+    defaultCalendarId: ownSettings?.defaultCalendar && calendars.has(ownSettings.defaultCalendar) ? ownSettings.defaultCalendar : calList.length ? mostCommonCalendar(activities) : null,
     warnings,
     exceptions: ex.report(),
     sourceType: isCsv ? 'csv' : 'excel',

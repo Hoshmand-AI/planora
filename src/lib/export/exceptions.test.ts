@@ -81,7 +81,9 @@ describe('export exception reports', () => {
     const start = values.findIndex(v => v.startsWith('Export exceptions'))
     expect(start).toBeGreaterThan(0)
     const lines = values.slice(start).map(v => v.split('|')[1]).join('\n')
-    expect(lines).toMatch(/Not carried over · calendar · Calendars · 2/)
+    // Calendars, progress and the data date are in the workbook now (they used to be dropped); P6 and MS Project still need them set up by hand.
+    expect(lines).toMatch(/Converted · calendar · Calendars · 2/)
+    expect(lines).toMatch(/Converted · activity · Progress/)
     expect(lines).toMatch(/Progress \(actual dates, % complete, remaining\)/)
     expect(lines).toMatch(/Must Finish By · 1 \(e\.g\. 07\/31\/2026\)/)
     expect(lines).not.toMatch(/2026-07-31/)

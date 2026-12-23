@@ -6,6 +6,7 @@
 //   5. Expert review — sign-off recorded against the version reviewed
 //   6. Backtest — leave-one-out: re-predict each completed firm project and compare to its actual duration
 
+import { finishPath } from './finish-path'
 import type { Answer, AnalyzableSchedule, DcmaReport, GeneratedSchedule, ProjectType, WorkCalendar } from './types'
 import { PROJECT_TYPES } from './types'
 import { runCpm } from './cpm'
@@ -252,7 +253,7 @@ export function evaluatePlan(s: GeneratedSchedule, answers: Record<string, Answe
   }
   // What drives the finish? Procurement or permitting on the critical path is the key insight to surface.
   const byId = new Map(s.activities.map(a => [a.id, a]))
-  const drivers = (s.cpm?.criticalPath || []).map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && (a.category === 'procurement' || a.category === 'submittals' || a.category.startsWith('permit')))
+  const drivers = finishPath(s.cpm).map(id => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && (a.category === 'procurement' || a.category === 'submittals' || a.category.startsWith('permit')))
   if (drivers.length) {
     const field = s.activities.filter(a => a.calendarId !== 'cal-7d' && a.type === 'task' && a.phase !== 'design' && (s.cpm?.times[a.id]?.totalFloat ?? 0) > 20).length
     findings.push(`The critical path runs through ${drivers.map(d => `${d.code} ${d.name}`).slice(0, 3).join(' → ')}. ${field ? `${field} field activities have 20+ days of float waiting on it — ` : ''}expediting it (early release, alternate supplier, or temporary equipment) moves the finish; accelerating field work does not.`)

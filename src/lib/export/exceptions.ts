@@ -9,7 +9,7 @@
 
 import type { GeneratedSchedule, PlanActivity, ProgressMode, WorkCalendar } from '@/lib/planning/types'
 import { ExceptionCollector, type ExceptionReport } from '@/lib/parsers/exceptions'
-import { xerText, xerWorkPeriods, P6_NAME_MAX } from './xer'
+import { p6ActivityName, xerText, xerWorkPeriods, P6_NAME_MAX } from './xer'
 import { hasResourceData } from '@/lib/planning/resource-types'
 
 /**
@@ -105,8 +105,8 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
       if (times.length) ex.add({ severity: 'info', entity: 'calendar', field: 'CALENDAR.clndr_data (work times)', disposition: 'converted', count: times.length, examples: times.map(c => c.name), message: 'Work times of day are written as 08:00 starts with a 12:00–13:00 lunch; hours per day are kept' })
       const renamed = acts.filter(a => xerText(a.name) !== a.name)
       if (renamed.length) ex.add({ severity: 'info', entity: 'activity', field: 'TASK.task_name (characters)', disposition: 'converted', count: renamed.length, examples: renamed.map(a => a.code), message: 'Characters P6 cannot store in an XER (outside Windows-1252) were replaced' })
-      const long = acts.filter(a => xerText(a.name).length > P6_NAME_MAX)
-      if (long.length) ex.add({ severity: 'warning', entity: 'activity', field: 'TASK.task_name (length)', disposition: 'converted', count: long.length, examples: long.map(a => a.code), message: `Names longer than P6's ${P6_NAME_MAX} characters were shortened` })
+      const long = acts.filter(a => p6ActivityName(a.name) !== xerText(a.name))
+      if (long.length) ex.add({ severity: 'warning', entity: 'activity', field: 'TASK.task_name (length)', disposition: 'converted', count: long.length, examples: long.map(a => a.code), message: `Names longer than P6's ${P6_NAME_MAX} characters were shortened at a word` })
       if (runf9Rationale.length) ex.add({ severity: 'info', entity: 'activity', field: 'Rationale', disposition: 'dropped', count: runf9Rationale.length, examples: runf9Rationale.map(a => a.code), message: 'Why each activity exists (rationale and sources) is not written; overrides with reasons go into the notebook' })
       assumptions()
       break
@@ -135,10 +135,11 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
       break
     }
     case 'xlsx-import': {
-      lossOfCalendars()
-      if (started.length) ex.add({ severity: 'loss', entity: 'activity', field: 'Progress (actual dates, % complete, remaining)', disposition: 'dropped', count: started.length, examples: started.map(a => a.code), message: 'Progress is not written; the import sheets describe the network to schedule' })
+      if (s.calendars.length) ex.add({ severity: 'loss', entity: 'calendar', field: 'Calendars', disposition: 'converted', count: s.calendars.length, examples: s.calendars.map(c => c.name), message: 'Calendar definitions are listed on the CALENDARS sheet, which RunF9 reads back; P6 and MS Project need the calendars set up by hand before the import' })
+      if (started.length) ex.add({ severity: 'loss', entity: 'activity', field: 'Progress (actual dates, % complete, remaining)', disposition: 'converted', count: started.length, examples: started.map(a => a.code), message: 'Actual dates, remaining duration and % complete are on the TASK sheet; the MS Project sheet has no progress. For a progressed schedule use the P6 XER or MS Project XML export' })
       if (withBaseline.length) ex.add({ severity: 'warning', entity: 'baseline', field: 'Baseline dates', disposition: 'dropped', count: withBaseline.length, examples: withBaseline.map(a => a.code), message: 'Baseline (target) dates are not written' })
-      lossOfProject()
+      if (s.mustFinishBy) ex.add({ severity: 'loss', entity: 'project', field: 'Must Finish By', disposition: 'converted', example: s.mustFinishBy, message: 'The required finish (Must Finish By) is on the PROJECT SETTINGS sheet, which RunF9 reads back; set it by hand in P6' })
+      if (s.dataDate) ex.add({ severity: 'warning', entity: 'project', field: 'Data date', disposition: 'converted', example: s.dataDate, message: 'The data date is on the PROJECT SETTINGS sheet, which RunF9 reads back; set it by hand in P6 or MS Project' })
       break
     }
     case 'xlsx-p6': {

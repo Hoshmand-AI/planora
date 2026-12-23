@@ -1,6 +1,8 @@
 // Analysis workbooks: update comparison (one sheet per change category), windows analysis, and the
-// 3-week look-ahead. Each starts with a Provenance sheet and carries provenance in the workbook
-// metadata (src/lib/export/provenance.ts). Text from uploaded files goes through neutralizeFormula,
+// 3-week look-ahead. Each carries provenance in the workbook metadata and on a Provenance sheet
+// (src/lib/export/provenance.ts): first in the analysis workbooks, last in the look-ahead, which is
+// printed and handed to the field. Every sheet prints landscape, one page wide, with its header row
+// repeated and page numbers. Text from uploaded files goes through neutralizeFormula,
 // the same CSV-injection guard as the CSV exports, so it stays text if the sheet is saved as CSV.
 
 import ExcelJS from 'exceljs'
@@ -43,7 +45,17 @@ function addSheet(wb: ExcelJS.Workbook, name: string, cols: Col[], rows: Record<
   cols.forEach((c, i) => { if (c.date) ws.getColumn(i + 1).numFmt = DATE_FMT })
   ws.views = [{ state: 'frozen', ySplit: 1 }]
   if (rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } }
+  printSetup(ws, 1)
   return ws
+}
+
+/** Landscape, one page wide and as long as needed, rows 1 to `titleRows` on every page, "Page 1 of 3" in the footer. */
+function printSetup(ws: ExcelJS.Worksheet, titleRows: number): void {
+  ws.pageSetup = {
+    ...ws.pageSetup, orientation: 'landscape', paperSize: undefined, fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: `1:${titleRows}`,
+    margins: { left: 0.4, right: 0.4, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 },
+  }
+  ws.headerFooter = { oddFooter: '&L&8RunF9&R&8Page &P of &N' }
 }
 
 /**
@@ -178,7 +190,6 @@ export async function exportLookaheadXlsx(rows: LookaheadRow[], prov: Provenance
   const wb = new ExcelJS.Workbook()
   const days = meta.days ?? 21
   const end = new Date(Date.parse(meta.dataDate) + days * 86_400_000).toISOString().slice(0, 10)
-  addProvenance(wb, prov, `${days / 7}-week look-ahead — ${meta.project}`)
   const ws = addSheet(wb, `${days / 7}-Week Look-Ahead`, [
     { header: 'Activity ID', key: 'code', width: 14 }, { header: 'Activity Name', key: 'name', width: 48 }, { header: 'WBS', key: 'wbs', width: 22 },
     { header: 'Status', key: 'status', width: 12 }, { header: 'Start', key: 'start', date: true }, { header: 'Finish', key: 'finish', date: true },
@@ -190,6 +201,13 @@ export async function exportLookaheadXlsx(rows: LookaheadRow[], prov: Provenance
   ws.getRow(1).font = { bold: true }
   ws.views = [{ state: 'frozen', ySplit: 2 }]
   ws.autoFilter = rows.length ? { from: { row: 2, column: 1 }, to: { row: 2, column: 12 } } : undefined
+  ws.getColumn(2).alignment = { wrapText: true, vertical: 'top' }
+  ws.getColumn(11).alignment = { wrapText: true, vertical: 'top' }
+  ws.getRow(1).alignment = { wrapText: false }
+  ws.getRow(2).alignment = { vertical: 'middle', wrapText: true }
+  printSetup(ws, 2)
+  // The schedule first: this sheet is printed for the field. Where it came from is on the last one.
+  addProvenance(wb, prov, `${days / 7}-week look-ahead — ${meta.project}`)
   markWorkbook(wb, marking)
   return Buffer.from(await wb.xlsx.writeBuffer())
 }

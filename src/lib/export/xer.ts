@@ -53,6 +53,16 @@ export function projShortName(name: string): string {
   return (atWord >= 20 ? cut.slice(0, atWord) : clean.slice(0, 40)).trim()
 }
 
+/** An activity name as P6 can store it: XER characters, and at most P6_NAME_MAX of them, cut after a whole word with "...". */
+export function p6ActivityName(name: string): string {
+  const clean = xerText(name)
+  if (clean.length <= P6_NAME_MAX) return clean
+  const room = P6_NAME_MAX - 3
+  const cut = clean.slice(0, room + 1)
+  const atWord = cut.lastIndexOf(' ')
+  return `${(atWord >= room * 0.6 ? cut.slice(0, atWord) : clean.slice(0, room)).replace(/[\s,;:&(\u2013-]+$/, '')}...`
+}
+
 /** Excel serial day number used by P6 calendar exceptions (days since 1899-12-30). */
 function serial(iso: string): number {
   return Math.round((Date.parse(iso + 'T00:00:00Z') - Date.UTC(1899, 11, 30)) / 86_400_000)
@@ -172,7 +182,7 @@ export function exportXer(s: GeneratedSchedule, projectName: string, opts: { exp
     const constraintTime = a.constraint && (a.constraint.type === 'FNET' || a.constraint.type === 'FNLT' || a.constraint.type === 'FO' || a.constraint.type === 'MFO') ? fin : '08:00'
     taskRows.push([
       id, PROJ, wbsId.get(r.wbsCode) ?? projNode, calId.get(a.calendarId || s.defaultCalendarId) ?? calId.get(s.defaultCalendarId)!,
-      pct, 'N', 1, 'N', 'N', 'CP_Drtn', type, 'DT_FixedDUR2', done ? 'TK_Complete' : active ? 'TK_Active' : 'TK_NotStart', a.code, xerText(a.name).slice(0, P6_NAME_MAX), '',
+      pct, 'N', 1, 'N', 'N', 'CP_Drtn', type, 'DT_FixedDUR2', done ? 'TK_Complete' : active ? 'TK_Active' : 'TK_NotStart', a.code, p6ActivityName(a.name), '',
       (tm?.totalFloat ?? 0) * h, (tm?.freeFloat ?? 0) * h, remaining, 0, 0, 0, dur, 0, 0, 0,
       a.constraint ? dt(a.constraint.date, constraintTime) : '', dt(a.actualStart, '08:00'), dt(a.actualFinish, fin),
       dt(tm?.lateStart, '08:00'), dt(tm?.lateFinish, fin), '',

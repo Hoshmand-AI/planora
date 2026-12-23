@@ -42,6 +42,15 @@ const WORKWEEKS: Record<string, { days: Weekday[]; hours: number; label: string 
 }
 
 const src = (kind: SourceRef['kind'], label: string, detail?: string): SourceRef => ({ kind, label, detail })
+/** A catalog name cut to `max` characters: without its notes in brackets, then whole words. */
+export function shortName(name: string, max: number): string {
+  if (name.length <= max) return name
+  const bare = name.replace(/\s*\([^)]*\)/g, '').trim()
+  if (bare.length <= max) return bare
+  return bare.slice(0, bare.lastIndexOf(' ', max)).replace(/[\s,;:&-]+$/, '')
+}
+/** A permit's name short enough that every activity built from it fits P6's 120 characters. */
+const permitLabel = (name: string) => shortName(name, 86)
 const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && v !== '' && !isNaN(Number(v)) ? Number(v) : undefined)
 
 function daysBetween(a: string, b: string): number {
@@ -351,22 +360,22 @@ export function generateSchedule(input: GenerateInput): GeneratedSchedule {
     let first: string
     if (status === 'submitted') {
       first = b.add({
-        id: `permit-${pm.id}`, name: `${pm.name} — review & issuance (in progress)`, category: categoryForPermit(pm.gates), phase: 'permitting', type: 'task',
+        id: `permit-${pm.id}`, name: `${permitLabel(pm.name)}: review & issuance (in progress)`, category: categoryForPermit(pm.gates), phase: 'permitting', type: 'task',
         duration: reviewDays, calendarId: CAL7,
-        rationale: { summary: reviewWhy, sources: [src('user', 'Permit status: submitted'), catalogSrc], confidence: expected ? 'high' : 'medium' },
+        rationale: { summary: `${reviewWhy} Reviewed by: ${pm.authority}.`, sources: [src('user', 'Permit status: submitted'), catalogSrc], confidence: expected ? 'high' : 'medium' },
       }).id
       b.link(ntp.id, first, 'FS', 0, { summary: 'Review already under way at NTP.', sources: [src('user', 'Permit status')], confidence: 'high' })
     } else {
       first = b.add({
-        id: `permit-${pm.id}-submit`, name: `Prepare & submit ${pm.name}`, category: categoryForPermit(pm.gates), phase: 'permitting', type: 'task',
+        id: `permit-${pm.id}-submit`, name: `Prepare & submit ${permitLabel(pm.name)}`, category: categoryForPermit(pm.gates), phase: 'permitting', type: 'task',
         duration: 5, calendarId: FIELD,
         rationale: { summary: `Application package after ${submitAfterDD ? 'design development (early package, ' + known(answers, 'project.delivery') + ')' : midSentence(categoryLabel(pm.submitAfter))}.`, sources: [catalogSrc], confidence: 'medium' },
       }).id
       const rev = b.add({
-        id: `permit-${pm.id}`, name: `${pm.name} — ${pm.authority} review & issuance`, category: categoryForPermit(pm.gates), phase: 'permitting', type: 'task',
+        id: `permit-${pm.id}`, name: `${permitLabel(pm.name)}: review & issuance`, category: categoryForPermit(pm.gates), phase: 'permitting', type: 'task',
         duration: reviewDays, calendarId: CAL7,
         rationale: {
-          summary: reviewWhy + (unknown ? ' Status unknown — assumed not yet submitted.' : ''),
+          summary: `${reviewWhy} Reviewed by: ${pm.authority}.` + (unknown ? ' Status unknown — assumed not yet submitted.' : ''),
           sources: [catalogSrc, unknown ? src('assumption', 'Permit status unknown') : src('user', 'Permit status: not submitted')],
           confidence: unknown ? 'low' : 'medium',
           assumptions: pm.notes ? [pm.notes] : undefined,
@@ -667,6 +676,8 @@ export function generateSchedule(input: GenerateInput): GeneratedSchedule {
   const removed = reapplyOverrides(b, input.previous)
 
   cpm = cpmOf(b, calendars, start, mustFinishBy)
+  // P6 holds 120 characters: a longer generated name loses its notes in brackets. A name someone typed is left alone.
+  for (const a of b.acts.values()) if (a.name.length > 120 && !a.overrides?.length) a.name = shortName(a.name, 120)
   assignCodes(b, cpm, input.previous)
 
   return {

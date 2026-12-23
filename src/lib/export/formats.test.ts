@@ -5,7 +5,7 @@ import type { Answer, AnswerValue } from '@/lib/planning/types'
 import { generateSchedule } from '@/lib/planning/generator'
 import { evaluatePlan } from '@/lib/planning/evaluation'
 import { parseXER } from '@/lib/parsers/xer-parser'
-import { exportXer, xerText, P6_NAME_MAX } from './xer'
+import { exportXer, p6ActivityName, P6_NAME_MAX } from './xer'
 import { exportPdf, pdfSafe } from './pdf'
 import { exportImportXlsx, exportP6LayoutXlsx } from './xlsx'
 import { exportScheduleCsv } from './csv'
@@ -69,7 +69,8 @@ describe('Primavera P6 .xer export', () => {
     const byCode = new Map(p.activities.map(a => [a.activityId, a]))
     for (const a of g.activities) {
       const got = byCode.get(a.code)!
-      expect(got.name).toBe(xerText(a.name).slice(0, P6_NAME_MAX)) // P6 caps activity names at 120 characters
+      expect(got.name).toBe(p6ActivityName(a.name)) // P6 caps activity names at 120 characters; longer ones end on a whole word (the plain slice cut RunF9's own names mid-word)
+      expect(got.name.length).toBeLessThanOrEqual(P6_NAME_MAX)
       expect(got.duration).toBeCloseTo(a.duration, 5)
       expect(got.earlyStart).toBe(g.cpm!.times[a.id].earlyStart)
     }
@@ -94,7 +95,7 @@ describe('Excel exports', () => {
   it('import workbook has MS Project and P6 sheets with consistent logic', async () => {
     const wb = new ExcelJS.Workbook()
     await wb.xlsx.load(await exportImportXlsx(g, NAME) as unknown as ArrayBuffer)
-    expect(wb.worksheets.map(w => w.name)).toEqual(['MS Project Import', 'TASK', 'TASKPRED', 'PROJWBS', 'How to import'])
+    expect(wb.worksheets.map(w => w.name)).toEqual(['MS Project Import', 'TASK', 'TASKPRED', 'PROJWBS', 'CALENDARS', 'PROJECT SETTINGS', 'How to import'])
     const task = wb.getWorksheet('TASK')!
     expect(task.getRow(1).getCell(1).value).toBe('task_code')
     expect(task.rowCount - 2).toBe(g.activities.length)

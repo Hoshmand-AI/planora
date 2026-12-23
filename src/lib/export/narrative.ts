@@ -5,6 +5,7 @@
 import type { SraResult } from '@/lib/planning/sra'
 import type { GeneratedSchedule } from '@/lib/planning/types'
 import { fmtDates } from '@/lib/format'
+import { finishPath } from '@/lib/planning/finish-path'
 import { findingsFor, headlineForecast, type Evaluation } from '@/lib/planning/evaluation'
 import type { ExpertReview } from '@/lib/db'
 import { PROJECT_TYPE_LABELS, isCivilType } from '@/lib/planning/types'
@@ -28,7 +29,7 @@ export function basisOfSchedule(opts: {
   const { planName, profile, schedule: s, evaluation: ev, reviews } = opts
   const t = s.cpm?.times || {}
   const byId = new Map(s.activities.map(a => [a.id, a]))
-  const critical = (s.cpm?.criticalPath || []).map(id => byId.get(id)).filter(Boolean)
+  const critical = finishPath(s.cpm).map(id => byId.get(id)).filter(Boolean)
   const L: string[] = []
 
   const proposal = profile.purpose === 'proposal'
@@ -114,9 +115,10 @@ export function basisOfSchedule(opts: {
     L.push('')
   }
 
-  L.push(`## ${placeholders.length ? 7 : 6}. Critical path`, '')
-  L.push('| ID | Activity | Duration | Start | Finish | Why this duration |', '|---|---|---|---|---|---|')
-  for (const a of critical) if (a) L.push(`| ${a.code} | ${esc(a.name)} | ${a.duration} | ${t[a.id]?.earlyStart ?? ''} | ${t[a.id]?.earlyFinish ?? ''} | ${esc(a.rationale.summary).slice(0, 220)} |`)
+  L.push(`## ${placeholders.length ? 7 : 6}. Critical (longest) path`, '')
+  L.push('The chain of activities that drives the finish, from the first to the last. An activity on it can show a few days of float where it passes to work on another calendar (for example a calendar-day permit review ending on a weekend).', '')
+  L.push('| ID | Activity | Duration | Start | Finish | Total float | Why this duration |', '|---|---|---|---|---|---|---|')
+  for (const a of critical) if (a) L.push(`| ${a.code} | ${esc(a.name)} | ${a.duration} | ${t[a.id]?.earlyStart ?? ''} | ${t[a.id]?.earlyFinish ?? ''} | ${t[a.id]?.totalFloat ?? ''} | ${esc(a.rationale.summary).slice(0, 220)} |`)
   L.push('')
 
   let n = placeholders.length ? 8 : 7
