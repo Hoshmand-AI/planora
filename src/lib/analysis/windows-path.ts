@@ -108,9 +108,9 @@ export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare
     const off = own - placeRaw(n, at, E.into(n).map(l => gate(l, E)), floorOf(E), false)
     return (gates: ({ start: number; finish: number } | null)[], floor = NONE, free = true) => placeRaw(n, at, gates, floor, free) + (Number.isFinite(off) ? off : 0)
   }
-  /** Where n would be with its earlier logic and own data, but its predecessors' later dates. */
-  const withLaterPredecessors = (n: string, place: ReturnType<typeof placer>, skip?: string) =>
-    place(E.into(n).filter(l => l.p !== skip).map(l => gate(l, L)), L.get(n)?.actualStart ? floorOf(E) : Math.max(floorOf(E), floorOf(L)), false)
+  /** Where n would be with its earlier logic (less the `skip` links) and own data, but its predecessors' later dates. */
+  const withLaterPredecessors = (n: string, place: ReturnType<typeof placer>, skip: PathLink[] = []) =>
+    place(E.into(n).filter(l => !skip.includes(l)).map(l => gate(l, L)), L.get(n)?.actualStart ? floorOf(E) : Math.max(floorOf(E), floorOf(L)), false)
 
   const shares: Share[] = []
   const total = () => shares.reduce((t, x) => t + x.days, 0)
@@ -154,22 +154,22 @@ export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare
     prune()
   }
 
-  /** The predecessor that held n in the earlier network (never `not`), with the end of it that did. */
-  const formerDriver = (n: string, at: Exit, not?: string): { code: string; at: Exit } | null => {
+  /** The predecessor that held n in the earlier network (through none of the `skip` links), with the end of it that did. */
+  const formerDriver = (n: string, at: Exit, skip: PathLink[] = []): { code: string; at: Exit } | null => {
     const place = placer(n, at)
     let best: { code: string; at: Exit } | null = null, when = dayOf(E.get(n), at)! - 1
     for (const l of E.into(n)) {
-      if (l.p === not || !inE(l.p)) continue
+      if (skip.includes(l) || !inE(l.p)) continue
       const t = place([gate(l, E)])
       if (t > when) { when = t; best = { code: l.p, at: exitOf(l.type) } }
     }
     return best
   }
   /** Credit a recovery of `days` (< 0) at `n` to the work that got shorter behind it; what no one earned stays with n. */
-  const recover = (days: number, n: string, at: Exit, not?: string) => {
+  const recover = (days: number, n: string, at: Exit, skip: PathLink[]) => {
     let left = days, first: Share | null = null
     const seen = new Set<string>()
-    for (let d = formerDriver(n, at, not); d && left < 0 && !seen.has(d.code); d = formerDriver(d.code, d.at)) {
+    for (let d = formerDriver(n, at, skip); d && left < 0 && !seen.has(d.code); d = formerDriver(d.code, d.at)) {
       seen.add(d.code)
       const e = E.get(d.code)!, end = dayOf(L.get(d.code), d.at)
       const gone = end == null
@@ -207,16 +207,21 @@ export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare
     const place = placer(n, at)
     const was = dayOf(E.get(n), at)!, now = dayOf(L.get(n), at)!
     const p = last == null ? null : steps[last]
+    const intoE = E.into(n)
     let reached = NONE // where the path predecessor alone puts n
     let float = 0
+    // The earlier links already accounted for by the path link. Another tie from the same predecessor (the
+    // finish tie of an SS + FF pair) can still be the one that used to hold n.
+    let counted: PathLink[] = []
     if (p) {
       // Through activities added since, the predecessor is followed on its earlier link (or as if tied finish to start).
-      const own = E.into(n).filter(l => l.p === p)
+      const own = intoE.filter(l => l.p === p)
       const link = added.length ? own[0] ?? { p, s: n, type: 'FS' as const, lag: 0 } : drivingLink(last!)
       if (link) {
         const same = own.filter(l => l.type === link.type)
         const before = place([gate(link, E)]), slip = place([gate(link, L)]) - before
-        const held = Math.max(before, ...(same.length ? same : own).map(l => place([gate(l, E)])))
+        counted = same.length ? same : own
+        const held = Math.max(before, ...counted.map(l => place([gate(l, E)])))
         const diff = slip - total()
         // A new calendar on the predecessor also stretches or shortens its lag.
         if (diff && E.calendar(E.get(p)!).name !== L.calendar(L.get(p)!).name) {
@@ -229,11 +234,11 @@ export function attributePath(path: string[], E: PathNet, L: PathNet): PathShare
         }
         float = Math.max(0, was - held)
         reached = held + slip
-        passOn(slip > 0 ? Math.max(0, slip - float) : Math.min(0, Math.max(slip, Math.max(reached, withLaterPredecessors(n, place, p)) - was + float)), n)
+        passOn(slip > 0 ? Math.max(0, slip - float) : Math.min(0, Math.max(slip, Math.max(reached, withLaterPredecessors(n, place, counted)) - was + float)), n)
       }
     }
-    const merge = Math.max(reached, withLaterPredecessors(n, place, p ?? undefined))
-    if (merge < was && merge - was < total()) recover(merge - was - total(), n, at, p ?? undefined)
+    const merge = Math.max(reached, withLaterPredecessors(n, place, counted))
+    if (merge < was && merge - was < total()) recover(merge - was - total(), n, at, counted)
     let to = was + total()
     added.forEach((k, j) => {
       const c = steps[k], a = L.get(c)!, link = j === added.length - 1 ? drivingLink(k) : null

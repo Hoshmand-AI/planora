@@ -143,6 +143,46 @@ describe('windows attribution on SS and SS + FF links', () => {
     const f = (a: number) => update([{ activityId: 'A', duration: a }, { activityId: 'B', duration: 20 }, FIN], [['A', 'B', 'SS', 5], ['A', 'B', 'FF', 5], ['B', 'F900']])
     expect(rows(f(10), f(30))).toEqual([14, ['A', 14, 10]])
   })
+  describe('SS + FF: the finish tie lets go and the start tie drives instead', () => {
+    const f = (a: number, b: number, ss = 5, x?: number) => update([...(x ? [{ activityId: 'X', duration: x }] : []), { activityId: 'A', duration: a }, { activityId: 'B', duration: b }, FIN],
+      [...(x ? [['X', 'A'] as Link] : []), ['A', 'B', 'SS', ss], ['A', 'B', 'FF', 5], ['B', 'F900']])
+    it('the recovery belongs to the shorter predecessor, never to the successor that did not change', () => {
+      // B finishes on work day 35 (A 30 + 5), then on 25 (start 5 + 20).
+      expect(rows(f(30, 20), f(10, 20))).toEqual([-14, ['A', -14, -10]])
+      expect(rows(f(18, 17, 0), f(11, 17, 0))).toEqual([-8, ['A', -8, -6]])
+      expect(shares(f(30, 20), f(10, 20)).w.drivers[0].changes).not.toHaveLength(0)
+    })
+    it('a successor that got longer at the same time is charged, not credited', () => {
+      expect(rows(f(30, 20), f(10, 22))).toEqual([-10, ['A', -14, -10], ['B', 4, 2]])
+    })
+    it('the same behind a predecessor of its own, changed or not', () => {
+      expect(rows(f(30, 20, 5, 4), f(10, 20, 5, 4))).toEqual([-14, ['A', -14, -10]])
+      const { by, w } = shares(f(30, 20, 5, 8), f(10, 20, 5, 4))
+      expect(Object.keys(by).sort()).toEqual(['A', 'X'])
+      expect(w.drivers.every(d => d.days < 0)).toBe(true)
+    })
+  })
+  it('one changed duration is the only activity named, on random networks tied SS + FF', () => {
+    let seed = 23
+    const r = (a: number, b: number) => a + Math.floor((seed = (seed * 16807) % 2147483647) / 2147483647 * (b - a + 1))
+    const codes = ['A', 'B', 'C', 'D', 'E']
+    let moved = 0
+    for (let k = 0; k < 200; k++) {
+      const links: Link[] = []
+      for (let i = 1; i < codes.length; i++) for (let j = 0; j < i; j++) if (!r(0, 1)) {
+        if (r(0, 2)) links.push([codes[j], codes[i], 'SS', r(0, 8)], [codes[j], codes[i], 'FF', r(0, 8)])
+        else links.push([codes[j], codes[i], 'FS', r(0, 3)])
+      }
+      for (const c of codes) links.push([c, 'F900'])
+      const acts = codes.map(activityId => ({ activityId, duration: r(1, 30) }))
+      const one = codes[r(0, codes.length - 1)]
+      const { w, by } = shares(update([...acts, FIN], links), update([...acts.map(a => (a.activityId === one ? { ...a, duration: r(1, 30) } : a)), FIN], links))
+      if (!w.movement) continue
+      moved++
+      expect(Object.keys(by), `${k}: ${JSON.stringify([links, acts, one, by])}`).toEqual([one])
+    }
+    expect(moved).toBeGreaterThan(50)
+  })
   it('names only activities that changed, with work days within the calendar days, on random mixed-link networks', () => {
     let seed = 11
     const r = (a: number, b: number) => a + Math.floor((seed = (seed * 16807) % 2147483647) / 2147483647 * (b - a + 1))
