@@ -18,6 +18,7 @@ import { xerCalendarTimes, xerWorkCalendar } from '@/lib/parsers/xer-parser'
 import { readXer } from '@/lib/parsers/xer-reader'
 import { isoAt } from '@/lib/parsers/p6-common'
 import { isMinutePrecise, normalizeConstraintType } from '@/lib/planning/cpm-input'
+import { linkIndex } from '@/lib/planning/uploaded-edits'
 import { datedPeriods, edgeStamp, exactDurations, exactTimes, hoursText, lagCalendarFor, lagMinutesOn, lagOptionOf, stamp, weekPeriods, dayOfFinish, type ExactTimes } from './exact'
 import { xerResourceTables } from './resources'
 
@@ -314,13 +315,14 @@ export interface XerEdits {
   removeLinks: { pred: string; succ: string }[]
   /**
    * The link edits one by one, in the order they were made. A pair of activities can have more than
-   * one relationship (SS and FF); each edit changes or removes one of them, the first, as RunF9's
-   * own model does. When absent, removeLinks then setLinks are applied the same way.
+   * one relationship (SS and FF); each edit changes or removes one of them, chosen as RunF9's own
+   * model does (linkIndex): `fromType` / the type of a removal names which. When absent, removeLinks
+   * then setLinks are applied the same way.
    */
-  linkOps?: ({ kind: 'set'; pred: string; succ: string; type: LinkType; lagDays: number } | { kind: 'remove'; pred: string; succ: string })[]
+  linkOps?: ({ kind: 'set'; pred: string; succ: string; type: LinkType; lagDays: number; fromType?: LinkType } | { kind: 'remove'; pred: string; succ: string; type?: LinkType })[]
 }
 
-type EditLike = { status: 'applied' | 'skipped'; change: { kind: string; activityId?: string; remaining?: number; actualStart?: string; actualFinish?: string | null; predecessorId?: string; successorId?: string; type?: LinkType; lag?: number; constraint?: { type: ConstraintType; date: string } | null } }
+type EditLike = { status: 'applied' | 'skipped'; change: { kind: string; activityId?: string; remaining?: number; actualStart?: string; actualFinish?: string | null; predecessorId?: string; successorId?: string; type?: LinkType; fromType?: LinkType; lag?: number; constraint?: { type: ConstraintType; date: string } | null } }
 
 /** Replay the applied edits of an uploaded schedule onto P6 task ids (the last edit of a field wins). */
 export function xerEditsFrom(activities: { id: string; sourceId?: string | null; status?: string }[], edits: EditLike[]): XerEdits {
@@ -352,8 +354,8 @@ export function xerEditsFrom(activities: { id: string; sourceId?: string | null;
       const pred = src(c.predecessorId), succ = src(c.successorId)
       if (!pred || !succ) continue
       const key = `${pred}>${succ}`
-      if (c.kind === 'link_set') { removed.delete(key); set.set(key, { pred, succ, type: c.type || 'FS', lagDays: c.lag ?? 0 }); linkOps.push({ kind: 'set', pred, succ, type: c.type || 'FS', lagDays: c.lag ?? 0 }) }
-      else { set.delete(key); removed.set(key, { pred, succ }); linkOps.push({ kind: 'remove', pred, succ }) }
+      if (c.kind === 'link_set') { removed.delete(key); set.set(key, { pred, succ, type: c.type || 'FS', lagDays: c.lag ?? 0 }); linkOps.push({ kind: 'set', pred, succ, type: c.type || 'FS', lagDays: c.lag ?? 0, ...(c.fromType ? { fromType: c.fromType } : {}) }) }
+      else { set.delete(key); removed.set(key, { pred, succ }); linkOps.push({ kind: 'remove', pred, succ, ...(c.type ? { type: c.type } : {}) }) }
     }
   }
   return { tasks, setLinks: [...set.values()], removeLinks: [...removed.values()], linkOps }
@@ -399,30 +401,41 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
   }
   const linkKey = (pred: string, succ: string) => `${pred.trim()}>${succ.trim()}`
   // Replay the link edits on the file's own TASKPRED rows. A pair can have several rows (SS and FF):
-  // an edit changes or removes the first one still there, as RunF9's model does, and adds a row only
-  // when the pair has none left. `rowFate` holds, per pair, what happens to its 1st, 2nd, ... row.
-  type LinkSet = XerEdits['setLinks'][number]
-  const rowFate = new Map<string, ('keep' | 'remove' | LinkSet)[]>()
-  const pendingAdds = new Map<string, LinkSet>()
+  // an edit changes or removes the one RunF9's model picked (linkIndex, on the types the rows have by
+  // then), and adds a row only when the pair has none left. `fileLinks` holds each pair's rows in file order.
+  interface LinkRow { predecessorId: string; successorId: string; type: LinkType; lagDays: number; fate: 'keep' | 'set' | 'remove'
+    /** The lag was not edited: the row keeps its own hours (days are rounded) */
+    ownLag: boolean }
+  const fileLinks = new Map<string, LinkRow[]>()
+  const pendingAdds: LinkRow[] = []
   const linkOps: NonNullable<XerEdits['linkOps']> = edits?.linkOps
     ?? [...(edits?.removeLinks || []).map(l => ({ kind: 'remove' as const, ...l })), ...(edits?.setLinks || []).map(l => ({ kind: 'set' as const, ...l }))]
   if (linkOps.length) {
     for (const p of tables['TASKPRED'] || []) {
-      const key = linkKey(p['pred_task_id'] || '', p['task_id'] || '')
-      rowFate.set(key, [...(rowFate.get(key) || []), 'keep'])
+      const predecessorId = (p['pred_task_id'] || '').trim(), successorId = (p['task_id'] || '').trim(), key = linkKey(predecessorId, successorId)
+      const type = (Object.keys(PRED) as LinkType[]).find(t => PRED[t] === (p['pred_type'] || '').trim()) ?? 'FS'
+      const lagDays = Math.round(((parseFloat(p['lag_hr_cnt'] || '0') || 0) / lagDayHours(predecessorId, successorId)) * 100) / 100
+      const pair = fileLinks.get(key) ?? []
+      pair.push({ predecessorId, successorId, type, lagDays, fate: 'keep', ownLag: true })
+      fileLinks.set(key, pair)
     }
     for (const op of linkOps) {
-      const key = linkKey(op.pred, op.succ)
-      const fates = rowFate.get(key) || []
-      const first = fates.findIndex(f => f !== 'remove')
+      // The pair's relationships as they are now: a new one exists only while no file row is left.
+      const live = [...(fileLinks.get(linkKey(op.pred, op.succ)) ?? []).filter(l => l.fate !== 'remove'), ...pendingAdds.filter(l => l.predecessorId === op.pred && l.successorId === op.succ)]
       if (op.kind === 'set') {
-        const l: LinkSet = { pred: op.pred, succ: op.succ, type: op.type, lagDays: op.lagDays }
-        if (first >= 0) fates[first] = l
-        else pendingAdds.set(key, l)
-      } else if (first >= 0) fates[first] = 'remove'
-      else pendingAdds.delete(key)
+        const l = live[linkIndex(live, op.pred, op.succ, op.type, op.fromType)]
+        if (l) Object.assign(l, { type: op.type, lagDays: op.lagDays, fate: 'set', ownLag: l.ownLag && l.lagDays === op.lagDays })
+        else pendingAdds.push({ predecessorId: op.pred, successorId: op.succ, type: op.type, lagDays: op.lagDays, fate: 'set', ownLag: false })
+      } else {
+        const l = op.type ? live.find(x => x.type === op.type) : live[0]
+        if (!l) continue
+        l.fate = 'remove'
+        if (pendingAdds.includes(l)) pendingAdds.splice(pendingAdds.indexOf(l), 1)
+      }
     }
   }
+  /** An edited lag in hours: to the minute when the schedule was calculated so. */
+  const lagHours = (l: LinkRow) => { const hpd = lagDayHours(l.predecessorId, l.successorId); return minute ? num(hoursText(Math.round(l.lagDays * hpd * 60))) : hrs(l.lagDays, hpd) }
   /** Activities with a predecessor once the edits are in (a task without duration is then a finish milestone, else a start one). */
   const hasPred = new Set<string>()
   if (minute && edits) {
@@ -430,9 +443,9 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
     for (const p of tables['TASKPRED'] || []) {
       const key = linkKey(p['pred_task_id'] || '', p['task_id'] || ''), n = nth.get(key) ?? 0
       nth.set(key, n + 1)
-      if (rowFate.get(key)?.[n] !== 'remove' && updates.has((p['pred_task_id'] || '').trim())) hasPred.add((p['task_id'] || '').trim())
+      if (fileLinks.get(key)?.[n]?.fate !== 'remove' && updates.has((p['pred_task_id'] || '').trim())) hasPred.add((p['task_id'] || '').trim())
     }
-    for (const l of pendingAdds.values()) hasPred.add(l.succ)
+    for (const l of pendingAdds) hasPred.add(l.successorId)
   }
   const rowSeen = new Map<string, number>()
   let nextPredId = Math.max(0, ...(tables['TASKPRED'] || []).map(p => Number(p['task_pred_id']) || 0)) + 1
@@ -441,17 +454,17 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
   const addRows = (fieldIdx: Map<string, number>) => {
     const rows: string[] = []
     const width = Math.max(0, ...fieldIdx.values()) + 1
-    for (const l of pendingAdds.values()) {
+    for (const l of pendingAdds) {
       const cols = new Array<string>(width).fill('')
       cols[0] = '%R'
       const put = (f: string, v: string) => { const i = fieldIdx.get(f); if (i !== undefined) cols[i] = v }
-      const succ = taskRow.get(l.succ), pred = taskRow.get(l.pred)
-      put('task_pred_id', String(nextPredId++)); put('task_id', l.succ); put('pred_task_id', l.pred)
+      const succ = taskRow.get(l.successorId), pred = taskRow.get(l.predecessorId)
+      put('task_pred_id', String(nextPredId++)); put('task_id', l.successorId); put('pred_task_id', l.predecessorId)
       put('proj_id', succ?.['proj_id'] || ''); put('pred_proj_id', pred?.['proj_id'] || '')
-      put('pred_type', PRED[l.type]); put('lag_hr_cnt', hrs(l.lagDays, lagDayHours(l.pred, l.succ)))
+      put('pred_type', PRED[l.type]); put('lag_hr_cnt', lagHours(l))
       rows.push(cols.join('\t'))
     }
-    pendingAdds.clear()
+    pendingAdds.length = 0
     return rows
   }
 
@@ -466,11 +479,11 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
     const cols = line.split('\t')
     const tag = cols[0].trim()
     // Relationships added in RunF9 go at the end of the TASKPRED table (or a new one before %E).
-    const flushAdds = (): string[] => (table === 'TASKPRED' && pendingAdds.size ? addRows(idx) : [])
+    const flushAdds = (): string[] => (table === 'TASKPRED' && pendingAdds.length ? addRows(idx) : [])
     if (tag === '%T') { const added = flushAdds(); table = (cols[1] || '').trim(); if (table === 'TASKPRED') sawPredTable = true; return [...added, line] }
     if (tag === '%E') {
       const added = flushAdds()
-      if (!sawPredTable && pendingAdds.size) {
+      if (!sawPredTable && pendingAdds.length) {
         const fidx = new Map(predFields.map((f, i) => [f, i + 1]))
         return [...added, '%T\tTASKPRED', ['%F', ...predFields].join('\t'), ...addRows(fidx), line]
       }
@@ -484,11 +497,11 @@ export function exportXerFromOriginal(original: string, updates: Map<string, Xer
       const key = linkKey(get('pred_task_id'), get('task_id'))
       const nth = rowSeen.get(key) ?? 0
       rowSeen.set(key, nth + 1)
-      const l = rowFate.get(key)?.[nth] ?? 'keep'
-      if (l === 'remove') return []
-      if (l === 'keep') return [line]
+      const l = fileLinks.get(key)?.[nth]
+      if (l?.fate === 'remove') return []
+      if (!l || l.fate === 'keep') return [line]
       set('pred_type', PRED[l.type])
-      set('lag_hr_cnt', hrs(l.lagDays, lagDayHours(get('pred_task_id').trim(), get('task_id').trim())))
+      if (!l.ownLag) set('lag_hr_cnt', lagHours(l))
       return [cols.join('\t')]
     }
     if (table === 'TASK') {

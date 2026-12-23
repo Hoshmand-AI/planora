@@ -75,10 +75,10 @@ const LOOP_NOTE = 'This relationship would create a logic loop, so it is not app
 /**
  * The relationship between two activities that a link edit acts on. A pair can be tied more than once
  * (SS + FF is common in P6): the relationship of the stated current type, else the one that already has
- * the new type (a lag change), else the first.
+ * the new type (a lag change), else the first. The XER export replays edits on the file's rows with it too.
  */
-function linkIndex(rels: Relationship[], predecessorId: string, successorId: string, type?: LinkType, fromType?: LinkType): number {
-  const pair = (r: Relationship) => r.predecessorId === predecessorId && r.successorId === successorId
+export function linkIndex(rels: Pick<Relationship, 'predecessorId' | 'successorId' | 'type'>[], predecessorId: string, successorId: string, type?: LinkType, fromType?: LinkType): number {
+  const pair = (r: (typeof rels)[number]) => r.predecessorId === predecessorId && r.successorId === successorId
   let i = fromType ? rels.findIndex(r => pair(r) && r.type === fromType) : -1
   if (i < 0 && type) i = rels.findIndex(r => pair(r) && r.type === type)
   return i >= 0 ? i : rels.findIndex(pair)

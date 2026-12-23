@@ -6,7 +6,7 @@ import { parseXER, readXerTables } from '@/lib/parsers/xer-parser'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { runCpm } from '@/lib/planning/cpm'
 import { network, rng } from '@/lib/planning/test-helpers/random-networks'
-import { CONSTRAINT_TYPES, type CpmInput, type GeneratedSchedule } from '@/lib/planning/types'
+import { CONSTRAINT_TYPES, type CpmInput, type GeneratedSchedule, type LinkType } from '@/lib/planning/types'
 import { applyScheduleEdits, type ScheduleEditChange } from '@/lib/planning/uploaded-edits'
 import { exportXer, exportXerFromOriginal, xerEditsFrom, xerUpdatesFrom } from './xer'
 
@@ -23,10 +23,10 @@ function roundTrip(text: string, changes: Change[]) {
   const mode = p.progressMode ?? 'retained'
   const e = applyScheduleEdits(p.activities, p.relationships, changes.map((c, i) => ({ id: `e${i}`, change: c(id), reason: 'Test', by: 'u', at: '' })))
   const done = completeSchedule({ ...p, activities: e.activities, relationships: e.relationships, progressMode: mode })
-  const out = exportXerFromOriginal(text, xerUpdatesFrom(done.activities, done.cpm!), { edits: xerEditsFrom(done.activities, e.applied), forecastFinish: done.projectFinish })
+  const out = exportXerFromOriginal(text, xerUpdatesFrom(done.activities, done.cpm!), { edits: xerEditsFrom(done.activities, e.applied), forecastFinish: done.projectFinish, lagCalendar: p.options?.lagCalendar ?? null })
   const q = parseXER(out, 's2'), again = completeSchedule({ ...q, progressMode: mode })
   const times = (r: typeof done) => Object.fromEntries(r.activities.map(a => { const t = r.cpm!.times[a.id]; return [a.activityId, [t.earlyStartAt, t.earlyFinishAt, t.lateStartAt, t.lateFinishAt, t.totalFloatMinutes, t.freeFloatMinutes]] }))
-  return { edited: times(done), imported: times(again), task: readXerTables(out)['TASK'].find(t => t['task_code'] === 'A')! }
+  return { edited: times(done), imported: times(again), preds: readXerTables(out)['TASKPRED'].map(l => `${l['task_pred_id']} ${l['pred_type']} ${l['lag_hr_cnt']}`), task: readXerTables(out)['TASK'].find(t => t['task_code'] === 'A')! }
 }
 const constraint = (type: (typeof CONSTRAINT_TYPES)[number], date: string): Change => id => ({ kind: 'constraint', activityId: id('A'), constraint: { type, date } })
 const progress = (actualStart: string, actualFinish: string | null): Change => id => ({ kind: 'progress', activityId: id('A'), actualStart, actualFinish })
@@ -66,6 +66,35 @@ describe('an edited date in the original XER', () => {
   })
 })
 
+describe('a link edit in a pair tied SS + FF', () => {
+  const pair = (ssHours: number, ffHours: number) => {
+    const base = file(FIVE, { target_drtn_hr_cnt: 80, remain_drtn_hr_cnt: 80 }).replace('\t11\t10\t1\t1\tPR_FS\t0', `\t11\t10\t1\t1\tPR_SS\t${ssHours}`)
+    return base.replace('%E', `%R\t2\t11\t10\t1\t1\tPR_FF\t${ffHours}\r\n%E`)
+  }
+  const set = (type: LinkType, lag: number, fromType?: LinkType): Change => id => ({ kind: 'link_set', predecessorId: id('A'), successorId: id('B'), type, lag, ...(fromType ? { fromType } : {}) })
+  const remove = (type?: LinkType): Change => id => ({ kind: 'link_remove', predecessorId: id('A'), successorId: id('B'), ...(type ? { type } : {}) })
+  it.each<[string, Change[], string[]]>([
+    ['the FF named as the one to change', [set('FF', 0, 'FF')], ['1 PR_SS 40', '2 PR_FF 0']],
+    ['the FF found by its type', [set('FF', 1)], ['1 PR_SS 40', '2 PR_FF 8']],
+    ['the FF turned into an FS, its lag kept', [set('FS', 2, 'FF')], ['1 PR_SS 40', '2 PR_FS 16']],
+    ['no type matches: the first', [set('SF', 0)], ['1 PR_SF 0', '2 PR_FF 16']],
+    ['the FF removed', [remove('FF')], ['1 PR_SS 40']],
+    ['no type named: the first removed', [remove()], ['2 PR_FF 16']],
+    ['a later edit goes by the type the row has by then', [set('FS', 0, 'SS'), set('FS', 1), remove('FF')], ['1 PR_FS 8']],
+    ['both removed, then a new one', [remove('FF'), remove('SS'), set('FS', 1)], ['3 PR_FS 8']],
+  ])('%s', (_, changes, rows) => {
+    const t = roundTrip(pair(40, 16), changes)
+    expect(t.preds).toEqual(rows)
+    expect(t.imported).toEqual(t.edited)
+  })
+  it('a lag that was not edited keeps its hours, although RunF9 shows it in rounded days', () => {
+    // 1 h 40 min is shown as 0.21 days, which would be 1 h 41 min.
+    const t = roundTrip(pair(40, 1.6667), [set('FS', 0.21, 'FF')])
+    expect(t.preds).toEqual(['1 PR_SS 40', '2 PR_FS 1.6667'])
+    expect(t.imported).toEqual(t.edited)
+  })
+})
+
 const why = { summary: '', sources: [], confidence: 'low' as const }
 const planOf = (input: CpmInput): GeneratedSchedule => ({
   generatedAt: '2026-03-02', projectStart: input.projectStart.slice(0, 10), dataDate: input.dataDate!.slice(0, 10), mustFinishBy: input.mustFinishBy?.slice(0, 10), progressMode: input.progressMode,
@@ -74,10 +103,14 @@ const planOf = (input: CpmInput): GeneratedSchedule => ({
   activities: input.activities.map(a => ({ ...a, category: 'other', phase: 'sitework', rationale: why, baselineStart: null })), links: input.links.map((l, i) => ({ ...l, id: `l${i}`, rationale: why })),
 })
 
+const LINKS: readonly LinkType[] = ['FS', 'SS', 'FF', 'SF']
+
 it('random networks with random edits come back with the same dates and float', () => {
   for (let seed = 1; seed <= Number(process.env.CPM_SEEDS ?? 150); seed++) {
     const r = rng(seed * 7919), input = network(seed * 104_729, { constraints: r.chance(0.5), progress: r.chance(0.5) })
     if (!input.links.length) continue
+    // P6 lets two activities be tied more than once: SS + FF is common.
+    for (const l of [...input.links]) if (r.chance(0.3)) input.links.push({ ...l, type: r.pick(LINKS.filter(t => t !== l.type)), lagMinutes: r.pick([0, 100, 480]) })
     const g = planOf(input)
     const text = exportXer(g, 'P', { progressMode: input.progressMode })
     const day = (lo: number, hi: number) => `2026-03-${String(r.int(lo, hi)).padStart(2, '0')}`
@@ -86,7 +119,18 @@ it('random networks with random edits come back with the same dates and float', 
       const k = r.chance(0.15) ? null : { type: r.pick(CONSTRAINT_TYPES), date: day(5, 27) }
       return id => ({ kind: 'constraint', activityId: id(a.code), constraint: k })
     })
-    const t = roundTrip(text, changes)
+    // Links changed, removed or added, always from an earlier activity to a later one so no loop is made.
+    const linkEdits = Array.from({ length: r.int(0, 4) }, (): Change => {
+      const to = r.int(1, input.activities.length - 1), from = r.int(0, to - 1), tied = r.chance(0.8) ? r.pick(input.links) : { from: `a${from}`, to: `a${to}`, type: 'FS' as const }
+      const code = (x: string) => input.activities.find(a => a.id === x)!.code, type = r.pick([tied.type, r.pick(LINKS)]), named = r.chance(0.5)
+      // The first pair stays tied: a schedule without any relationship is not calculated or exported.
+      const lag = r.pick([0, 0.21, 0.5, 1, -1.25]), removes = r.chance(0.4) && !(tied.from === input.links[0].from && tied.to === input.links[0].to)
+      return id => {
+        const ends = { predecessorId: id(code(tied.from)), successorId: id(code(tied.to)) }
+        return removes ? { kind: 'link_remove', ...ends, ...(named ? { type } : {}) } : { kind: 'link_set', ...ends, type, lag, ...(named ? { fromType: tied.type } : {}) }
+      }
+    })
+    const t = roundTrip(text, [...changes, ...linkEdits])
     expect(t.imported, `seed ${seed}`).toEqual(t.edited)
   }
 }, 60_000)
