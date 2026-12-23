@@ -1,5 +1,5 @@
 import { Pool } from 'pg'
-import { DC_SAMPLE_KEY, isSampleKey } from '@/lib/planning/sample-key'
+import { DC_SAMPLE_KEY, isSampleKey, uploadsUsed } from '@/lib/planning/sample-key'
 import { MIGRATIONS, LATEST_MIGRATION, checksum } from './migrations'
 import type { Answer, GeneratedSchedule, Question, WorkCalendar } from '@/lib/planning/types'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
@@ -348,12 +348,17 @@ export async function getSchedules(orgId: string): Promise<Schedule[]> {
   return res.rows.map(rowToSchedule)
 }
 
-/** Uploaded (not generated) schedules in the whole organization, for plan limits only — not workspace scoped. */
-export async function countUploadedSchedules(orgId: string): Promise<number> {
+/**
+ * Uploaded (not generated) schedules in the whole organization, for plan limits only — not workspace scoped.
+ * RunF9's own sample does not use up an organization's uploads. With `adding`, the count once an upload with that
+ * project key is stored.
+ */
+export async function countUploadedSchedules(orgId: string, adding?: { projectKey: string | null }): Promise<number> {
   await initSchema()
-  // RunF9's own sample does not use up an organization's uploads.
-  const res = await query(`SELECT COUNT(*)::int AS n FROM schedules WHERE org_id=$1 AND source_type <> 'generated' AND project_key IS DISTINCT FROM $2`, [orgId, DC_SAMPLE_KEY])
-  return Number(res.rows[0]?.n ?? 0)
+  const res = await query(`SELECT COUNT(*) FILTER (WHERE project_key IS DISTINCT FROM $2)::int AS own, COUNT(*) FILTER (WHERE project_key = $2)::int AS sample
+    FROM schedules WHERE org_id=$1 AND source_type <> 'generated'`, [orgId, DC_SAMPLE_KEY])
+  const own = Number(res.rows[0]?.own ?? 0), sample = Number(res.rows[0]?.sample ?? 0), one = adding ? 1 : 0
+  return uploadsUsed(adding && isSampleKey(adding.projectKey) ? { own, sample: sample + 1 } : { own: own + one, sample })
 }
 
 /** Always scoped to the caller's organization and workspaces — a schedule id alone never grants access. */

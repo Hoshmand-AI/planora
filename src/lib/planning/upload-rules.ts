@@ -86,6 +86,32 @@ export function inheritSeriesProfile(series: SeriesMember[], given: { projectTyp
   return { projectType: pick('projectType', given.projectType), region: pick('region', given.region), grossSqft: pick('grossSqft', given.grossSqft), inherited }
 }
 
+/** The label of an upload that turns out to be older than what the project already has. */
+export const EARLIER_LABEL = 'Earlier update'
+const isEarlierLabel = (version: string) => version.startsWith(EARLIER_LABEL)
+
+/**
+ * The label of an upload whose version was not typed: `first` for a project's first upload, then Update 1, 2…; an
+ * upload dated before the project's newest one is an "Earlier update", never the next number.
+ */
+export function automaticVersion(series: Pick<SeriesMember, 'version' | 'dataDate'>[], dataDate: string | null, first = 'Baseline'): string {
+  if (!series.length) return first
+  const day = dataDate?.slice(0, 10)
+  if (day && series.some(s => s.dataDate && s.dataDate.slice(0, 10) > day)) {
+    return series.some(s => isEarlierLabel(s.version)) ? `${EARLIER_LABEL} (${fmtDate(day)})` : EARLIER_LABEL
+  }
+  return `Update ${series.length}`
+}
+
+/**
+ * Which upload to open after one is added: the new one, unless it is an older update of the project that is open.
+ * Adding last month's file must not make last month the current state.
+ */
+export function openAfterUpload<T extends { projectKey?: string | null; workspaceId?: string | null; dataDate?: string | null }>(open: T | null, added: T): T {
+  const same = !!open && !!added.projectKey && open.projectKey === added.projectKey && (open.workspaceId ?? null) === (added.workspaceId ?? null)
+  return same && open!.dataDate && added.dataDate && added.dataDate.slice(0, 10) < open!.dataDate.slice(0, 10) ? open! : added
+}
+
 /**
  * Warning when a new upload's data date is earlier than (or equal to) one already in the series: the
  * series is read in data-date order, so an out-of-order upload changes which update is "previous".
@@ -95,6 +121,8 @@ export function seriesDataDateWarning(series: SeriesMember[], dataDate: string |
   const later = series.filter(s => s.dataDate && s.dataDate.slice(0, 10) > dataDate.slice(0, 10))
   if (later.length) {
     const top = later.reduce((m, s) => (s.dataDate! > m.dataDate! ? s : m))
+    // RunF9 already labelled it as what it is, so there is nothing to check.
+    if (isEarlierLabel(version)) return `This file's data date, ${fmtDate(dataDate)}, is earlier than "${top.version}" (${fmtDate(top.dataDate)}), so it was added as an earlier update.`
     return `Out of order: this upload's data date ${fmtDate(dataDate)} is earlier than ${later.length === 1 ? `"${top.version}"` : `${later.length} uploads already in this series (latest "${top.version}"`} (data date ${fmtDate(top.dataDate)}${later.length === 1 ? '' : ')'}). The series is ordered by data date, so "${version}" sits before ${later.length === 1 ? 'it' : 'them'} in comparisons and trends; check the version label and data date.`
   }
   const same = series.find(s => s.dataDate && s.dataDate.slice(0, 10) === dataDate.slice(0, 10))

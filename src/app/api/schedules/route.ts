@@ -25,7 +25,7 @@ import { analyzableFromDb, basisFrom, basisLabel, loadScheduleData, pickSeriesBa
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { PROJECT_TYPES, projectTypeError } from '@/lib/planning/types'
 import { fmtDate, fmtDay } from '@/lib/format'
-import { decideHistory, inheritSeriesProfile, progressModeWarning, resolveProgressMode, seriesDataDateWarning } from '@/lib/planning/upload-rules'
+import { automaticVersion, decideHistory, inheritSeriesProfile, progressModeWarning, resolveProgressMode, seriesDataDateWarning } from '@/lib/planning/upload-rules'
 
 const CLASSIFICATIONS = ['unclassified', 'cui', 'classified'] as const
 type ScheduleClassification = typeof CLASSIFICATIONS[number]
@@ -137,12 +137,6 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
 })
 
 export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ctx }) => {
-  const ent = entitlementsFor(ctx.plan)
-  if (ent.maxUploadedSchedules != null) {
-    // Plan limits count the whole organization, not just the workspaces this member can see.
-    const uploaded = await countUploadedSchedules(ctx.orgId)
-    requireFeature(ctx.plan, uploaded < ent.maxUploadedSchedules, `More than ${ent.maxUploadedSchedules} uploaded schedules`)
-  }
   const quota = await hit(`upload:org:${ctx.orgId}`, LIMITS.uploadsPerOrg.limit, LIMITS.uploadsPerOrg.windowSec)
   if (!quota.ok) throw new ApiError(429, 'Your organization has uploaded a lot of files in the last hour. Try again later.', 'rate_limited', { retryAfterSec: quota.retryAfterSec })
   {
@@ -224,6 +218,11 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       })
     }
 
+    // The plan's upload limit, once it is known which project the file goes to: the sample's own files are free
+    // (as many as the sample has). It counts the whole organization, not just the workspaces this member can see.
+    const { maxUploadedSchedules } = entitlementsFor(ctx.plan)
+    if (maxUploadedSchedules != null) requireFeature(ctx.plan, await countUploadedSchedules(ctx.orgId, { projectKey }) <= maxUploadedSchedules, `More than ${maxUploadedSchedules} uploaded schedules`)
+
     // MS Project: when rows were renumbered since the previous update, each task keeps its earlier ID
     // (matched by Unique ID), so comparisons, delay analysis and saved edits follow the task, not the row.
     if (parsed.sourceType === 'ms_xml') {
@@ -278,7 +277,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (completed.note) warnings.unshift(completed.note)
 
     // Label versions automatically when not given.
-    const versionLabel = versionInput || (series.length ? `Update ${series.length}` : 'Baseline')
+    const versionLabel = versionInput || automaticVersion(series, parsed.dataDate)
     // An update is measured against the series' upload marked Baseline (same activity codes).
     // The project's stored baseline, when one was chosen, applies to this upload too.
     const stored = (await getScheduleRoles(ctx.orgId, registerKey({ id: scheduleId, projectKey, workspaceId }))).baselineScheduleId

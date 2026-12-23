@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { parseXER } from '@/lib/parsers/xer-parser'
 import { completeSchedule } from './complete-schedule'
 import { dataCenterSample, dataCenterSeries } from './sample-datacenter'
-import { DC_SAMPLE_KEY, isSampleKey } from './sample-key'
+import { DC_SAMPLE_FILES, DC_SAMPLE_KEY, isSampleKey, uploadsUsed } from './sample-key'
 import { analyzableFromDb } from './service'
 import type { Schedule } from '@/lib/db'
 import { analyzeSchedule } from '@/lib/analysis/schedule-analysis'
@@ -154,6 +154,13 @@ describe('data center sample: the baseline and three updates', () => {
     if ('error' in parsed) throw new Error(parsed.error)
     const net = { scheduleId: 's3', scheduleName: 'x', version: 'Update 3', activities: u.activities, relationships: u.relationships, calendars: u.parsed.calendars, defaultCalendarId: u.parsed.defaultCalendarId, projectStart: u.parsed.projectStart, dataDate: u.parsed.dataDate, mustFinishBy: u.parsed.mustFinishBy ?? null, progressMode: 'retained' as const }
     expect(validateFragnet(parsed.fields.fragnet!, net).errors).toEqual([])
+  })
+
+  it('is free of the upload limit for as many files as it has, and no more', () => {
+    expect(ups).toHaveLength(DC_SAMPLE_FILES)
+    expect(uploadsUsed({ own: 3, sample: DC_SAMPLE_FILES })).toBe(3)
+    expect(uploadsUsed({ own: 3, sample: DC_SAMPLE_FILES + 5 })).toBe(8)
+    expect(uploadsUsed({ own: 0, sample: 1 })).toBe(0)
   })
 
   it('costs what a 60 MW data center costs, about ten million dollars a megawatt', () => {
