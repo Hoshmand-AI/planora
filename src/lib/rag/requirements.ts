@@ -50,9 +50,27 @@ export interface ExtractInput {
   ordinal: number; text: string; flagged: boolean
 }
 
-const NUM_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, 'forty-five': 45, sixty: 60, ninety: 90 }
-const NUM = String.raw`(\d{1,4}(?:,\d{3})*|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty(?:-five)?|sixty|ninety)(?:\s*\(\d{1,4}\))?`
-const num = (s: string) => NUM_WORDS[s.toLowerCase()] ?? Number(s.replace(/,/g, ''))
+const NUM_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000 }
+const WORD = `(?:${Object.keys(NUM_WORDS).join('|')})`
+// Between two words of one number: "sixty-five", "three hundred", "hundred and sixty"; "ten-fifteen" is a range.
+const JOIN = String.raw`(?:(?<=ty)[- ](?=(?:one|two|three|four|five|six|seven|eight|nine)\b)|(?<=hundred|thousand)(?:-| and | )|[- ](?=hundred|thousand))`
+// "20", "twenty-five (25)", "three hundred and sixty-five (365)" as one group, never a part of a longer number. In a
+// range ("10-20 days") the last number counts.
+// Sentences have single spaces (see sentences()).
+const NUM = String.raw`(?<!\w|(?:ty|hundred|thousand)-)((?:\d{1,4}(?:,\d{3})*|${WORD}(?:${JOIN}${WORD}){0,8})(?: ?\(\d{1,4}(?:,\d{3})*\))?)`
+/** The value of what NUM matched: the figure in brackets when there is one (what contracts mean by it), else the words added up. */
+function num(s: string): number {
+  const figure = /\(([\d,]+)\)/.exec(s)?.[1] ?? (/^\d/.test(s) ? s : null)
+  if (figure) return Number(figure.replace(/,/g, ''))
+  let total = 0, part = 0
+  for (const w of s.toLowerCase().split(/[ -]/)) {
+    const n = NUM_WORDS[w] ?? 0
+    if (n === 1000) { total += (part || 1) * n; part = 0 } else part = n === 100 ? (part || 1) * n : part + n
+  }
+  return total + part
+}
 const DAYS = String.raw`(working|work|business|calendar|consecutive)?\s*days?`
 
 const dayKind = (w?: string) => !w ? 'days' : /work|business/i.test(w) ? 'working days' : /calendar|consecutive/i.test(w) ? 'calendar days' : 'days'
@@ -62,7 +80,7 @@ type Rule = { kind: RequirementKind; test: (s: string) => string | null }
 const RULES: Rule[] = [
   { kind: 'max_activity_duration', test: s => {
     if (!/\bdurations?\b/i.test(s) || !/\b(?:activit|task)/i.test(s)) return null
-    const m = new RegExp(String.raw`(?:maximum|max\.?|\bno\b[^.;]{0,50}?\bshall\s+exceed|not\s+(?:to\s+)?exceed|no\s+(?:more|longer)\s+than|shall\s+not\s+exceed|exceeding|greater\s+than|in\s+excess\s+of|limited\s+to)[^.;]{0,60}?\b${NUM}\s*${DAYS}`, 'i').exec(s)
+    const m = new RegExp(String.raw`(?:maximum|max\.?|\bno\b[^.;]{0,50}?\bshall\s+exceed|not\s+(?:to\s+)?exceed|no\s+(?:more|longer)\s+than|shall\s+not\s+exceed|exceeding|greater\s+than|in\s+excess\s+of|limited\s+to)[^.;]{0,60}?${NUM}\s*${DAYS}`, 'i').exec(s)
     return m ? `${num(m[1])} ${dayKind(m[2])}` : null
   } },
   { kind: 'update_frequency', test: s => {

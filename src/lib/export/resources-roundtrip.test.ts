@@ -91,11 +91,11 @@ describe('resource parsing', () => {
       { act: 'A100', res: 'Carpenters', budget: 80, actual: 0, remaining: 80, uph: 2 },
       { act: 'A110', res: 'Ironworkers', budget: 24, actual: 0, remaining: 24, uph: null },
       { act: 'A110', res: 'Laborers', budget: 24, actual: 0, remaining: 24, uph: null },
-      // No units: one unit for the whole duration, 8 hours a day (stated in the notes).
+      // No units: one unit for the whole duration, at the calendar's hours per day (stated in the notes).
       { act: 'A120', res: 'Laborers', budget: 8, actual: 0, remaining: 8, uph: null },
     ])
     expect(p.resources!.notes.join(' ')).toMatch(/split evenly/)
-    expect(p.resources!.notes.join(' ')).toMatch(/8 hours a day/)
+    expect(p.resources!.notes.join(' ')).toMatch(/hours per day of the activity's calendar/)
   })
 })
 

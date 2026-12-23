@@ -38,6 +38,9 @@ export interface BriefOptions { asOf?: string | null; whatIf?: { activity: strin
 
 type LoadedBrief = { brief: DailyBrief; watch: ProjectWatch; alerts: BriefAlert[]; schedule: { id: string; name: string; version: string; editsApplied: number; sourceType: string }; activities: { id: string; code: string; name: string }[] }
 
+/** Most passages one brief reads. */
+const MAX_PASSAGES = 3000
+
 export async function loadDailyBrief(scheduleId: string, orgId: string, o: BriefOptions = {}): Promise<LoadedBrief | null> {
   const data = await loadScheduleData(scheduleId, orgId, { basis: 'scenario' })
   if (!data) return null
@@ -62,10 +65,12 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
   let docChunks: WatchChunk[] = []
   try {
     const scope = { orgId, scheduleId: s.id, access: await currentWorkspaceAccess() }
-    const all = (await scopedChunks(scope, { includeUnreviewed: true, limit: 3000, docScope: 'project' })).filter(c => !c.flagged && c.scope === 'project')
-    // Correspondence is read by its own query: a large specification book cannot crowd the emails,
-    // minutes and daily reports (the newest passages) out of the limit above.
-    const chunks = (await scopedChunks(scope, { includeUnreviewed: true, limit: 3000, docScope: 'project', docTypes: SIGNAL_DOC_TYPES })).filter(c => !c.flagged && c.scope === 'project')
+    const read = (docTypes?: readonly string[]) => scopedChunks(scope, { includeUnreviewed: true, limit: MAX_PASSAGES, docScope: 'project', docTypes })
+    const every = await read()
+    // When the limit is reached, correspondence is read by its own query: a large specification book cannot
+    // crowd the emails, minutes and daily reports (the newest passages) out of it.
+    const correspondence = every.length < MAX_PASSAGES ? every.filter(c => SIGNAL_DOC_TYPES.includes(c.docType)) : await read(SIGNAL_DOC_TYPES)
+    const [all, chunks] = [every, correspondence].map(list => list.filter(c => !c.flagged && c.scope === 'project'))
     const seenChunk = new Set(all.map(c => c.chunkId))
     docChunks = [...all, ...chunks.filter(c => !seenChunk.has(c.chunkId))].map(c => ({ documentId: c.documentId, title: c.title, docType: c.docType, citation: c.citation, text: c.text }))
     signals = extractSignals(chunks.map(c => ({ documentId: c.documentId, title: c.title, docType: c.docType, citation: c.citation, text: c.text })),

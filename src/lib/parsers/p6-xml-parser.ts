@@ -102,7 +102,7 @@ const READ_PROJECT = new Set(['ObjectId', 'Id', 'Name', 'DataDate', 'PlannedStar
   'CurrentBaselineProjectObjectId', 'LastRecalculationDate', 'Calendar', 'WBS', 'Activity', 'Relationship', 'ResourceAssignment', 'ScheduleOptions', 'ActivityCodeType', 'ActivityCode', 'UDF', 'ActivityNote', 'ProjectNote',
   'CriticalActivityFloatThreshold', 'CriticalActivityPathType', 'EarnedValueComputeType' /* earned value (./costs.ts) */])
 const READ_ACTIVITY = new Set(['ObjectId', 'Id', 'Name', 'Type', 'Status', 'CalendarObjectId', 'WBSObjectId', 'ProjectObjectId', 'PlannedDuration', 'RemainingDuration', 'AtCompletionDuration', 'ActualDuration',
-  'PhysicalPercentComplete', 'PercentComplete', 'DurationPercentComplete', 'PercentCompleteType', 'PlannedStartDate', 'PlannedFinishDate', 'ActualStartDate', 'ActualFinishDate',
+  'PhysicalPercentComplete', 'PercentComplete', 'DurationPercentComplete', 'UnitsPercentComplete', 'PercentCompleteType', 'PlannedStartDate', 'PlannedFinishDate', 'ActualStartDate', 'ActualFinishDate',
   'EarlyStartDate', 'EarlyFinishDate', 'RemainingEarlyStartDate', 'RemainingEarlyFinishDate', 'LateStartDate', 'LateFinishDate', 'StartDate', 'FinishDate', 'TotalFloat', 'FreeFloat',
   'PrimaryConstraintType', 'PrimaryConstraintDate', 'SecondaryConstraintType', 'SecondaryConstraintDate', 'DrivingPathFlag', 'IsLongestPath', 'IsCritical', 'Code', 'UDF',
   'SuspendDate', 'ResumeDate', 'ExternalEarlyStartDate', 'ExternalLateFinishDate',

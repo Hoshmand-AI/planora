@@ -120,10 +120,17 @@ async function googleToken(env: Env): Promise<string> {
 
 /* ─── Adapters ────────────────────────────────────────── */
 
-const split = (req: LlmRequest) => ({
-  system: req.messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n'),
-  turns: req.messages.filter(m => m.role !== 'system') as { role: 'user' | 'assistant'; content: string }[],
-})
+/** The system text, and the conversation with neighbouring turns of one role joined: Bedrock refuses two user turns in a row. */
+const split = (req: LlmRequest) => {
+  const turns: { role: 'user' | 'assistant'; content: string }[] = []
+  for (const m of req.messages) {
+    if (m.role === 'system') continue
+    const last = turns[turns.length - 1]
+    if (last?.role === m.role) last.content += `\n\n${m.content}`
+    else turns.push({ role: m.role, content: m.content })
+  }
+  return { system: req.messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n'), turns }
+}
 
 export function createCustomerCloudAdapter(cfg: CustomerCloudConfig, env: Env = process.env): LlmAdapter {
   const provider = cfg.provider

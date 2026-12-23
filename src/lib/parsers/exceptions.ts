@@ -156,10 +156,3 @@ export function asExceptionReport(v: unknown): ExceptionReport | null {
   if (!Array.isArray(o.records)) return null
   return { direction: o.direction === 'export' ? 'export' : 'import', format: String(o.format ?? ''), records: o.records.filter(r => r && typeof r === 'object' && typeof (r as ExceptionRecord).count === 'number') as ExceptionRecord[] }
 }
-
-/** Merge reports of the same direction (e.g. the import report carried into an export report). */
-export function mergeReports(direction: ExceptionDirection, format: string, ...reports: (ExceptionReport | null | undefined)[]): ExceptionReport {
-  const c = new ExceptionCollector(direction, format)
-  for (const rep of reports) for (const r of rep?.records || []) c.add({ ...r, examples: r.examples })
-  return c.report()
-}

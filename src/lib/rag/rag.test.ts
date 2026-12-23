@@ -358,6 +358,21 @@ describe('scheduling requirement extraction', () => {
     expect(r[0].key).toMatch(/^[0-9a-f]{24}$/)
   })
 
+  it('reads numbers as contracts write them, in words with the figure in brackets', () => {
+    expect(kinds('No activity duration shall exceed twenty-five (25) working days.')).toMatchObject({ max_activity_duration: '25 working days' })
+    expect(kinds('No activity duration shall exceed twenty-five working days.')).toMatchObject({ max_activity_duration: '25 working days' })
+    expect(kinds('Activity durations shall not exceed thirty-five (35) calendar days.')).toMatchObject({ max_activity_duration: '35 calendar days' })
+    expect(kinds('The Work shall be substantially complete within five hundred forty (540) calendar days after Notice to Proceed.')).toMatchObject({ substantial_completion: '540 calendar days from NTP' })
+    expect(kinds('The Work shall be substantially complete within three hundred sixty-five (365) calendar days.')).toMatchObject({ substantial_completion: '365 calendar days' })
+    expect(kinds('The Work shall be substantially complete within one thousand two hundred and ten days.')).toMatchObject({ substantial_completion: '1210 days' })
+    expect(kinds('The Contractor shall submit the baseline schedule within twenty-one (21) days.')).toMatchObject({ baseline_submittal: 'submit within 21 days' })
+    // A range is not added up, and the tail of a number that is not understood is not read as one.
+    expect(kinds('No activity duration shall exceed ten and fifteen working days.')).toMatchObject({ max_activity_duration: '15 working days' })
+    expect(kinds('No activity duration shall exceed 10-20 working days.')).toMatchObject({ max_activity_duration: '20 working days' })
+    expect(kinds('No activity duration shall exceed ten-fifteen working days.')).toMatchObject({ max_activity_duration: '15 working days' })
+    expect(kinds('No activity duration shall exceed umpty-five working days.')).not.toHaveProperty('max_activity_duration')
+  })
+
   it('ignores unrelated text', () => {
     expect(extractRequirements([input('The roofing membrane shall be white TPO with a 20 year warranty.')])).toEqual([])
   })

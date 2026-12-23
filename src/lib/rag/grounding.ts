@@ -35,21 +35,24 @@ const nonce = () => randomBytes(6).toString('hex')
 /** Neutralizes anything in document text that looks like a block marker. */
 const defang = (s: string) => s.replace(/<<<|>>>/g, m => (m === '<<<' ? '‹‹‹' : '›››'))
 
+/** The first passages whose text fits the character limit, always at least one: what the prompt holds is what the sources list. */
+function withinLimit(chunks: RetrievedChunk[]): RetrievedChunk[] {
+  let used = 0
+  const fits = chunks.findIndex((c, i) => (used += defang(c.text).length) > MAX_CONTEXT_CHARS && i > 0)
+  return fits < 0 ? chunks : chunks.slice(0, fits)
+}
+
 /** Delimited, provenance-labelled data blocks for the passages (flagged ones must already be removed). */
 export function buildDocumentBlocks(chunks: RetrievedChunk[], n = nonce()): string {
-  let used = 0
   const blocks: string[] = []
-  for (const [i, c] of chunks.entries()) {
-    const text = defang(c.text)
-    if (used + text.length > MAX_CONTEXT_CHARS && blocks.length) break
-    used += text.length
+  for (const [i, c] of withinLimit(chunks).entries()) {
     blocks.push([
       `<<<DOCUMENT ${i + 1} nonce=${n}>>>`,
       `cite as: ${c.citation}`,
       `document: ${defang(c.title)} | type: ${DOC_TYPE_LABELS[c.docType]} | trust: ${c.trust} | source tier: ${c.tier} (${TIER_LABELS[c.tier]})`,
       `location: ${[c.section ? `section ${defang(c.section)}` : null, c.page != null ? `page ${c.page}${c.pageEnd != null && c.pageEnd !== c.page ? `–${c.pageEnd}` : ''}` : null].filter(Boolean).join(', ') || `passage ${c.ordinal + 1}`}`,
       'text:',
-      text,
+      defang(c.text),
       `<<<END DOCUMENT ${i + 1} nonce=${n}>>>`,
     ].join('\n'))
   }
@@ -70,9 +73,9 @@ export function curatedKnowledge(question: string, max = 3): string[] {
 
 export interface Partitioned { usable: RetrievedChunk[]; flagged: RetrievedChunk[] }
 
-/** Flagged passages never go to a model; the rest are capped. */
+/** Flagged passages never go to a model; the rest are capped, by number and by length. */
 export function partition(chunks: RetrievedChunk[]): Partitioned {
-  return { usable: chunks.filter(c => !c.flagged).slice(0, MAX_CONTEXT_PASSAGES), flagged: chunks.filter(c => c.flagged) }
+  return { usable: withinLimit(chunks.filter(c => !c.flagged).slice(0, MAX_CONTEXT_PASSAGES)), flagged: chunks.filter(c => c.flagged) }
 }
 
 export type GroundingMode = 'model' | 'passages_only' | 'withheld_restricted'

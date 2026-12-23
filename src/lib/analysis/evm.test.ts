@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import path from 'path'
 import { parseXER } from '@/lib/parsers/xer-parser'
 import { parseMSProjectXML } from '@/lib/parsers/xml-parser'
-import { mspCostData, sheetCostData, xerCostData, parseMoney } from '@/lib/parsers/costs'
+import { costDataFromFile, mspCostData, sheetCostData, xerCostData, parseMoney } from '@/lib/parsers/costs'
 import { applyBaseline, resolveBaseline } from './baseline'
 import { computeEvm, evmMarkdown, evmSeries, type EvmInput } from './evm'
 import { baselineBudgetFor, costByCode, CostCache } from '@/lib/planning/evm-service'
@@ -86,6 +86,24 @@ describe('cost extraction', () => {
     expect(c.bySource['A2']).toMatchObject({ budget: 2500, actualCost: null })
     expect(parseMoney('USD 12,345')).toBe(12345)
     expect(sheetCostData([[['Activity ID', 'Activity Name', 'Duration'], ['A1', 'One', 5]]])).toBeNull()
+  })
+
+  it('reads amounts written with a decimal comma, and leaves thousands groups alone', async () => {
+    expect(['1234,50', '1.234,50', '(1.234,50)', '-1.234,5', '1.234,50 €', '1.234.567,89', '1234,50 kr.'].map(v => parseMoney(v))).toEqual([1234.5, 1234.5, -1234.5, -1234.5, 1234.5, 1234567.89, 1234.5])
+    expect(['1,234', '$1,234.50', '(1,000)', '1.234', '1,234,567'].map(v => parseMoney(v))).toEqual([1234, 1234.5, -1000, 1.234, 1234567])
+    // Beside a cell that proves the decimal comma, "1.234" is a thousands group too.
+    const csv = 'Activity ID;Activity Name;Duration;Budgeted Cost;Actual Cost\nA1;One;2,5;1234,50;1.234,50\nA2;Two;5;1.234;1,234\n'
+    const c = (await costDataFromFile('costs.csv', Buffer.from(csv)))!
+    expect(c.bySource['A1']).toMatchObject({ budget: 1234.5, actualCost: 1234.5 })
+    expect(c.bySource['A2']).toMatchObject({ budget: 1234, actualCost: 1234 })
+  })
+
+  it('finds costs in every file the importer reads: an XER under another name, one without its header, XML in UTF-16', async () => {
+    const xer = fx('evm-costs.xer'), want = xerCostData(xer)!.bySource
+    expect((await costDataFromFile('x.txt', Buffer.from(xer)))?.bySource).toEqual(want)
+    expect((await costDataFromFile('x.xer', Buffer.from(xer.slice(xer.indexOf('%T')))))?.bySource).toEqual(want)
+    const xml = fx('evm-costs-msp.xml')
+    expect((await costDataFromFile('x.xml', Buffer.from(xml, 'utf16le')))?.bySource).toEqual(mspCostData(xml)!.bySource)
   })
 })
 

@@ -405,6 +405,8 @@ async function main() {
       ok(res.status === 200 && d.duplicate === true, 'The same email sent twice is stored once', d)
       res = await send(tok, 'application/json', JSON.stringify({ type: 'meeting', title: 'OAC call (recorder)', text: 'Owner Rep: Activity D150 is at risk because the fire marshal has not scheduled the inspection.' })); d = await res.json()
       ok(res.status === 200 && d.docType === 'meeting', 'A transcript posted as JSON by a meeting recorder is stored as a meeting', d)
+      res = await send(tok, 'text/plain', Buffer.from('\ufeffCUI//SP-CTI\r\nDaily report: no work today.\r\n', 'utf16le')); d = await res.json()
+      ok(res.status === 409 && d.code === 'classification', 'A CUI-marked message is refused also when it is written in UTF-16', d)
       ok((await send(tok, 'application/pdf', 'x')).status === 415, 'The inbox refuses a content type it does not read')
       r = await A.get(`/api/schedules/${sid}/brief`)
       ok(r.data.brief.signals.some(x => x.activity?.code === 'D140' && x.kind === 'delay' && x.days === 6), 'The brief picks up the delay from the email the inbox received (D140, 6 days)', r.data.brief.signals.map(x => [x.activity?.code, x.kind, x.days]))

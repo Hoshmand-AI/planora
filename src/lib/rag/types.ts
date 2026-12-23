@@ -106,8 +106,8 @@ export interface RetrievalOptions {
 }
 
 /**
- * Retrieval backend. The Postgres full-text implementation lives in retrieval.ts; a vector backend
- * can implement the same interface later, as long as it applies the same scope in its own query.
+ * Retrieval backend. Both implementations live in retrieval.ts: Postgres full-text, and
+ * HybridRetriever, which adds a vector search. Each applies the same scope in its own query.
  */
 export interface Retriever {
   readonly backend: string

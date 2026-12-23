@@ -19,6 +19,7 @@ import { fmtDate } from '@/lib/format'
 import { detectInjection } from '@/lib/rag/injection'
 import { DocumentRejected } from '@/lib/rag/extract'
 import { emailSubject } from '@/lib/rag/correspondence-files'
+import { decodeText } from '@/lib/parsers/text-decode'
 import { auditTarget, projectClassification } from '@/lib/rag/scope'
 import { ingestDocument } from '@/lib/rag/store'
 import { refreshOAuthToken, signInOptions } from '@/lib/storage/cloud-auth'
@@ -177,7 +178,7 @@ export async function syncMailbox(orgId: string, id: string, env: Env = process.
       for (const m of messages) {
         const res = await graph(`${base}/v1.0/me/messages/${encodeURIComponent(m.id)}/$value`, t.accessToken, env, 'text/plain, message/rfc822, */*')
         const raw = Buffer.from(await res.arrayBuffer())
-        const text = raw.toString('utf8')
+        const text = decodeText(raw)
         let title = emailSubject(text).slice(0, 160)
         if (!raw.length || raw.length > MAX_INBOUND_BYTES || hasControlMarkings(text) || hasControlMarkings(title)) {
           // Too large (attachments are not read), empty, or carrying CUI or classification markings: left in the mailbox.

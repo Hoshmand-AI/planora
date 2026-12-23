@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { PDFDocument } from 'pdf-lib'
 import { parseVisionReply, pageText, readPdfWithAi, VISION_BATCH, VISION_MAX_PAGES, visionAllowed } from './vision'
 import { DocumentRejected, extractDocument } from './extract'
+import { AiQuotaError, RestrictedDataError } from '@/lib/llm/provider'
 import { toAnthropicPayload } from '@/lib/llm/anthropic-adapter'
 import type { ChatMessage } from '@/lib/llm/gateway'
 
@@ -65,6 +66,13 @@ describe('reading scanned pages and drawing sheets with AI', () => {
     expect(ok.readBy).toBe('ai_vision')
     expect(ok.pages[1].text).toContain('monthly')
     await expect(extractDocument(pdf, 'scan.pdf', { whyNoAi: 'no AI model is configured' })).rejects.toThrow(/looks scanned.*not here: no AI model is configured/)
+  })
+
+  it('an AI limit or a project closed to AI is said as it is, not as a damaged file', async () => {
+    const pdf = await blankPdf(2)
+    for (const err of [new AiQuotaError('Too many AI requests in a minute. Wait a moment and try again.'), new RestrictedDataError()]) {
+      await expect(extractDocument(pdf, 'scan.pdf', { readImages: async () => { throw err } })).rejects.toMatchObject({ message: err.message, code: 'ai_unavailable' })
+    }
   })
 
   it('only allows AI page reading with a model that reads files, AI use, and never CUI to a cloud model', () => {

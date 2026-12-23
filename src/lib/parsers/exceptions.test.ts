@@ -4,6 +4,8 @@ import path from 'path'
 import ExcelJS from 'exceljs'
 import { parseXER } from './xer-parser'
 import { parseMSProjectXML } from './xml-parser'
+import { weekPeriods } from './msp-time'
+import { parseP6Xml } from './p6-xml-parser'
 import { parseSpreadsheet } from './excel-parser'
 import { ExceptionCollector, exceptionHeader, summarizeExceptions, asExceptionReport, type ExceptionReport } from './exceptions'
 
@@ -173,5 +175,38 @@ describe('Excel / CSV import exceptions', () => {
     expect(r.format).toBe('csv')
     expect(rec(r, 'Column "Phase"')).toMatchObject({ count: 7 })
     expect(rec(r, 'Predecessors')).toMatchObject({ examples: ['A230: Z999'] })
+  })
+})
+
+describe('the import report matches what is read', () => {
+  it('does not list the P6 unit and earned value fields RunF9 uses', () => {
+    const fields = parseXER(readFileSync(path.join(fixtures, 'evm-costs.xer'), 'utf8'), 's').exceptions!.records.map(r => r.field)
+    for (const f of ['TASK.act_work_qty', 'TASK.remain_work_qty', 'TASK.act_equip_qty', 'TASK.remain_equip_qty', 'PROJECT.ev_compute_type']) expect(fields).not.toContain(f)
+  })
+  it('does not list UnitsPercentComplete of a P6 XML file', () => {
+    const xml = readFileSync(path.join(fixtures, 'p6-equivalence.xml'), 'utf8').replace(/<Activity>/g, '<Activity><UnitsPercentComplete>0.4</UnitsPercentComplete>')
+    expect(xml).toContain('UnitsPercentComplete')
+    expect(parseP6Xml(xml, 's').exceptions!.records.filter(r => r.field.includes('UnitsPercentComplete'))).toEqual([])
+  })
+})
+
+describe('MS Project alternative work weeks', () => {
+  const days = (sat: string) => [1, 2, 3, 4, 5, 6, 7].map(d => `<WeekDay><DayType>${d}</DayType><DayWorking>${d === 1 ? 0 : d === 7 ? sat : 1}</DayWorking></WeekDay>`).join('')
+  const file = (own: string, weeks: string) => `<Project xmlns="http://schemas.microsoft.com/project"><Name>P</Name><StartDate>2026-03-02T08:00:00</StartDate><CalendarUID>1</CalendarUID><Calendars><Calendar><UID>1</UID><Name>Site</Name><IsBaseCalendar>1</IsBaseCalendar><BaseCalendarUID>-1</BaseCalendarUID>${own}${weeks}</Calendar></Calendars><Tasks><Task><UID>1</UID><ID>1</ID><Name>Dig</Name><Duration>PT40H0M0S</Duration></Task></Tasks></Project>`
+  const push = `<WorkWeeks><WorkWeek><TimePeriod><FromDate>2026-03-02T00:00:00</FromDate><ToDate>2026-06-30T23:59:00</ToDate></TimePeriod><Name>Push</Name><WeekDays>${days('1')}</WeekDays></WorkWeek></WorkWeeks>`
+  it.each([['with a week of its own', `<WeekDays>${days('0')}</WeekDays>`], ['without one', '']])('a calendar %s keeps its usual week, and the import says so', (_, own) => {
+    const p = parseMSProjectXML(file(own, push), 's')
+    expect(p.calendars![0].workDays).toEqual([1, 2, 3, 4, 5])
+    // The reader of splits and lags sees the same week.
+    expect(weekPeriods(file(own, push)).get('1')![6] ?? []).toEqual([])
+    expect(rec(p.exceptions, 'Calendar.WorkWeeks')).toMatchObject({ severity: 'loss', entity: 'calendar', count: 1, examples: ['Site'] })
+    expect(p.warnings.join(' ')).toContain('Calendar "Site": an alternative work week is not read')
+  })
+  it('an empty list of work weeks says nothing', () => {
+    for (const none of ['<WorkWeeks/>', '<WorkWeeks></WorkWeeks>']) {
+      const p = parseMSProjectXML(file('', none), 's')
+      expect(rec(p.exceptions, 'Calendar.WorkWeeks')).toBeUndefined()
+      expect(p.warnings.join(' ')).not.toContain('work week')
+    }
   })
 })

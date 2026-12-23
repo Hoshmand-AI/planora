@@ -65,8 +65,6 @@ export interface ParsedSchedule {
   resourceCounts?: Record<string, number>
   /** Resources and assignments (XER RSRC/TASKRSRC, MSP Resources/Assignments, spreadsheet resource columns); null when the file has none */
   resources?: ResourceData | null
-  /** P6 only: every table present in the file */
-  sourceTables?: string[]
   /** P6 only: the file's out-of-sequence progress option (SCHEDOPTIONS); null when absent or "Actual Dates" */
   progressMode?: ProgressMode | null
   /**
@@ -94,12 +92,12 @@ export interface ParsedSchedule {
 
 /* ─── helpers shared by the parsers (not part of the public contract) ─── */
 
-/** Build an Activity with sensible defaults. */
 /** No real activity runs longer than this many work days (about 140 years); a larger number in a file is a typing error. */
 export const MAX_DURATION_DAYS = 36500
 /** A duration as the engine can use it: a finite number of work days from 0 to MAX_DURATION_DAYS. */
 export const saneDuration = (v: unknown): number => { const n = Number(v); return Number.isFinite(n) ? Math.min(MAX_DURATION_DAYS, Math.max(0, n)) : 0 }
 
+/** Build an Activity with sensible defaults. */
 export function makeActivity(scheduleId: string, fields: Partial<Activity>): Activity {
   const a: Activity = {
     id: uuid(),

@@ -1,7 +1,7 @@
 // Export a GeneratedSchedule as Microsoft Project XML (MSPDI), importable by MS Project
 // and by parseMSProjectXML (round-trip tested).
 
-import type { ConstraintType, GeneratedSchedule, LinkType, PlanActivity, WorkCalendar } from '@/lib/planning/types'
+import type { ConstraintType, GeneratedSchedule, LinkType, PlanActivity, PlanLink, WorkCalendar } from '@/lib/planning/types'
 import { compileCalendar, fromDayNumber, toDayNumber } from '@/lib/planning/calendar'
 import { compileMinuteCalendar, timedInstant } from '@/lib/planning/minute-calendar'
 import { isMinutePrecise } from '@/lib/planning/cpm-input'
@@ -271,17 +271,19 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
     const start = a.actualStart || t?.earlyStart, finish = a.actualFinish || t?.earlyFinish
     return start && finish ? { start, finish } : null
   }
+  // Each activity's relationships in the order of s.links, so that no activity searches the whole list.
+  const linksTo = new Map<string, PlanLink[]>(), linksFrom = new Map<string, PlanLink[]>()
+  for (const l of s.links) for (const [map, id] of [[linksTo, l.to], [linksFrom, l.from]] as const) { const list = map.get(id); if (list) list.push(l); else map.set(id, [l]) }
   const loeSpan = (a: PlanActivity, cal: WorkCalendar): { start: string; finish: string } => {
     const c = compileCalendar(cal)
     const starts: number[] = [], finishes: number[] = []
-    for (const l of s.links) {
-      if (l.to === a.id) {
-        const p = datesOf(l.from)
-        if (p) starts.push(l.type === 'SS' || l.type === 'SF' ? toDayNumber(p.start) : c.next(toDayNumber(p.finish) + 1))
-      } else if (l.from === a.id) {
-        const q = datesOf(l.to)
-        if (q) finishes.push(l.type === 'FF' || l.type === 'SF' ? toDayNumber(q.finish) : c.prev(toDayNumber(q.start) - 1))
-      }
+    for (const l of linksTo.get(a.id) ?? []) {
+      const p = datesOf(l.from)
+      if (p) starts.push(l.type === 'SS' || l.type === 'SF' ? toDayNumber(p.start) : c.next(toDayNumber(p.finish) + 1))
+    }
+    for (const l of linksFrom.get(a.id) ?? []) {
+      const q = l.to === a.id ? null : datesOf(l.to)
+      if (q) finishes.push(l.type === 'FF' || l.type === 'SF' ? toDayNumber(q.finish) : c.prev(toDayNumber(q.start) - 1))
     }
     const lo = a.levelOfEffort!
     const st = a.actualStart ? toDayNumber(a.actualStart) : starts.length ? Math.min(...starts) : toDayNumber(lo.start || s.projectStart)
@@ -445,8 +447,7 @@ export function exportMspXml(s: GeneratedSchedule, projectName: string, opts: { 
     if (deadline) x += tag('Deadline', minute ? stampOf(deadline.slice(0, 10), deadline, cal, 'finish') : `${deadline}T${fi}`, i)
     const note = [loe ? 'Level of effort (P6 LOE): spans the work it is linked to.' : '', a.rationale?.summary || ''].filter(Boolean).join(' ')
     if (note) x += tag('Notes', note, i)
-    for (const l of s.links) {
-      if (l.to !== a.id) continue
+    for (const l of linksTo.get(a.id) ?? []) {
       const predUid = uidById.get(l.from)
       if (!predUid) continue
       x += `${i}<PredecessorLink>\n`

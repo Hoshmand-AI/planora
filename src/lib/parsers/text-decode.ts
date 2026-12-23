@@ -22,6 +22,9 @@ function bareUtf16(data: Buffer): 'utf-16le' | 'utf-16be' | null {
   return null
 }
 
+/** The file is UTF-16, by its byte-order mark or its pattern of zero bytes. */
+export const isUtf16 = (data: Buffer): boolean => (data.length >= 2 && ((data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0xfe && data[1] === 0xff))) || bareUtf16(data) !== null
+
 /**
  * Decodes a text file: UTF-16 by its byte-order mark (or its pattern of zero bytes), UTF-8, else
  * Windows-1252 (how P6 writes XER and Excel writes "CSV"; see xer-codec.ts). NUL characters are removed.
