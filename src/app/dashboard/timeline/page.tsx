@@ -45,7 +45,10 @@ function Timeline() {
     const id = selectedSchedule.id
     fetch(`/api/schedules?id=${id}&compact=1`)
       .then(r => (r.ok ? r.json().then(expandSchedule) : Promise.reject(new Error('load'))))
-      .then(d => { if (live) setData({ id, activities: d.activities ?? [], links: d.relationships ?? [], nodes: d.wbsNodes ?? d.schedule?.wbsNodes ?? [], calendars: d.schedule?.calendars ?? [] }) })
+      .then(d => {
+        const driving = new Set<string>(d.analysis?.longestPathSet ?? d.analysis?.longestPath ?? [])
+        if (live) setData({ id, activities: (d.activities ?? []).map((a: GanttActivity) => (driving.has(a.id) ? { ...a, onLongestPath: true } : a)), links: d.relationships ?? [], nodes: d.wbsNodes ?? d.schedule?.wbsNodes ?? [], calendars: d.schedule?.calendars ?? [] })
+      })
       // A failed load is not an empty schedule: say so instead of "No activities".
       .catch(() => { if (live) setLoadError(true) })
     return () => { live = false }

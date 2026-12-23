@@ -231,6 +231,8 @@ export const TAXONOMY_RULES: TaxonomyRule[] = [
   r('demo', /\bdemo(lition|lish|lishing|s)?\b|\bstrip[\s-]?out\b|\bgut\b|\bsawcut\b/, 'demolition', 0.85),
   r('dry-in', /dry[\s-]?in|water[\s-]?tight|weather[\s-]?tight|building\s+enclos(ed|ure\s+complete)|\benclosed\b/, 'dry_in', 0.9),
   r('pile-cap', /pile\s+caps?|elevator\s+pits?/, 'foundations', 0.85),
+  // Shores under a cured slab, not the shoring of an excavation.
+  r('shore-removal', /^(?!.*(excavat|trench|back\s*fill|\bsoe\b)).*(shoring\s+removal|\b(remove|strip)\s+(shoring|shores)\b|\bre[\s-]?shor(e|es|ing)\b)/, 'structure_concrete', 0.85),
   r('earthwork', /excavat|\bmass\s*(ex|exc|x)\b|grading|cut\s*(&|and|\/)\s*fill|earth\s*work|back\s*fill|compaction|sub[\s-]?grade|site\s+clear|clear(ing)?\s*(&|and)\s*grub|shoring|sheet\s*pil|soil\s+nail|dewater|over[\s-]?ex|\bundercut\b|\btopsoil\b|\bstrip\s+site\b|erosion\s+control|silt\s+fence|\bbmps?\b/, 'earthwork', 0.85),
   r('deep-foundations', /\bpil(e|es|ing)\b|caisson|drilled\s+(pier|shaft)s?|aggregate\s+piers?|geopier|rammed\s+aggregate|auger[\s-]?cast|\bacip\b|micro[\s-]?piles?|\bh[\s-]?piles?\b|\bdrilled\s+foundations?\b/, 'deep_foundations', 0.9),
   r('foundations', /footings?|foundations?|\bf\s*\/\s*r\s*\/\s*p\b|form\s*(,|\/|&)?\s*rebar|\bfrp\b|grade\s+beams?|spread\s+ftg|stem\s+walls?|\bfdn\b|\bftg\b|\bmat\s+(foundation|slab)\b|\bfnd\b|\bpiers?\b/, 'foundations', 0.85),

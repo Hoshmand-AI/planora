@@ -9,8 +9,8 @@ import { flushSync } from 'react-dom'
 import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react'
 import { fmtDate } from '@/lib/format'
 import { axisTicks } from '@/lib/timeline-axis'
-import { COLUMN, ID_WIDTH, layoutColumns, pctOf, type ColumnId, type Sort, type SortKey } from '@/lib/gantt/columns'
-import { at, DAY, finishOf, isMilestone, offsets, progressOf, startOf, type GanttActivity, type GanttLink, type Row } from '@/lib/gantt/model'
+import { COLUMN, ID_WIDTH, layoutColumns, type ColumnId, type Sort, type SortKey } from '@/lib/gantt/columns'
+import { at, barParts, DAY, finishOf, groupCut, isMilestone, offsets, progressOf, startOf, type GanttActivity, type GanttLink, type Row } from '@/lib/gantt/model'
 import { useVirtualRows } from './useVirtualRows'
 
 export interface Mark { changed?: boolean; days?: number }
@@ -246,8 +246,8 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                       <span className="sr-only">{`, level ${g.depth + 1}${g.start && g.finish ? `, ${fmtDate(g.start)} to ${fmtDate(g.finish)}` : ''}, ${g.pct}% done${g.critical ? `, ${g.critical} critical` : ''}`}</span>
                     </span>
                     {!phone && <span aria-hidden="true" className="relative h-full overflow-hidden bg-warm-50/50" style={{ width: chart }}>
-                      {g.start && g.finish && span && (() => { const x = px(at(g.start)), w = Math.max(3, px(at(g.finish) + DAY) - x); return (
-                        <span className="absolute top-1/2 h-2 -translate-y-1/2 overflow-hidden rounded-full bg-bar-todo/30" style={{ left: x, width: w }}><span className="block h-full bg-bar-done" style={{ width: `${g.pct}%` }} /></span>
+                      {g.start && g.finish && span && (() => { const x = px(at(g.start)), w = Math.max(3, px(at(g.finish) + DAY) - x), cut = groupCut(g, p.dataDate); return (
+                        <span className="absolute top-1/2 h-2 -translate-y-1/2 overflow-hidden rounded-full bg-bar-todo/30" style={{ left: x, width: w }}>{cut != null && <span className="block h-full bg-bar-done" style={{ width: g.allDone ? w : px(cut) - x }} />}</span>
                       ) })()}
                     </span>}
                   </button>
@@ -274,8 +274,13 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
                     {!ms && a.baselineStart && a.baselineFinish && span && <span className="absolute bottom-[4px] h-[3px] rounded-full bg-warm-400" style={{ left: px(at(a.baselineStart)), width: Math.max(3, px(at(a.baselineFinish) + DAY) - px(at(a.baselineStart))) }} />}
                     {b && !b.out && (ms
                       ? <span className={`absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 ${color}`} style={{ left: b.x }} />
-                      : <span className={`absolute top-1/2 h-3 -translate-y-1/2 overflow-hidden rounded-full ${color}`} style={{ left: b.x, width: b.w }}>
-                          {prog === 'in_progress' && a.percentComplete > 0 && <span className="block h-full bg-bar-done" style={{ width: `${pctOf(a)}%` }} />}
+                      : <span className="absolute top-1/2 h-3 -translate-y-1/2 overflow-hidden rounded-full" style={{ left: b.x, width: b.w }}>
+                          {/* Done up to the data date, then what remains from the day it can go on; a thin line where the work waits. */}
+                          {(() => { const k = barParts(a, p.dataDate)!, cut = px(k.cut) - b.x, rest = px(k.rest) - b.x; return prog !== 'in_progress' ? <span className={`block h-full ${color}`} /> : <>
+                            {cut > 0 && <span className="absolute inset-y-0 left-0 bg-bar-done" style={{ width: cut }} />}
+                            {rest > cut && <span data-wait className={`absolute top-1/2 h-0.5 -translate-y-1/2 ${color}`} style={{ left: cut, width: rest - cut }} />}
+                            {k.end > k.rest && <span className={`absolute inset-y-0 right-0 ${color}`} style={{ left: rest }} />}
+                          </> })()}
                         </span>)}
                   </span>}
                 </button>

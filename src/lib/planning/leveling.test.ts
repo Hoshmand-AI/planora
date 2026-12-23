@@ -234,6 +234,28 @@ describe('uploaded schedules', () => {
   })
 })
 
+describe('leveling a schedule that is late for its required finish', () => {
+  // As above, with the finish required on 03/11/2026: c is 3 days late, b has 4 days of float of its own and a has 2.
+  // Clearing the conflict takes 5 days of b or 3 of a, and either would be late: the 3 days the project is late are not float.
+  const late = (succ: PlanActivity[] = [], links: PlanLink[] = []) => plan([act('a', 5), act('b', 3), act('c', 10), act('end', 0), ...succ], [link('a', 'end'), link('b', 'end'), link('c', 'end'), ...links], data([asg('a', 40), asg('b', 24)]), { mustFinishBy: '2026-03-11' })
+  it.each(['smooth', 'level'] as const)('%s never delays an activity past its own total float', mode => {
+    const r = levelResources(planLevelingNetwork(late()), { mode })
+    expect(r.delays).toEqual([])
+    expect(r.changes).toEqual([])
+    expect(r.unresolved[0].reason).toMatch(/own total float/)
+  })
+  it('takes the float there is, and gives it before and after', () => {
+    const g = late(); g.activities.find(x => x.id === 'a')!.duration = 3; g.resources = data([asg('a', 24), asg('b', 24)])
+    const r = levelResources(planLevelingNetwork(g), { mode: 'smooth' })
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'B', workDays: 3, floatBefore: 4, floatAfter: 1, withinFloat: true })])
+  })
+  it('says so when the finish may extend and a delay goes past it; moves by logic are in work days', () => {
+    const r = levelResources(planLevelingNetwork(late([act('d', 1)], [link('b', 'd'), link('d', 'end')])), { mode: 'level', allowFinishExtension: true })
+    expect(r.delays).toEqual([expect.objectContaining({ code: 'B', workDays: 5, floatBefore: 3, floatAfter: -2, withinFloat: false })])
+    expect(r.knockOn).toEqual([expect.objectContaining({ code: 'D', workDays: 5, calendarDays: 7 })])
+  })
+})
+
 describe('schedules calculated to the minute, whose calendar is not worked its hours per day', () => {
   // X (first in line), Y and P (which drives the finish) tie to a finish milestone; X and Y share one crew.
   const leveled = (calendar: Record<string, string | number>, hours: { X: number; Y: number; P: number }, allowFinishExtension: boolean) => {

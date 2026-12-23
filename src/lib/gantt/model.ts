@@ -18,6 +18,10 @@ export interface GanttActivity {
   constraint2Type?: string | null; constraint2Date?: string | null
   /** Work was suspended, and its remaining part resumes on this date */
   suspendDate?: string | null; resumeDate?: string | null
+  /** Work in progress: when its remaining part starts, which logic can hold past the data date */
+  remainingStart?: string | null
+  /** On any driving chain to the last finish (P6's longest path), whatever its float */
+  onLongestPath?: boolean
 }
 export type GanttLink = FlaggedLink
 /** One node of the file's WBS. `seq` is its place among its siblings in the file. */
@@ -43,13 +47,37 @@ export const DAY = 86_400_000
 export const at = (iso: string) => Date.parse(iso.slice(0, 10) + 'T00:00:00Z')
 export const isoOf = (t: number) => new Date(t).toISOString().slice(0, 10)
 
+/* ─── Bars ────────────────────────────────────── */
+
+/**
+ * Where a bar changes, as instants: work done ends at `cut`, what remains starts at `rest`, and nothing is planned between
+ * them. As the actual bar in P6, work done never passes the data date; without a data date none is drawn on open work.
+ */
+export function barParts(a: GanttActivity, dataDate: string | null): { start: number; cut: number; rest: number; end: number } | null {
+  const s = startOf(a), f = finishOf(a)
+  if (!s || !f) return null
+  const start = at(s), end = Math.max(start, at(f)) + DAY, p = progressOf(a)
+  if (p === 'complete') return { start, cut: end, rest: end, end }
+  if (p === 'not_started' || !dataDate) return { start, cut: start, rest: start, end }
+  const cut = Math.min(end, Math.max(start, at(dataDate)))
+  return { start, cut, rest: a.remainingStart && cut < end ? Math.min(end - DAY, Math.max(cut, at(a.remainingStart))) : cut, end }
+}
+/** Where work done ends on a group's bar: its finish when all of it is done, else the data date once any has started. */
+export function groupCut(g: Pick<Group, 'start' | 'finish' | 'started' | 'allDone'>, dataDate: string | null): number | null {
+  if (!g.start || !g.finish || !g.started) return null
+  const end = at(g.finish) + DAY
+  return g.allDone ? end : dataDate ? Math.min(end, Math.max(at(g.start), at(dataDate))) : null
+}
+
 /** Near-critical: open work with this many work days of float or fewer. */
 export const NEAR_FLOAT = 10
-export type Filter = 'all' | 'critical' | 'near' | 'active' | 'changed'
+const isNear = (a: GanttActivity) => !a.isCritical && progressOf(a) !== 'complete' && a.totalFloat != null && a.totalFloat <= NEAR_FLOAT
+export type Filter = 'all' | 'critical' | 'longest' | 'near' | 'active' | 'changed'
 export const FILTERS: { id: Filter; label: string; test: (a: GanttActivity) => boolean }[] = [
   { id: 'all', label: 'All', test: () => true },
   { id: 'critical', label: 'Critical', test: a => a.isCritical && progressOf(a) !== 'complete' },
-  { id: 'near', label: 'Near-critical', test: a => !a.isCritical && progressOf(a) !== 'complete' && a.totalFloat != null && a.totalFloat <= NEAR_FLOAT },
+  { id: 'longest', label: 'Longest path', test: a => !!a.onLongestPath && progressOf(a) !== 'complete' },
+  { id: 'near', label: 'Near-critical', test: isNear },
   { id: 'active', label: 'In progress', test: a => progressOf(a) === 'in_progress' },
 ]
 
@@ -126,22 +154,25 @@ export interface Group {
   children: Group[]
   /** Rolled up over every activity beneath, whatever the filter: a phase does not get shorter because it is filtered */
   start: string | null; finish: string | null; pct: number; critical: number; total: number; allDone: boolean
+  /** Some of it has an actual date */
+  started: boolean
   /** Activities beneath that pass the filter */
   shown: number
 }
 type Compare = (a: GanttActivity, b: GanttActivity) => number
-interface Roll { start: string | null; finish: string | null; dur: number; done: number; critical: number; total: number; open: number }
-const roll0 = (): Roll => ({ start: null, finish: null, dur: 0, done: 0, critical: 0, total: 0, open: 0 })
+interface Roll { start: string | null; finish: string | null; dur: number; done: number; critical: number; total: number; open: number; started: boolean }
+const roll0 = (): Roll => ({ start: null, finish: null, dur: 0, done: 0, critical: 0, total: 0, open: 0, started: false })
 const min = (a: string | null, b: string | null) => (!a ? b : !b ? a : a < b ? a : b)
 const max = (a: string | null, b: string | null) => (!a ? b : !b ? a : a > b ? a : b)
 function rollAct(r: Roll, a: GanttActivity) {
   const p = progressOf(a)
   r.start = min(r.start, startOf(a)?.slice(0, 10) ?? null); r.finish = max(r.finish, finishOf(a)?.slice(0, 10) ?? null)
   r.dur += a.duration; r.done += a.duration * (p === 'complete' ? 100 : a.percentComplete) / 100
+  if (p !== 'not_started') r.started = true
   r.total++; if (p !== 'complete') { r.open++; if (a.isCritical) r.critical++ }
 }
-function rollUp(r: Roll, c: Roll) { r.start = min(r.start, c.start); r.finish = max(r.finish, c.finish); r.dur += c.dur; r.done += c.done; r.critical += c.critical; r.total += c.total; r.open += c.open }
-const rolled = (r: Roll) => ({ start: r.start, finish: r.finish, critical: r.critical, total: r.total, allDone: r.total > 0 && r.open === 0, pct: r.dur > 0 ? Math.floor((r.done / r.dur) * 100 + 1e-9) : r.total > 0 && r.open === 0 ? 100 : 0 })
+function rollUp(r: Roll, c: Roll) { r.start = min(r.start, c.start); r.finish = max(r.finish, c.finish); r.dur += c.dur; r.done += c.done; r.critical += c.critical; r.total += c.total; r.open += c.open; r.started ||= c.started }
+const rolled = (r: Roll) => ({ start: r.start, finish: r.finish, critical: r.critical, total: r.total, started: r.started, allDone: r.total > 0 && r.open === 0, pct: r.dur > 0 ? Math.floor((r.done / r.dur) * 100 + 1e-9) : r.total > 0 && r.open === 0 ? 100 : 0 })
 
 /** True when the schedule carries its WBS as nodes and its activities point at them. */
 export const hasTree = (work: readonly GanttActivity[], nodes: readonly WbsNode[]) => {
@@ -156,7 +187,7 @@ export function buildGroups(work: readonly GanttActivity[], o: { by: GroupBy; no
   // Without a tree: one level. The WBS text as the file gave it, in the order the work starts; or by how tight the work is.
   const order = ['Critical', 'Near-critical', 'Other open work', 'Completed']
   const keyOf = o.by === 'crit'
-    ? (a: GanttActivity) => (progressOf(a) === 'complete' ? order[3] : a.isCritical ? order[0] : FILTERS[2].test(a) ? order[1] : order[2])
+    ? (a: GanttActivity) => (progressOf(a) === 'complete' ? order[3] : a.isCritical ? order[0] : isNear(a) ? order[1] : order[2])
     : (a: GanttActivity) => { const raw = a.wbs?.trim() || 'General activities'; return PHASE_LABELS[raw] ?? raw }
   const groups = new Map<string, { roll: Roll; acts: GanttActivity[] }>()
   for (const a of work) {

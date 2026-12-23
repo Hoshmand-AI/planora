@@ -26,6 +26,7 @@ import { loadProvenance } from '@/lib/export/provenance'
 import { loadScheduleResources } from '@/lib/planning/resource-service'
 import { exportExceptions, type ExportExceptionFormat } from '@/lib/export/exceptions'
 import { exceptionHeader, summarizeExceptions } from '@/lib/parsers/exceptions'
+import { projectIdOf } from '@/lib/project-id'
 
 /** A marked XER that cannot carry its marking is refused with the reason, never sent unmarked. */
 const markXer: typeof markXerRaw = (text, marking) => {
@@ -72,7 +73,9 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   // Edits in this export: only the scenario carries them.
   const scenarioEdits = basis === 'scenario' ? data.edits : []
   const editsApplied = basis === 'scenario' ? data.editsApplied : 0
-  const slug = (`${schedule.name}-${schedule.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'schedule') + (editsApplied ? `-with-${editsApplied}-runf9-edit${editsApplied === 1 ? '' : 's'}` : '')
+  // Files and the names written into them go by the Project ID, so what is imported again finds its project; pages people read carry the title.
+  const projectId = projectIdOf(schedule)
+  const slug = (`${projectId}-${schedule.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'schedule') + (editsApplied ? `-with-${editsApplied}-runf9-edit${editsApplied === 1 ? '' : 's'}` : '')
   const rl = await hit(`export:user:${auth.userId}`, LIMITS.exportsPerUser.limit, LIMITS.exportsPerUser.windowSec)
   if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
 
@@ -162,14 +165,14 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
         const { text, encoding, bom } = decodeXer(original.content)
         body = encodeXer(markXer(exportXerFromOriginal(text, xerUpdatesFrom(data.activities, data.cpm), { forecastFinish: data.analysis.forecastFinish, edits: xerEditsFrom(data.activities, scenarioEdits), progressMode: changedMode, lagCalendar: schedule.options?.lagCalendar ?? null }), marking), encoding, bom)
       } else {
-        body = encodeXer(markXer(exportXer(g, schedule.name, { exportedBy: auth.name, projectShortName: schedule.name, progressMode: mode }), marking))
+        body = encodeXer(markXer(exportXer(g, schedule.name, { exportedBy: auth.name, projectShortName: projectId, progressMode: mode }), marking))
       }
       type = 'application/octet-stream'; file = `${slug}.xer`; break
     }
     // MS Project XML keeps level-of-effort activities and their relationships (as P6 → MSP does).
-    case 'xml': body = exportMspXml(mspG!, schedule.name, { marking }); type = 'application/xml; charset=utf-8'; file = `${slug}.xml`; break
+    case 'xml': body = exportMspXml(mspG!, projectId, { marking }); type = 'application/xml; charset=utf-8'; file = `${slug}.xml`; break
     case 'csv': body = exportScheduleCsv(g); type = 'text/csv; charset=utf-8'; file = `${slug}.csv`; break
-    case 'xlsx-import': body = await exportImportXlsx(g, schedule.name, { marking, prov: await prov(exceptions), progressMode: mode }); type = XLSX; file = `${slug}-import.xlsx`; break
+    case 'xlsx-import': body = await exportImportXlsx(g, projectId, { marking, prov: await prov(exceptions), progressMode: mode }); type = XLSX; file = `${slug}-import.xlsx`; break
     default: body = await exportP6LayoutXlsx(g, schedule.name, { marking, prov: await prov(exceptions) }); type = XLSX; file = `${slug}-p6-layout.xlsx`
   }
   const exSummary = summarizeExceptions(exceptions)

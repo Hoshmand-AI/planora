@@ -460,9 +460,12 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
     else if (l.actualFinish && ff && l.actualFinish.slice(0, 10) > ff.slice(0, 10)) out.push({ kind: 'progress', detail: `finished ${fmtDate(l.actualFinish)}, forecast ${fmtDate(ff)}` })
     else if (l.actualStart && !e.actualStart && fs && l.actualStart.slice(0, 10) > fs.slice(0, 10)) out.push({ kind: 'progress', detail: `started ${fmtDate(l.actualStart)}, forecast ${fmtDate(fs)}` })
     else if (l.status === 'in_progress' && !l.actualFinish && ff && !out.length) {
+      // Work it did before it was forecast to start: only the days from that start were ever forecast, not the wait before it.
+      const early = !e.actualStart && l.actualStart && fs && fs.slice(0, 10) > dd.slice(0, 10) ? `started ${fmtDate(l.actualStart)}, ahead of the forecast ${fmtDate(fs)}; ` : ''
+      const from = fs && fs.slice(0, 10) > dd.slice(0, 10) ? fs : dd
       const cal = (L.schedule.calendars || []).find(c => c.id === (l.calendarId || L.schedule.defaultCalendarId)) ?? defaultCalendar()
-      const left = countWorkDaysInclusive(dd, ff, cal), now = Math.round(l.remainingDuration)
-      if (left !== now) out.push({ kind: 'progress', detail: `${now} wd remaining at the data date ${fmtDate(dd)}, forecast ${left} wd` })
+      const left = countWorkDaysInclusive(from, ff, cal), now = Math.round(l.remainingDuration)
+      if (left !== now || early) out.push({ kind: 'progress', detail: `${early}${now} wd remaining at the data date ${fmtDate(dd)}, forecast ${left} wd` })
     }
   }
   const bi = relsInto(E, P.eCode, code), ai = relsInto(L, P.lCode, code)

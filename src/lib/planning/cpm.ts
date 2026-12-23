@@ -380,7 +380,8 @@ export function runCpm(input: CpmInput): CpmResult {
   const msSnap = (node: Node, t: number) => (node.startLike ? node.c.next(t) : msSnapFwd(t, node.c))
   // A finish milestone's late date sits at the END of its last work day (not the start of the next
   // one across a weekend), so LF - EF shown on screen equals its total float.
-  // (Unless that would put it before its early instant, e.g. a finish milestone driven to the start of a day.)
+  // One driven to the start of a day (by a start-to-start link or the data date) stays on that side of the night when
+  // the end of the day would put it before its early instant. Negative float alone is no reason: its late date is still an end of day.
   const msSnapLate = (node: Node, t: number) => {
     // A start milestone's late date is the last start of a work day that still meets t. Where t is already
     // before its early date, the overrun is counted in work days (a Friday finish and a Monday start are the same moment).
@@ -391,7 +392,7 @@ export function runCpm(input: CpmInput): CpmResult {
       return t >= node.es ? node.c.prev(t) : node.c.next(t)
     }
     const end = node.c.prev(t - 1) + 1
-    return end >= node.ef || end >= t ? end : msSnapBack(t, node.c)
+    return end >= node.ef || end >= t || !(node.startDriven || node.pinnedLow) ? end : msSnapBack(t, node.c)
   }
   const msDisplay = (node: Node, t: number, early = false): number => {
     // The late date follows the early one when there is no float between them, so the two never show a day apart.

@@ -10,6 +10,7 @@
 
 import type { Activity, Relationship } from '@/lib/db'
 import { classifyName, verb, type Classification, type StageId } from './categories'
+import { normalizeName } from './abbreviations'
 import { compareLocations, extractLocation, type Location } from './locations'
 import { locationFactor, relation, stageDistance, whereText, type Profiled, type RelationRule } from './sequence'
 import { patternIndex, patternNote, type FirmSequencing, type PatternLinkType, type SequencingPattern } from './firm-patterns'
@@ -85,7 +86,8 @@ export interface SuggestOptions {
   firm?: FirmSequencing | null
 }
 
-const CLOSEOUT_STAGES = new Set<StageId>(['punch', 'inspection', 'cx', 'closeoutDocs', 'completion', 'final', 'paving', 'permit', 'start', 'precon'])
+const CLOSEOUT_STAGES = new Set<StageId>(['punch', 'inspection', 'cx', 'closeoutDocs', 'completion', 'final', 'paving', 'siteLighting', 'permit', 'start', 'precon'])
+const isOverhead = (name: string) => { const t = normalizeName(name).text; return /\b(overhead|above ceiling|above the ceiling)\b/.test(t) && !/\bin wall\b/.test(t) }
 const round2 = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100
 const isWork = (a: LogicActivity) => !a.activityType || a.activityType === 'task' || a.activityType === 'milestone'
 
@@ -269,6 +271,10 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       if (P.cls.confidence < 0.6 || S.cls.confidence < 0.6) continue
       // The firm's own habit is not "out of sequence".
       if (firm.has(`${P.cls.stage}>${S.cls.stage}`)) continue
+      // Punch list work is listed before substantial completion and finished after it.
+      if ((P.cls.stage === 'completion' && S.cls.stage === 'punch') || (P.cls.stage === 'punch' && S.cls.stage === 'completion')) continue
+      // Overhead rough-in runs above the walls and usually goes in before they are framed; in-wall rough-in cannot.
+      if (P.cls.stage === 'mepRough' && S.cls.stage === 'framing' && isOverhead(byId.get(l.predecessorId)!.name)) continue
       const back = stageDistance(S.cls.stage, P.cls.stage)
       const loc = P.loc.key && S.loc.key && P.loc.key !== S.loc.key
       if (back === null || back > 3 || loc) continue

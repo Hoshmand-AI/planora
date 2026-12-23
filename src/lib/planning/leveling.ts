@@ -10,8 +10,8 @@
 // fits). The delay is a Start On or After (SNET) date, so it is an ordinary schedule edit that P6 and
 // MS Project understand, and logic carries it to the successors.
 //
-// Within float first: a delay is kept only when the finish and every contract milestone stay where
-// they were. Smoothing stops there. Leveling with "allow the finish to extend" then delays the
+// Within float first: a delay is kept only when it fits in the activity's own total float (none, when that float
+// is negative) and the finish and every contract milestone stay where they were. Smoothing stops there. Leveling with "allow the finish to extend" then delays the
 // lowest-priority candidate anyway when nothing fits within float. Work in progress, complete work,
 // milestones and activities held by any constraint other than SNET are never moved; actuals and the
 // data date are never touched. What-if staffing changes availability (analysis/resources.ts) and re-runs.
@@ -81,6 +81,8 @@ export interface LevelingDelay {
   calendarDays: number
   /** Total float before leveling, in the work days (shifts) `workDays` counts, whatever hours per day the calendar is set to */
   floatBefore: number
+  /** The same after leveling; null when the recalculation gives none */
+  floatAfter: number | null
   withinFloat: boolean
   resources: string[]
   /** The SNET date of the scenario edit */
@@ -107,8 +109,8 @@ export interface LevelingResult {
   /** Calendar days the finish moves (positive = later) */
   finishChangeDays: number
   delays: LevelingDelay[]
-  /** Activities that moved only because a delayed predecessor moved them */
-  knockOn: { activityId: string; code: string; calendarDays: number }[]
+  /** Activities that moved only because a delayed predecessor moved them; work days on each one's own calendar */
+  knockOn: { activityId: string; code: string; workDays: number; calendarDays: number }[]
   /** Over-allocations left after leveling */
   remaining: OverAllocationPeriod[]
   /** Conflicts leveling could not resolve, and why */
@@ -121,6 +123,7 @@ export interface LevelingResult {
 }
 
 const EPS = 1e-6
+const round2 = (n: number) => Math.round(n * 100) / 100
 const calDays = (a: string, b: string) => toDayNumber(b) - toDayNumber(a)
 
 function emptySide(): LevelingSide { return { finish: null, milestones: [], overAllocatedDays: 0, periods: 0 } }
@@ -146,7 +149,8 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
   // the minute, float is shown in days of the calendar's hours-per-day setting, which need not be its shift.
   const floatShifts = (id: string, t: ScheduleRun['times'][string]) =>
     (t.totalFloatMinutes === undefined ? t.totalFloat : t.totalFloatMinutes / compileMinuteCalendar(workCalOf(byId.get(id))).perWorkDay)
-  const leastFloat = (run: ScheduleRun) => Math.min(0, ...Object.entries(run.times).map(([id, t]) => floatShifts(id, t)))
+  /** What an activity can wait without making anything later than its late dates: past a required finish, nothing. */
+  const canWait = (id: string, run: ScheduleRun) => Math.max(0, floatShifts(id, run.times[id]))
   /** Work between a start and a later one (a day, or its exact time), in shifts. */
   const shiftsBetween = (a: LevelActivity, from: ScheduleRun['times'][string], toDay: number, toAt?: string) => {
     const at = timedInstant(from.earlyStartAt)
@@ -229,7 +233,6 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
     if (!conflict) break
     const { L, day } = conflict
     const cur = run
-    const minFloat = leastFloat(cur)
     const prio = (a: LevelActivity) => { const t = cur.times[a.id]; return { tf: floatShifts(a.id, t), ls: t.lateStart } }
     // Lowest priority first: most float, then latest late start, then the higher code.
     const candidates = [...(L.days.get(day)?.by.keys() ?? [])].map(id => byId.get(id)).filter((a): a is LevelActivity => movable(a, cur))
@@ -247,9 +250,9 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
       const fit = fitStart(a, day, loading, cur)
       if (!fit) { reason ||= `${a.code} alone needs more ${L.resource.code} per day than is available; add staff or extend its duration.`; continue }
       tried.push({ a, start: fit.start })
-      const shift = shiftsBetween(a, cur.times[a.id], fit.start)
-      // Float relative to the critical path (a required finish can make every float negative).
-      if (shift > floatShifts(a.id, cur.times[a.id]) - minFloat + EPS) continue
+      // Its own float now, and the whole wait so far against the float it had: several delays never add up to more.
+      if (shiftsBetween(a, cur.times[a.id], fit.start) > canWait(a.id, cur) + EPS) continue
+      if (base.times[a.id] && shiftsBetween(a, base.times[a.id], fit.start) > canWait(a.id, base) + EPS) continue
       const { next, result } = trial(a, fit.start)
       if (result && withinTargets(result)) { delays.clear(); for (const [k, v] of next) delays.set(k, v); run = result; accepted = true; break }
     }
@@ -260,7 +263,7 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
     }
     if (!accepted) {
       blocked.add(`${L.resource.id}|${day}`)
-      if (!reason) reason = mode === 'smooth' ? 'No activity using the resource that day can wait within its float (smoothing keeps the finish and milestones).' : 'Resolving it would delay the finish or a contract milestone; allow the finish to extend to level it.'
+      if (!reason) reason = mode === 'smooth' ? 'No activity using the resource that day can wait within its float, counted as its own total float (smoothing keeps the finish and milestones).' : 'Resolving it would take more than an activity\'s own total float, or delay the finish or a contract milestone; allow the finish to extend to level it.'
       const last = unresolved[unresolved.length - 1]
       // One entry per resource and reason for a run of days.
       if (!last || last.resourceCode !== L.resource.code || last.reason !== reason) unresolved.push({ resourceCode: L.resource.code, date: fromDayNumber(day), reason })
@@ -270,7 +273,6 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
   // Delays introduced, measured on the final schedule.
   const finalLoading = buildLoading(loadInput(run))
   const resOf = (id: string) => finalLoading.resources.filter(R => R.rateByActivity.has(id)).map(R => R.resource.code)
-  const minBase = leastFloat(base)
   const delayList: LevelingDelay[] = []
   for (const [id, snet] of delays) {
     const a = byId.get(id)!
@@ -278,11 +280,11 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
     if (!from || !to || to <= from) continue
     const cal = calOf(a)
     const workDays = cal.countInclusive(toDayNumber(from) + 1, toDayNumber(to))
-    const float = floatShifts(id, base.times[id])
     const res = resOf(id)
     delayList.push({
       activityId: id, code: a.code, name: a.name, fromStart: from, toStart: to, workDays, calendarDays: calDays(from, to),
-      floatBefore: Math.round(float * 100) / 100, withinFloat: shiftsBetween(a, base.times[id], toDayNumber(to), run.times[id].earlyStartAt) <= float - minBase + EPS, resources: res,
+      floatBefore: round2(floatShifts(id, base.times[id])), floatAfter: run.times[id] ? round2(floatShifts(id, run.times[id])) : null,
+      withinFloat: shiftsBetween(a, base.times[id], toDayNumber(to), run.times[id].earlyStartAt) <= canWait(id, base) + EPS, resources: res,
       snet: a.constraint?.type === 'SNET' && a.constraint.date > snet ? a.constraint.date : snet,
       reason: `Resource leveling: ${a.code} waits ${workDays} work day${workDays === 1 ? '' : 's'} for ${res.join(', ') || 'its resources'}.`,
     })
@@ -290,7 +292,7 @@ export function levelResources(net: LevelingNetwork, opts: LevelingOptions = {})
   delayList.sort((x, y) => x.code.localeCompare(y.code))
   const delayed = new Set(delayList.map(d => d.activityId))
   const knockOn = net.activities.filter(a => !delayed.has(a.id) && base.times[a.id] && run.times[a.id] && run.times[a.id].earlyStart > base.times[a.id].earlyStart)
-    .map(a => ({ activityId: a.id, code: a.code, calendarDays: calDays(base.times[a.id].earlyStart, run.times[a.id].earlyStart) }))
+    .map(a => ({ activityId: a.id, code: a.code, workDays: calOf(a).countInclusive(toDayNumber(base.times[a.id].earlyStart) + 1, toDayNumber(run.times[a.id].earlyStart)), calendarDays: calDays(base.times[a.id].earlyStart, run.times[a.id].earlyStart) }))
     .sort((x, y) => x.code.localeCompare(y.code))
   const after = analyzeResources(loadInput(run), { histogramFor: [] })
   const assumptions = [...after.assumptions]

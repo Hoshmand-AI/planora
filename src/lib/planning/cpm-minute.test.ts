@@ -114,6 +114,14 @@ describe('float, critical and the longest path', () => {
   })
 })
 
+describe('late dates of a finish milestone past its required finish', () => {
+  it('sit at the end of the work day, not the next morning, as they do with float to spare', () => {
+    const r = run([act('A', 40), ms('F', 'finish'), act('B', 8)], [link('A', 'F'), link('F', 'B')], { mustFinishBy: '2026-03-05' })
+    expect(r.times.F).toMatchObject({ earlyFinishAt: '2026-03-06T17:00', lateStartAt: '2026-03-04T17:00', lateFinishAt: '2026-03-04T17:00', lateFinish: '2026-03-04', totalFloat: -2 })
+    expect(r.times.A).toMatchObject({ lateFinishAt: '2026-03-04T17:00', totalFloat: -2 })
+  })
+})
+
 describe('constraints, suspended work and other projects', () => {
   it('a primary start on or after with a secondary finish on or before', () => {
     const r = run([act('A', 40, { constraint: { type: 'SNET', date: '2026-03-09' }, constraint2: { type: 'FNLT', date: '2026-03-11' } }), act('B', 80)], [link('A', 'B')])

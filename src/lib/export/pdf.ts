@@ -274,7 +274,10 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
         if (isWbs) pg.drawRectangle({ x: bx, y: y + 0.5, width: bw, height: 3, color: rgb(0.12, 0.12, 0.12) })
         else {
           if (cut > bx) pg.drawRectangle({ x: bx, y: y - 0.2, width: cut - bx, height: 5.7, color: DONE })
-          if (bx + bw > cut) pg.drawRectangle({ x: cut, y: y - 0.2, width: bx + bw - cut, height: 5.7, color: open })
+          // What remains goes on from the day logic lets it; a thin line where it waits.
+          const rest = a!.actualStart && dataDate && !isDone(a!) && tm?.remainingStart ? Math.min(Math.max(cut, xOf(tm.remainingStart)), Math.max(cut, xOf(fi))) : cut
+          if (rest > cut) pg.drawRectangle({ x: cut, y: y + 2.25, width: rest - cut, height: 0.8, color: open })
+          if (bx + bw > rest) pg.drawRectangle({ x: rest, y: y - 0.2, width: bx + bw - rest, height: 5.7, color: open })
         }
         // The name beside the bar, cut to what is left of the chart.
         if (!isWbs && bx + bw + 60 < gx1) pg.drawText(fit(a!.name, font, 5.5, Math.min(180, gx1 - (bx + bw + 3))), { x: bx + bw + 3, y: y, size: 5.5, font, color: GREY })

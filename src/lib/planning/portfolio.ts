@@ -66,6 +66,7 @@ export const assignedProjectId = (id: string) => `RF-${id.replace(/[^a-zA-Z0-9]/
 /** The project ID from the contractor's file, when the upload's series key is one and not just the project's name. */
 function fileProjectId(s: Schedule): string | null {
   const k = (s.projectKey || '').trim()
+  if (s.projectCode && s.projectCode.trim().toLowerCase() === k) return s.projectCode
   if (!k || k === s.name.trim().toLowerCase() || k.length > 40) return null
   return k.toUpperCase()
 }
