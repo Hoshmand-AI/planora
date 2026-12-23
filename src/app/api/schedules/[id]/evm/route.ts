@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { streamed, streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
@@ -41,7 +42,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
     const classification = await scheduleClassification(schedule.id, auth.orgId).catch(() => 'classified' as const)
     const buf = await exportEvmXlsx(evm, prov, `${schedule.name} (${schedule.version})`, trend && trend.length > 1 ? trend : null, exportMarking(classification, { controlledBy: auth.orgName, poc: auth.name }))
     const slug = `${schedule.name}-${schedule.version}-earned-value`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'earned-value'
-    return new NextResponse(buf as unknown as BodyInit, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
+    return streamed(buf, { headers: { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${slug}.xlsx"` } })
   }
-  return NextResponse.json({ basis, basisLabel: basisLabel(basis, data.editsApplied), basisNote: basisWarning(basis, data.editsApplied), evm })
+  return streamedJson({ basis, basisLabel: basisLabel(basis, data.editsApplied), basisNote: basisWarning(basis, data.editsApplied), evm })
 })

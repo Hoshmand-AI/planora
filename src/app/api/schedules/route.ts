@@ -1,6 +1,8 @@
 import { alignMspIds } from '@/lib/parsers/msp-identity'
 import { NextResponse } from 'next/server'
 import { createHash, randomUUID as uuid } from 'crypto'
+import { streamedJson } from '@/lib/server/stream-response'
+import { compactSchedule } from '@/lib/schedule-compact'
 import { registerKey } from '@/lib/server/register'
 import { getScheduleRoles } from '@/lib/server/schedule-roles'
 import { api, ApiError } from '@/lib/server/api'
@@ -63,7 +65,8 @@ const MAX_SAMPLES_SENT = 100
 /**
  * GET                    the caller's uploads (headline numbers only)
  * GET ?id=…              one schedule with its activities, relationships, analysis and metrics (&basis=scenario for the
- *                        what-if scenario); &view=summary leaves out the activities and relationships
+ *                        what-if scenario); &view=summary leaves out the activities and relationships; &compact=1 is the
+ *                        same whole answer packed as tables (src/lib/schedule-compact.ts), about a third of the size
  * GET ?sha256=…          the caller's uploads of the file with this fingerprint: { schedules: [{ id, name, version, uploadedAt }] }
  */
 export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth: ctx }) => {
@@ -158,7 +161,8 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
         basis,
       },
     }
-    if (req.nextUrl.searchParams.get('view') !== 'summary') return NextResponse.json(full)
+    // The whole schedule grows past what a function may return in one piece (4.5 MB on Vercel), so it is streamed.
+    if (req.nextUrl.searchParams.get('view') !== 'summary') return streamedJson(req.nextUrl.searchParams.get('compact') === '1' ? compactSchedule(full) : full)
     return NextResponse.json({
       schedule: {
         id: schedule.id, name: schedule.name, version: schedule.version, sourceType: schedule.sourceType, dataDate: schedule.dataDate, dataDateEntered: schedule.dataDateEntered, uploadedAt: schedule.uploadedAt,
@@ -508,7 +512,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const dataQuestions = checkInputs(analyzableFromDb(schedule, parsed.activities, parsed.relationships))
     await audit({ action: 'schedule.upload', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, version: schedule.version, fileName: file.name, bytes: file.size, sha256, sourceType: schedule.sourceType, activities: parsed.activities.length, relationships: parsed.relationships.length, classification: classificationInput, origin: originInput, inHistory, historyOverride: history.historyOverride, runf9Export, progressMode, ...(parsed.incomplete ? { importedIncomplete: true } : {}), workspaceId, dataDate: parsed.dataDate, dataDateEntered, updateOf: joined ? { id: joined.id, version: joined.version, fileProject } : null, importedFrom: source.from ? { connectionId: source.from.connectionId, key: source.from.key } : null, originalKeptIn: kept ? { connectionId: kept.connectionId, key: kept.objectKey } : 'runf9', importExceptions: { records: importExceptions.records.length, total: exSummary.total, losses: exSummary.losses } } })
 
-    return NextResponse.json({
+    return streamedJson({
       success: true, schedule,
       summary: {
         activitiesImported: parsed.activities.length,

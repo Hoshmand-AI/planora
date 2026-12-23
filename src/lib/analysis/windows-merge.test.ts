@@ -47,6 +47,15 @@ describe('windows attribution at a merge', () => {
     expect(w.movement).toBe(14)
     expect(by).toEqual({ B: 14 })
   })
+  it('a predecessor finished late is named on the first open activity, where its days arise', () => {
+    const links: Link[] = [['A', 'B'], ['B', 'F900']]
+    const before = update([{ activityId: 'A', duration: 10 }, { activityId: 'B', duration: 10 }, FIN], links)
+    // Forecast to finish 02/12/2027; it finished 02/19, a week late.
+    const after = update([{ activityId: 'A', duration: 10, status: 'complete', actualStart: '2027-02-01', actualFinish: '2027-02-19', percentComplete: 100, remainingDuration: 0 }, { activityId: 'B', duration: 10 }, FIN], links, '2027-02-22')
+    const { w, by } = shares(before, after)
+    expect(by).toEqual({ B: 7 })
+    expect(w.drivers[0].changes[0].detail).toBe('completed predecessor A finished 02/19/2027, forecast 02/12/2027')
+  })
   it('a slip that stays inside the float moves nothing', () => {
     const { by, w } = shares(net(20, 25, 10), net(24, 25, 12))
     expect(w.movement).toBe(4)

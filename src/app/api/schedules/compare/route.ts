@@ -1,5 +1,6 @@
 import { finishPosition } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
+import { streamedJson } from '@/lib/server/stream-response'
 import { api, ApiError } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
@@ -110,5 +111,5 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
     if (isRestrictedClassification(classification)) return NextResponse.json({ error: CSV_CUI_REFUSAL, code: 'cui_csv_excluded' }, { status: 409 })
     return new NextResponse(exportComparisonCsv(comparison), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.csv"` } })
   }
-  return NextResponse.json({ series: seriesOut, comparison, basis, kept })
+  return streamedJson({ series: seriesOut, comparison, basis, kept })
 })

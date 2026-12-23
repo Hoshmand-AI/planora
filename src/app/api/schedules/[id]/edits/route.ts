@@ -1,5 +1,6 @@
 import { finishPosition } from '@/lib/analysis/finish-position'
 import { NextResponse } from 'next/server'
+import { streamedJson } from '@/lib/server/stream-response'
 import { randomUUID as uuid } from 'crypto'
 import { api, body as readBody } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
@@ -27,7 +28,7 @@ const SCENARIO = { basis: 'scenario' as const }
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (_req, { params, auth }) => {
   const data = await loadScheduleData(params.id, auth.orgId, SCENARIO)
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json(summary(data))
+  return streamedJson(summary(data))
 })
 
 export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth }) => {
@@ -66,7 +67,7 @@ export const POST = api<{ id: string }>({ permission: 'schedule.write' }, async 
       reason, source, optionId, forecastBefore: data.analysis.forecastFinish, forecastAfter: after?.analysis.forecastFinish ?? null,
     } })
   }
-  return NextResponse.json({ success: true, added: edits.map(e => e.id), ...(after ? summary(after) : {}) })
+  return streamedJson({ success: true, added: edits.map(e => e.id), ...(after ? summary(after) : {}) })
 })
 
 export const DELETE = api<{ id: string }>({ permission: 'schedule.write' }, async (req, { params, auth }) => {
@@ -95,7 +96,7 @@ export const DELETE = api<{ id: string }>({ permission: 'schedule.write' }, asyn
       originalReason: edit.reason, reason: reason.slice(0, 1000), forecastBefore: data.analysis.forecastFinish, forecastAfter: after?.analysis.forecastFinish ?? null,
     } })
   }
-  return NextResponse.json({ success: true, reverted: done.map(e => e.id), ...(after ? summary(after) : {}) })
+  return streamedJson({ success: true, reverted: done.map(e => e.id), ...(after ? summary(after) : {}) })
 })
 
 function summary(data: NonNullable<Awaited<ReturnType<typeof loadScheduleData>>>) {

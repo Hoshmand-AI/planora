@@ -13,7 +13,9 @@ import type { WindowsAnalysis } from '@/lib/analysis/windows'
 import { windowDriverRows, windowsTableRows, WINDOWS_COLUMNS } from '@/lib/analysis/windows'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { EVM_PRINCIPLE_NOTE, percentTypeLabel, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
+import type { ScheduleOptions } from '@/lib/planning/types'
 import { neutralizeFormula } from './csv'
+import { ELAPSED_NOTE, isCriticalBy, lagIsElapsed, lagText, num2 } from '@/lib/figures'
 import { addProvenance, type Provenance } from './provenance'
 import { markFilledSheet, type ExportMarking } from './markings'
 
@@ -21,13 +23,13 @@ const DATE_FMT = 'mm/dd/yyyy'
 const ISO = /^\d{4}-\d{2}-\d{2}/
 const toDate = (iso?: string | null) => (iso && ISO.test(iso) ? new Date(iso.slice(0, 10) + 'T00:00:00Z') : null)
 
-export interface AnalysisColumn { header: string; key: string; width?: number; date?: boolean }
+export interface AnalysisColumn { header: string; key: string; width?: number; date?: boolean; /** Kept as calculated (money, indices), not rounded to hundredths */ exact?: boolean }
 
 /** Strings are neutralized (formula injection) and ISO dates in text shown as MM/DD/YYYY. */
 function safe(v: unknown): unknown {
   if (v == null) return ''
   if (typeof v === 'string') return neutralizeFormula(ISO.test(v) && v.length <= 10 ? fmtDate(v) : fmtDates(v))
-  return v
+  return typeof v === 'number' ? num2(v) : v
 }
 
 export function addAnalysisSheet(wb: ExcelJS.Workbook, name: string, cols: AnalysisColumn[], rows: Record<string, unknown>[]): ExcelJS.Worksheet {
@@ -35,9 +37,11 @@ export function addAnalysisSheet(wb: ExcelJS.Workbook, name: string, cols: Analy
   ws.columns = cols.map(c => ({ header: c.header, key: c.key, width: c.width ?? (c.date ? 12 : 18) }))
   for (const r of rows) {
     const out: Record<string, unknown> = {}
-    for (const c of cols) out[c.key] = c.date ? toDate(r[c.key] as string | null) ?? '' : safe(r[c.key])
+    for (const c of cols) out[c.key] = c.date ? toDate(r[c.key] as string | null) ?? '' : c.exact && typeof r[c.key] === 'number' ? r[c.key] : safe(r[c.key])
     ws.addRow(out)
   }
+  // Long text stays inside its column: unwrapped it runs on, and fitting the sheet to one page then shrinks everything.
+  cols.forEach((c, i) => { ws.getColumn(i + 1).alignment = (c.width ?? 0) >= 26 ? { wrapText: true, vertical: 'top' } : { vertical: 'top' } })
   const h = ws.getRow(1)
   h.font = { bold: true, color: { argb: 'FFFFFFFF' } }
   h.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F2140' } }; c.alignment = { vertical: 'middle', wrapText: true } })
@@ -107,11 +111,13 @@ export async function exportComparisonXlsx(c: ScheduleComparison, prov: Provenan
     ...ch(by('calendar')),
     ...c.calendarChanges.map(k => ({ code: '', name: describeCalendarChange(k), calendar: k.calendar, field: `calendar ${k.field.replace(/_/g, ' ')}`, before: k.before, after: k.after, delta: null, ...dd })),
   ])
+  // A number of work days, or "3ed" for a lag that runs around the clock.
+  const lag = (l: { lag: number; elapsed?: boolean }) => (l.elapsed && l.lag ? `${num2(l.lag)}ed` : num2(l.lag))
   addAnalysisSheet(wb, 'Logic', [{ header: 'Change', key: 'kind', width: 14 }, { header: 'Predecessor', key: 'pred', width: 14 }, { header: 'Successor', key: 'succ', width: 14 }, { header: 'Type', key: 'type', width: 8 },
-    { header: `Lag ${bLabel}`, key: 'before', width: 22 }, { header: `Lag ${aLabel}`, key: 'after', width: 22 }, ...ddCols], [
-    ...c.logicAdded.map(l => ({ kind: 'added', pred: l.pred, succ: l.succ, type: l.type, before: '', after: l.lag, ...dd })),
-    ...c.logicDeleted.map(l => ({ kind: 'deleted', pred: l.pred, succ: l.succ, type: l.type, before: l.lag, after: '', ...dd })),
-    ...c.lagChanged.map(l => ({ kind: 'lag changed', pred: l.pred, succ: l.succ, type: l.type, before: l.before, after: l.after, ...dd })),
+    { header: `Lag (days; ed = elapsed) ${bLabel}`, key: 'before', width: 22 }, { header: `Lag (days; ed = elapsed) ${aLabel}`, key: 'after', width: 22 }, ...ddCols], [
+    ...c.logicAdded.map(l => ({ kind: 'added', pred: l.pred, succ: l.succ, type: l.type, before: '', after: lag(l), ...dd })),
+    ...c.logicDeleted.map(l => ({ kind: 'deleted', pred: l.pred, succ: l.succ, type: l.type, before: lag(l), after: '', ...dd })),
+    ...c.lagChanged.map(l => ({ kind: 'lag changed', pred: l.pred, succ: l.succ, type: l.type, before: lag({ lag: l.before, elapsed: l.beforeElapsed }), after: lag({ lag: l.after, elapsed: l.elapsed }), ...dd })),
   ])
   addAnalysisSheet(wb, 'Actuals rewritten', chCols, ch(c.actualsRewritten))
   addAnalysisSheet(wb, 'Float erosion', [{ header: 'Activity ID', key: 'code', width: 14 }, { header: 'Activity Name', key: 'name', width: 44 },
@@ -160,13 +166,13 @@ const STATUS = { not_started: 'Not Started', in_progress: 'In Progress', complet
 
 /**
  * Activities in progress, or starting within `days` calendar days of the data date (inclusive), by
- * start date. Predecessors are "CODE TYPE±lag (status)".
+ * start date. Predecessors are "CODE TYPE±lag (status)"; a lag in "ed" runs around the clock.
  */
-export function lookaheadRows(activities: Activity[], relationships: Relationship[], dataDate: string, days = 21): LookaheadRow[] {
+export function lookaheadRows(activities: Activity[], relationships: Relationship[], dataDate: string, days = 21, options?: ScheduleOptions | null): LookaheadRow[] {
   const end = new Date(Date.parse(dataDate.slice(0, 10)) + days * 86_400_000).toISOString().slice(0, 10)
   const byId = new Map(activities.map(a => [a.id, a]))
   const preds = new Map<string, Relationship[]>()
-  for (const r of relationships) preds.set(r.successorId, [...(preds.get(r.successorId) || []), r])
+  for (const r of relationships) { const l = preds.get(r.successorId); if (l) l.push(r); else preds.set(r.successorId, [r]) }
   return activities
     .filter(a => a.activityType !== 'summary' && a.activityType !== 'loe' && !a.actualFinish && a.status !== 'complete')
     .filter(a => !!a.actualStart || a.status === 'in_progress' || (!!a.earlyStart && a.earlyStart.slice(0, 10) <= end))
@@ -175,12 +181,12 @@ export function lookaheadRows(activities: Activity[], relationships: Relationshi
       code: a.activityId, name: a.name, wbs: a.wbs || '', status: a.actualStart ? STATUS.in_progress : STATUS[a.status] ?? STATUS.not_started,
       start: a.actualStart || a.earlyStart, finish: a.earlyFinish, duration: a.duration,
       remaining: a.actualStart || a.status === 'in_progress' ? a.remainingDuration : a.duration,
-      totalFloat: a.totalFloat, critical: a.totalFloat <= 0,
+      totalFloat: a.totalFloat, critical: isCriticalBy(a, options),
       predecessors: (preds.get(a.id) || []).map(r => {
         const p = byId.get(r.predecessorId)
         if (!p) return ''
         const st = p.actualFinish || p.status === 'complete' ? 'done' : p.actualStart ? 'in progress' : 'open'
-        return `${p.activityId} ${r.type}${r.lag ? `${r.lag > 0 ? '+' : ''}${r.lag}d` : ''} (${st})`
+        return `${p.activityId} ${r.type}${lagText(r.lag, lagIsElapsed(r, options))} (${st})`
       }).filter(Boolean).join(', '),
       constraint: a.constraintType ? `${a.constraintType}${a.constraintDate ? ` ${fmtDate(a.constraintDate)}` : ''}` : '',
     }))
@@ -197,12 +203,10 @@ export async function exportLookaheadXlsx(rows: LookaheadRow[], prov: Provenance
     { header: 'Total Float (wd)', key: 'totalFloat', width: 10 }, { header: 'Critical', key: 'critical', width: 8 },
     { header: 'Predecessors', key: 'predecessors', width: 48 }, { header: 'Constraint', key: 'constraint', width: 18 },
   ], rows.map(r => ({ ...r, critical: r.critical ? 'Yes' : 'No' })))
-  ws.insertRow(1, [neutralizeFormula(`${meta.project}: activities in progress or starting ${fmtDate(meta.dataDate)} – ${fmtDate(end)} (data date + ${days} days)`)])
+  ws.insertRow(1, [neutralizeFormula(`${meta.project}: activities in progress or starting ${fmtDate(meta.dataDate)} – ${fmtDate(end)} (data date + ${days} days)${rows.some(r => /\ded\b/.test(r.predecessors)) ? `. ${ELAPSED_NOTE}` : ''}`)])
   ws.getRow(1).font = { bold: true }
   ws.views = [{ state: 'frozen', ySplit: 2 }]
   ws.autoFilter = rows.length ? { from: { row: 2, column: 1 }, to: { row: 2, column: 12 } } : undefined
-  ws.getColumn(2).alignment = { wrapText: true, vertical: 'top' }
-  ws.getColumn(11).alignment = { wrapText: true, vertical: 'top' }
   ws.getRow(1).alignment = { wrapText: false }
   ws.getRow(2).alignment = { vertical: 'middle', wrapText: true }
   ws.getRow(2).height = 46
@@ -226,7 +230,7 @@ export async function exportEvmXlsx(e: EvmAnalysis, prov: Provenance, title: str
   const m = e.metrics
   const es = e.earnedSchedule
   const cur = e.currency.code || e.currency.symbol || 'currency'
-  addAnalysisSheet(wb, 'Earned value', [{ header: 'Measure', key: 'k', width: 42 }, { header: `Value (${cur}, index or days)`, key: 'v', width: 20 }, { header: 'Meaning', key: 'm', width: 70 }], [
+  addAnalysisSheet(wb, 'Earned value', [{ header: 'Measure', key: 'k', width: 42 }, { header: `Value (${cur}, index or days)`, key: 'v', exact: true, width: 20 }, { header: 'Meaning', key: 'm', width: 70 }], [
     { k: 'Status', v: e.status === 'available' ? 'Available' : e.status === 'partial' ? 'Partial' : 'Not available', m: [...e.labels, ...e.missing.map(x => x.message)].join(' ') },
     { k: 'Baseline', v: e.baseline.header.replace(/^Baseline:\s*/, ''), m: 'The one baseline every RunF9 surface measures against' },
     { k: 'Data date', v: e.dataDate, m: 'Planned value counts the work planned before this date' },
@@ -258,7 +262,7 @@ export async function exportEvmXlsx(e: EvmAnalysis, prov: Provenance, title: str
   addAnalysisSheet(wb, 'By WBS', [
     { header: 'WBS', key: 'label', width: 36 }, { header: 'Level', key: 'level', width: 7 }, { header: 'Activities', key: 'activities', width: 10 },
     { header: 'BAC', key: 'bac', width: 14 }, { header: 'PV', key: 'pv', width: 14 }, { header: 'EV', key: 'ev', width: 14 }, { header: 'AC', key: 'ac', width: 14 },
-    { header: 'SV', key: 'sv', width: 14 }, { header: 'CV', key: 'cv', width: 14 }, { header: 'SPI', key: 'spi', width: 8 }, { header: 'CPI', key: 'cpi', width: 8 },
+    { header: 'SV', key: 'sv', width: 14 }, { header: 'CV', key: 'cv', width: 14 }, { header: 'SPI', key: 'spi', exact: true, width: 8 }, { header: 'CPI', key: 'cpi', exact: true, width: 8 },
   ], e.wbs.map(w => ({ ...w, level: w.level + 1 })) as unknown as Record<string, unknown>[])
   addAnalysisSheet(wb, 'Activities', [
     { header: 'Activity ID', key: 'code', width: 14 }, { header: 'Activity Name', key: 'name', width: 40 }, { header: 'WBS', key: 'wbs', width: 24 },
@@ -271,7 +275,7 @@ export async function exportEvmXlsx(e: EvmAnalysis, prov: Provenance, title: str
     addAnalysisSheet(wb, 'Trend', [
       { header: 'Update', key: 'version', width: 20 }, { header: 'Data date', key: 'dataDate', date: true }, { header: 'Status', key: 'status', width: 14 },
       { header: 'BAC', key: 'bac', width: 14 }, { header: 'PV', key: 'pv', width: 14 }, { header: 'EV', key: 'ev', width: 14 }, { header: 'AC', key: 'ac', width: 14 },
-      { header: 'SPI', key: 'spi', width: 8 }, { header: 'CPI', key: 'cpi', width: 8 }, { header: 'SPI(t)', key: 'spiT', width: 8 }, { header: 'EAC (CPI)', key: 'eacCpi', width: 14 },
+      { header: 'SPI', key: 'spi', exact: true, width: 8 }, { header: 'CPI', key: 'cpi', exact: true, width: 8 }, { header: 'SPI(t)', key: 'spiT', exact: true, width: 8 }, { header: 'EAC (CPI)', key: 'eacCpi', width: 14 },
     ], trend as unknown as Record<string, unknown>[])
   }
   addAnalysisSheet(wb, 'Integrity checks', [

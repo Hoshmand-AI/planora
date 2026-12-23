@@ -11,6 +11,8 @@ import { findingsFor, headlineForecast, type Evaluation } from '@/lib/planning/e
 import { buildWbs } from './wbs'
 import { fmtDate, fmtDates } from '@/lib/format'
 import type { ExportMarking } from './markings'
+import { criticalText, num2 } from '@/lib/figures'
+import { LEFT_OUT, leavesOut, toWinAnsi } from './latin'
 
 const W = 1224, H = 792 // 17 × 11 in
 const M = 28
@@ -25,12 +27,11 @@ const BASE = rgb(0.45, 0.45, 0.45)
 const DATA_DATE = rgb(0.169, 0.388, 0.757)
 const WBS_FILL = [rgb(1, 0.9, 0.6), rgb(0.776, 0.878, 0.706), rgb(0.741, 0.843, 0.933)]
 
-/** Standard PDF fonts only cover Windows-1252; map everything else to close ASCII. */
+/** Text the standard PDF fonts can show, with arrows and signs as close ASCII. */
 export function pdfSafe(text: string): string {
-  return text
-    .replace(/[≥]/g, '>=').replace(/[≤]/g, '<=').replace(/\u2212/g, '-').replace(/[→]/g, '->').replace(/[←]/g, '<-').replace(/[✓]/g, 'v').replace(/[✗]/g, 'x')
-    .replace(/[◆]/g, '*').replace(/[  ]/g, ' ')
-    .replace(/[^\x20-\x7e\xa0-\xff–—‘’“”•…€™]/g, '?')
+  return toWinAnsi(text
+    .replace(/[≥]/g, '>=').replace(/[≤]/g, '<=').replace(/[≠]/g, '<>').replace(/[→]/g, '->').replace(/[←]/g, '<-').replace(/[↔]/g, '<->').replace(/[✓✔]/g, 'v').replace(/[✗✘]/g, 'x')
+    .replace(/[◆◇■□▪●○]/g, '*').replace(/⚠/g, '!'))
 }
 
 function fit(text: string, font: PDFFont, size: number, max: number): string {
@@ -53,17 +54,17 @@ function wrap(text: string, font: PDFFont, size: number, max: number): string[] 
 }
 
 export type GanttFilter = 'all' | 'critical' | 'lookahead'
-export const GANTT_FILTERS: Record<GanttFilter, string> = { all: 'All activities', critical: 'Critical activities (total float 0 or less)', lookahead: '3-week look-ahead' }
+export const GANTT_FILTERS: Record<GanttFilter, string> = { all: 'All activities', critical: 'Critical activities', lookahead: '3-week look-ahead' }
 const LOOKAHEAD_DAYS = 21
 const isDone = (a: GeneratedSchedule['activities'][number]) => !!a.actualFinish || a.status === 'complete'
 const addDays = (iso: string, n: number) => new Date(Date.parse(iso.slice(0, 10) + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10)
 
-/** The schedule with only the activities a filter keeps: open critical work, or work under way or starting within three weeks of the data date. */
+/** The schedule with only the activities a filter keeps: open critical work (by the schedule's own rule), or work under way or starting within three weeks of the data date. */
 export function filterForGantt(s: GeneratedSchedule, filter: GanttFilter): GeneratedSchedule {
   if (filter === 'all') return s
   const t = s.cpm?.times ?? {}
   const from = s.dataDate ?? s.projectStart, to = addDays(from, LOOKAHEAD_DAYS)
-  const keep = (a: GeneratedSchedule['activities'][number]) => !isDone(a) && (filter === 'critical' ? (t[a.id]?.totalFloat ?? 1) <= 0 : !!a.actualStart || (!!t[a.id] && t[a.id].earlyStart <= to))
+  const keep = (a: GeneratedSchedule['activities'][number]) => !isDone(a) && (filter === 'critical' ? (s.options?.criticalRule ? !!t[a.id]?.critical : (t[a.id]?.totalFloat ?? 1) <= 0) : !!a.actualStart || (!!t[a.id] && t[a.id].earlyStart <= to))
   return { ...s, activities: s.activities.filter(keep) }
 }
 
@@ -152,7 +153,8 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
     }
     if (ev) section('Findings', findingsFor(ev, opts.sra), 14)
     section('Assumptions and open items', s.assumptions.filter(a => a.kind !== 'inferred').map(a => `${a.text}${a.bufferDays ? ` (+${a.bufferDays} work days)` : ''}`), 18)
-    section('Notes', s.notes || [], 10)
+    const names = [projectName, ...s.activities.flatMap(a => [a.name, a.wbs ?? ''])].join(' ')
+    section('Notes', [...(leavesOut(names) ? [LEFT_OUT] : []), ...(s.notes || [])], 10)
     if (opts.facts) shared = { page: p, top: y - 44 }
     else footer(p, pageNo)
   }
@@ -180,7 +182,7 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
   const pageHeader = (p: PDFPage) => {
     const under = top !== fullTop
     if (!under) p.drawText(fit(projectName, bold, 12, 500), { x: M, y: H - M - 6, size: 12, font: bold, color: NAVY })
-    p.drawText(pdfSafe(`${GANTT_FILTERS[filter]} · ${fmtDate(scaleStart)} – ${fmtDate(scaleEnd)}${showBaseline ? ` · ${opts.baseline}` : ''}`), { x: under ? M : M + 510, y: under ? top + 33 : H - M - 6, size: 8, font, color: GREY })
+    p.drawText(pdfSafe(`${GANTT_FILTERS[filter]}${filter === 'critical' ? ` (${criticalText(s.options)})` : ''} · ${fmtDate(scaleStart)} – ${fmtDate(scaleEnd)}${showBaseline ? ` · ${opts.baseline}` : ''}`), { x: under ? M : M + 510, y: under ? top + 33 : H - M - 6, size: 8, font, color: GREY })
     // Column header band
     p.drawRectangle({ x: M, y: top, width: W - 2 * M, height: 26, color: NAVY })
     let x = M
@@ -245,7 +247,7 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
     const a = r.activity
     const vals = isWbs
       ? [r.code, r.name, '', fmtDate(r.node!.start), fmtDate(r.node!.finish), '']
-      : [a!.code, a!.name, a!.type === 'milestone' ? '0' : String(a!.duration), `${fmtDate(barStart(a!))}${a!.actualStart ? ' A' : ''}`, `${fmtDate(barFinish(a!))}${a!.actualFinish ? ' A' : ''}`, isDone(a!) ? '' : String(tm?.totalFloat ?? '')]
+      : [a!.code, a!.name, a!.type === 'milestone' ? '0' : String(num2(a!.duration)), `${fmtDate(barStart(a!))}${a!.actualStart ? ' A' : ''}`, `${fmtDate(barFinish(a!))}${a!.actualFinish ? ' A' : ''}`, isDone(a!) ? '' : tm ? String(num2(tm.totalFloat)) : '']
     let x = M
     COLS.forEach((c, i) => {
       const indent = i === 1 ? (lvl - 1) * 8 : 0
@@ -274,7 +276,8 @@ export async function exportPdf(full: GeneratedSchedule, projectName: string, ev
           if (cut > bx) pg.drawRectangle({ x: bx, y: y - 0.2, width: cut - bx, height: 5.7, color: DONE })
           if (bx + bw > cut) pg.drawRectangle({ x: cut, y: y - 0.2, width: bx + bw - cut, height: 5.7, color: open })
         }
-        if (!isWbs && bx + bw + 60 < gx1) pg.drawText(fit(a!.name, font, 5.5, 180), { x: bx + bw + 3, y: y, size: 5.5, font, color: GREY })
+        // The name beside the bar, cut to what is left of the chart.
+        if (!isWbs && bx + bw + 60 < gx1) pg.drawText(fit(a!.name, font, 5.5, Math.min(180, gx1 - (bx + bw + 3))), { x: bx + bw + 3, y: y, size: 5.5, font, color: GREY })
       }
     }
     pg.drawLine({ start: { x: M, y: y - 2.5 }, end: { x: W - M, y: y - 2.5 }, thickness: 0.2, color: LINE })

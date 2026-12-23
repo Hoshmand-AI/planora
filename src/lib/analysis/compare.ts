@@ -14,7 +14,8 @@
 // row's calendar by name; the latest-finishing activity is read from the same activity dates.
 
 import type { Activity, Relationship, Schedule } from '@/lib/db'
-import type { CpmResult, WorkCalendar } from '@/lib/planning/types'
+import type { CpmResult, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
+import { lagIsElapsed, num2 } from '@/lib/figures'
 import { fmtDate } from '@/lib/format'
 import type { DriverChange, WindowRow } from '@/lib/analysis/windows'
 import { absorbedText } from '@/lib/analysis/windows'
@@ -35,6 +36,8 @@ export interface CompareSide {
   logicLongestPath?: string[]
   /** The finish logic alone produces (CpmResult.logicFinish) */
   logicFinish?: string | null
+  /** The calendar the schedule counts lags on */
+  options?: ScheduleOptions | null
 }
 
 /** A change that can explain finish movement (attribution by cause, not a recalculation). */
@@ -113,9 +116,10 @@ export interface ScheduleComparison {
   matched: number
   added: { code: string; name: string }[]
   deleted: { code: string; name: string }[]
-  logicAdded: { pred: string; succ: string; type: string; lag: number }[]
-  logicDeleted: { pred: string; succ: string; type: string; lag: number }[]
-  lagChanged: { pred: string; succ: string; type: string; before: number; after: number }[]
+  /** `elapsed`: the lag runs on a 24-hour calendar, so it is elapsed days, not work days */
+  logicAdded: { pred: string; succ: string; type: string; lag: number; elapsed?: boolean }[]
+  logicDeleted: { pred: string; succ: string; type: string; lag: number; elapsed?: boolean }[]
+  lagChanged: { pred: string; succ: string; type: string; before: number; after: number; beforeElapsed?: boolean; elapsed?: boolean }[]
   changes: ActivityChange[]
   calendarChanges: CalendarChange[]
   /** Actual dates that changed after they were first reported (should not happen) */
@@ -240,19 +244,21 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   floatErosion.sort((x, y) => Math.min(0, x.after) - Math.min(0, y.after) || x.delta - y.delta)
   const calendarChanges = before.calendars && after.calendars ? compareCalendars(before.calendars, after.calendars) : []
 
-  const relMap = (rels: Relationship[], codeOf: Map<string, string>) => {
-    const m = new Map<string, { pred: string; succ: string; type: string; lag: number }>()
+  const relMap = (rels: Relationship[], codeOf: Map<string, string>, side: CompareSide) => {
+    const m = new Map<string, { pred: string; succ: string; type: string; lag: number; elapsed?: boolean }>()
     for (const r of rels) {
       const p = codeOf.get(r.predecessorId), s = codeOf.get(r.successorId)
-      if (p && s) m.set(relKey(p, s, r.type), { pred: p, succ: s, type: r.type, lag: r.lag })
+      if (p && s) m.set(relKey(p, s, r.type), { pred: p, succ: s, type: r.type, lag: r.lag, ...(r.lag && lagIsElapsed(r, side.options) ? { elapsed: true } : {}) })
     }
     return m
   }
-  const bRel = relMap(before.relationships, bCodeOf)
-  const aRel = relMap(after.relationships, aCodeOf)
+  const bRel = relMap(before.relationships, bCodeOf, before)
+  const aRel = relMap(after.relationships, aCodeOf, after)
   const logicAdded = [...aRel].filter(([k]) => !bRel.has(k)).map(([, v]) => v)
   const logicDeleted = [...bRel].filter(([k]) => !aRel.has(k)).map(([, v]) => v)
-  const lagChanged = [...aRel].filter(([k, v]) => bRel.has(k) && bRel.get(k)!.lag !== v.lag).map(([, v]) => ({ pred: v.pred, succ: v.succ, type: v.type, before: bRel.get(relKey(v.pred, v.succ, v.type))!.lag, after: v.lag }))
+  const lagChanged = [...aRel].filter(([k, v]) => bRel.has(k) && (bRel.get(k)!.lag !== v.lag || !!bRel.get(k)!.elapsed !== !!v.elapsed)).map(([k, v]) => ({
+    pred: v.pred, succ: v.succ, type: v.type, before: bRel.get(k)!.lag, after: v.lag, ...(bRel.get(k)!.elapsed ? { beforeElapsed: true } : {}), ...(v.elapsed ? { elapsed: true } : {}),
+  }))
 
   const pathCodes = (side: CompareSide, codeOf: Map<string, string>) => new Set((side.longestPath?.length ? side.longestPath : side.activities.filter(x => x.isCritical).map(x => x.id)).map(id => codeOf.get(id)).filter((c): c is string => !!c))
   const bPath = pathCodes(before, bCodeOf), aPath = pathCodes(after, aCodeOf)
@@ -376,9 +382,9 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     }
   }
   const touches = (l: { pred: string; succ: string }) => !w && (drivingCodes.has(l.pred) || drivingCodes.has(l.succ))
-  for (const l of logicAdded.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship added ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${l.lag}` : ''}` })
-  for (const l of logicDeleted.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship deleted ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${l.lag}` : ''}` })
-  for (const l of lagChanged.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `lag ${l.pred} → ${l.succ} ${l.type} ${l.before} → ${l.after}` })
+  for (const l of logicAdded.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship added ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${num2(l.lag)}${l.elapsed ? 'ed' : ''}` : ''}` })
+  for (const l of logicDeleted.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `relationship deleted ${l.pred} → ${l.succ} ${l.type}${l.lag ? ` lag ${num2(l.lag)}${l.elapsed ? 'ed' : ''}` : ''}` })
+  for (const l of lagChanged.filter(touches)) finishCauses.push({ kind: 'driving_logic', code: l.succ, detail: `lag ${l.pred} → ${l.succ} ${l.type} ${num2(l.before)}${l.beforeElapsed ? 'ed' : ''} → ${num2(l.after)}${l.elapsed ? 'ed' : ''}` })
 
   // Is this a sensible pair?
   const warnings: string[] = []

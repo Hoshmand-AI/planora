@@ -5,6 +5,7 @@ import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { loadScheduleData } from '@/lib/planning/service'
+import { streamed } from '@/lib/server/stream-response'
 import { buildUpdatePackage } from '@/lib/server/update-package'
 
 /**
@@ -19,5 +20,5 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   if (!rl.ok) throw new ApiError(429, 'Too many exports in the last hour. Try again later.', 'rate_limited', { retryAfterSec: rl.retryAfterSec })
   const p = await buildUpdatePackage(auth, data)
   await audit({ action: 'schedule.export', targetType: 'schedule', targetId: data.schedule.id, detail: { name: data.schedule.name, version: data.schedule.version, format: 'package', file: p.fileName, basis: 'submitted', contents: p.files.map(f => ({ file: f.name, sha256: f.sha256 })), marking: p.marking, sha256: createHash('sha256').update(p.zip).digest('hex') } })
-  return new NextResponse(p.zip as unknown as BodyInit, { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${p.fileName}"` } })
+  return streamed(p.zip, { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${p.fileName}"` } })
 })

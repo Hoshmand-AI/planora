@@ -8,6 +8,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFP
 import type { ExportMarking } from '../markings'
 import { columnWidths, documentParts, isKeyValue, numericColumns, orientedSections, type Block, type Run } from './blocks'
 import { LOGO, LOGO_PNG_BASE64 } from './logo'
+import { LEFT_OUT, leavesOut, toWinAnsi } from '../latin'
 
 export interface DocumentMeta {
   /** Used when the text has no title of its own, and for the file's title */
@@ -29,14 +30,7 @@ const SYMBOL = /[→←↔≥≤≠−×÷Δσμ∑√±]/
 const HELVETICA_HAS = /[−×÷±μ]/
 /** Text the standard fonts can show; anything else becomes the closest plain character, never "?" unless there is none. */
 export function pdfText(text: string): string {
-  return text
-    .replace(/\u2212/g, '-').replace(/[\u2010\u2011]/g, '-').replace(/[\u2002-\u200a\u202f\u00a0]/g, ' ').replace(/[\u200b\ufeff\u00ad]/g, '')
-    .replace(/✓|✔/g, 'yes').replace(/✗|✘/g, 'no').replace(/[◆◇■□▪●○]/g, '•').replace(/⚠/g, '!').replace(/…/g, '...').replace(/′/g, "'").replace(/″/g, '"')
-    .replace(/[^\x20-\x7e\xa1-\xff–—‘’“”•€™ŒœŠšŽžŸƒ†‡‰‹›→←↔≥≤≠Δσ∑√]/gu, ch => {
-      const bare = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-      if (bare !== ch && /^[\x20-\x7e]+$/.test(bare)) return bare
-      return ({ ł: 'l', Ł: 'L', đ: 'd', Đ: 'D', ı: 'i' } as Record<string, string>)[ch] ?? (/\s/.test(ch) ? ' ' : '?')
-    })
+  return toWinAnsi(text.replace(/✓|✔/g, 'yes').replace(/✗|✘/g, 'no').replace(/[◆◇■□▪●○]/g, '•').replace(/⚠/g, '!').replace(/…/g, '...'), '→←↔≥≤≠Δσ∑√')
 }
 
 type Style = 'regular' | 'bold' | 'italic' | 'mono'
@@ -294,6 +288,7 @@ export async function renderDocumentPdf(markdown: string, meta: DocumentMeta): P
     y -= 6
     page.drawLine({ start: { x: MX, y }, end: { x: SHORT - MX, y }, thickness: 0.8, color: HAIR })
     y -= 12
+    if (leavesOut(markdown)) { writeLines(textLines([{ text: LEFT_OUT }], 8.5, width()), 8.5, NOTE, MX); y -= 6 }
   }
 
   for (const [n, sec] of sections.entries()) {

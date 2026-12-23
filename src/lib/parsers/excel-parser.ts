@@ -896,7 +896,9 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
       if (r.lag === null && cellText(r.lagRaw) !== '') ex.add({ severity: 'warning', entity: 'relationship', field: `${r.sheet}.Lag`, disposition: 'defaulted', example: pair, message: 'Unreadable lag; 0 days used' })
       // A bare number under P6's lag_hr_cnt (no title row) is hours on the predecessor's calendar.
       const bare = typeof r.lagRaw === 'number' || /^\s*[+-]?\d+(\.\d+)?\s*$/.test(cellText(r.lagRaw))
-      link(p, s, r.type, a => (r.lag === null ? 0 : r.lagHours && bare ? round2(r.lag / calOf(a).hoursPerDay) : r.lag), r.sheet)
+      // "3 edays": counted from the predecessor's dates, as an elapsed lag in a predecessor list is.
+      const elapsedDays = bare ? undefined : readDuration(r.lagRaw)?.elapsedDays
+      link(p, s, r.type, elapsedDays !== undefined ? writtenLag({ ref: r.pred, type: r.type, lag: r.lag ?? 0, elapsedDays }, r.sheet, pair) : a => (r.lag === null ? 0 : r.lagHours && bare ? round2(r.lag / calOf(a).hoursPerDay) : r.lag), r.sheet)
     }
   }
   if (summaryLinks) warn(1, `${plural(summaryLinks, 'link')} on summary rows ${summaryLinks === 1 ? 'was' : 'were'} applied to the activities under them`)

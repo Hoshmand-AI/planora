@@ -5,6 +5,7 @@ import { audit } from '@/lib/server/audit'
 import { entitlementsFor, requireFeature } from '@/lib/server/entitlements'
 import { hit, LIMITS } from '@/lib/server/rate-limit'
 import { getScheduleById } from '@/lib/db'
+import { streamed } from '@/lib/server/stream-response'
 import { reportClassification, reportSealValid } from '@/lib/server/report-service'
 import { exportMarking } from '@/lib/export/markings'
 import { REPORT_TITLES } from '@/lib/export/reports'
@@ -37,5 +38,5 @@ export const POST = api<{ id: string }>({ permission: 'read' }, async (req, { pa
   const slug = `${schedule.name}-${schedule.version}-${reportType}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 100) || 'report'
   const file = `${slug}.${doc.ext}`
   await audit({ action: 'schedule.report_download', targetType: 'schedule', targetId: schedule.id, detail: { schedule: schedule.name, version: schedule.version, reportType, format, file, marking: marking?.banner ?? null, sha256: createHash('sha256').update(doc.body).digest('hex') } })
-  return new NextResponse(doc.body as unknown as BodyInit, { headers: { 'Content-Type': doc.type, 'Content-Disposition': `attachment; filename="${file}"` } })
+  return streamed(doc.body, { headers: { 'Content-Type': doc.type, 'Content-Disposition': `attachment; filename="${file}"` } })
 })
