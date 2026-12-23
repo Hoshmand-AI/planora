@@ -24,6 +24,7 @@ import type { ProgressMode, ScheduleOptions, WorkCalendar } from './types'
 import type { ContractTarget } from './contract-target'
 import { completeSchedule } from './complete-schedule'
 import { applyScheduleEdits, remainingOf, type ScheduleEditChange } from './uploaded-edits'
+import { dayDelta } from './cpm-input'
 import { NOT_CRASHABLE, workKind, type WorkKind } from './work-kind'
 import { PREMIUM } from './recovery'
 
@@ -200,9 +201,9 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
   const longestField = [...field].sort((a, b) => remainingOf(b) - remainingOf(a)).slice(0, 3)
   for (const a of longestField) {
     const rem = remainingOf(a)
-    const to = Math.max(1, Math.min(rem - 1, Math.round(rem * 0.8)))
+    const to = Math.max(1, Math.min(dayDelta(1, rem), Math.round(rem * 0.8)))
     add({
-      id: `crash-${a.id}`, title: `Crash ${a.activityId} ${a.name}: ${rem} → ${to} work days (−${rem - to})`,
+      id: `crash-${a.id}`, title: `Crash ${a.activityId} ${a.name}: ${rem} → ${to} work days (−${dayDelta(to, rem)})`,
       description: 'Add a crew or a second shift to this driving activity. Only the remaining duration changes.',
       tradeoff: `Labor premium of about ${Math.round(PREMIUM.crash.low * 100)}–${Math.round(PREMIUM.crash.high * 100)}% on this work from congestion and supervision; check crew and laydown space.`,
       changes: [{ kind: 'duration', activityId: a.id, remaining: to }],
@@ -227,7 +228,7 @@ export function uploadedRecoveryOptions(net: NetworkInput, opts: { maxOptions?: 
     .filter(x => x.p.status !== 'in_progress' && remainingOf(x.p) >= 4 && remainingOf(x.s) >= 2 && isField(x.p) && isField(x.s))
     .sort((a, b) => remainingOf(b.p) - remainingOf(a.p)).slice(0, 3)
   for (const { r, p, s } of fsOnPath) {
-    const lag = Math.max(1, Math.ceil(remainingOf(p) / 2) + Math.max(0, r.lag))
+    const lag = Math.max(1, dayDelta(-Math.ceil(remainingOf(p) / 2), Math.max(0, r.lag)))
     add({
       id: `overlap-${r.predecessorId}-${r.successorId}`, title: `Overlap ${p.activityId} → ${s.activityId}: FS → SS +${lag}d`,
       description: `Start ${s.activityId} ${s.name} when ${p.activityId} ${p.name} is about half done, instead of after it finishes (split the work ${split.by}).`,

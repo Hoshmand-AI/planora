@@ -6,11 +6,16 @@
 import { ApiError } from './api'
 
 const FORK = /#[0-9a-f]{12}(-\d+)?$/
-/** The Project ID part all projects filed under one Project ID have in common. */
-export const baseProjectKey = (key: string): string => key.replace(FORK, '').slice(0, 100)
-export const isForkOf = (key: string | null | undefined, fileKey: string): boolean => !!key && key !== fileKey && FORK.test(key) && key.replace(FORK, '') === fileKey.slice(0, 100)
+/** Counts characters as Postgres does: a character outside the basic plane is one, not two. */
+const cut = (key: string) => Array.from(key).slice(0, 100).join('')
+/**
+ * The Project ID part all projects filed under one Project ID have in common; BASE_KEY_SQL in db.ts is the same rule.
+ * Every such ending goes, because a Project ID can itself end in one.
+ */
+export const baseProjectKey = (key: string): string => cut(key.replace(/(#[0-9a-f]{12}(-\d+)?)+$/, ''))
+export const isForkOf = (key: string | null | undefined, fileKey: string): boolean => !!key && key !== fileKey && FORK.test(key) && key.replace(FORK, '') === cut(fileKey)
 export function separateKey(fileKey: string, sha256: string, taken: Set<string | null | undefined>): string {
-  const base = `${fileKey.slice(0, 100)}#${sha256.slice(0, 12)}`
+  const base = `${cut(fileKey)}#${sha256.slice(0, 12)}`
   let key = base
   for (let n = 2; taken.has(key); n++) key = `${base}-${n}`
   return key

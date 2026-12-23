@@ -60,6 +60,23 @@ describe('a start milestone nothing follows', () => {
   })
 })
 
+describe('a start milestone on a Monday to Thursday week before work on a Monday to Friday one', () => {
+  const cal4: WorkCalendar = { id: '4d', name: '4x10', workDays: [1, 2, 3, 4], hoursPerDay: 10, holidays: [] }
+  const net = (timeUnit: 'day' | 'minute') => run([act('NTP', 0, { milestoneKind: 'start', calendarId: '4d' }), act('A', 5), act('B', 6)], [link('NTP', 'A')], { projectStart: '2026-10-15', calendars: [cal5, cal4], timeUnit })
+  it.each(['day', 'minute'] as const)('has the float of the work it starts, not 0, when that could start on the Friday (%s)', unit => {
+    // Thursday 10/15. A may start Friday 10/16, one day later: the notice can come any time on Thursday. It showed 0 days and critical.
+    const r = net(unit)
+    expect(r.times.A).toMatchObject({ lateStart: '2026-10-16', totalFloat: 1 })
+    expect(r.times.NTP).toMatchObject({ earlyStart: '2026-10-15', lateStart: '2026-10-15', totalFloat: 1, critical: false })
+  })
+  it('its own predecessor must still finish before that Thursday', () => {
+    const r = run([act('P', 3, { calendarId: '4d' }), act('NTP', 0, { milestoneKind: 'start', calendarId: '4d' }), act('A', 5), act('B', 9)], [link('P', 'NTP'), link('NTP', 'A')], { projectStart: '2026-10-12', calendars: [cal5, cal4] })
+    // P finishes Wednesday 10/14. One day later the notice would come on Monday 10/19, after A's late start.
+    expect(r.times.A).toMatchObject({ earlyStart: '2026-10-15', lateStart: '2026-10-16' })
+    expect(r.times.P).toMatchObject({ earlyFinish: '2026-10-14', totalFloat: 0 })
+  })
+})
+
 describe('tied parallel branches', () => {
   const r = run([act('A', 5), act('B1', 10), act('B2', 10), act('B3', 9), act('C', 5)], ['B1', 'B2', 'B3'].flatMap(b => [link('A', b), link(b, 'C')]))
   it('are all on the longest path set; the ordered path stays one chain', () => {

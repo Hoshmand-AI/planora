@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { makeActivity, type ParsedSchedule } from '@/lib/parsers/types'
 import { isDay, missingDataDate } from '@/lib/planning/data-date'
-import { cleanParsedText, projectsOf } from './schedule-import'
+import { cleanParsedText } from '@/lib/parsers/text-decode'
+import { projectsOf } from './schedule-import'
 
 const parsed = (f: Partial<ParsedSchedule>): ParsedSchedule => ({ projectName: 'Tower', dataDate: null, projectStart: null, projectFinish: null, activities: [], relationships: [], calendars: [], defaultCalendarId: null, warnings: [], sourceType: 'p6_xer', ...f })
 

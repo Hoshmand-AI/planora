@@ -134,6 +134,15 @@ export function arrangeRows(rows: SheetRow[], r: RowReader): RowArrangement {
   const labelCell = (x: SheetRow) => r.raw(x.row, x.code ? 'code' : 'name')
   const boldIsRare = rows.filter(x => r.bold(x.row)).length <= rows.length / 2
   const bands = rows.map(isBand)
+  // Once one row that lacks its name or ID is proven a title, the others of its kind need only one activity below them;
+  // kept as work, they would put the work after them under the title before.
+  const kindOf = (x: SheetRow) => (x.code ? shape(x.code).replace(/A+/g, 'A').replace(/9+/g, '9') : '')
+  const incomplete = (x: SheetRow) => mostlyBoth && !x.code !== !x.name
+  const titled = new Set(rows.filter((x, i) => bands[i] === 'guess' && incomplete(x)).map(kindOf))
+  rows.forEach((x, i) => {
+    if (bands[i] || headings.has(x) || !incomplete(x) || !titled.has(kindOf(x)) || (x.code && (shapes.has(shape(x.code)) || refs.has(x.code.toLowerCase())))) return
+    if (rollsUp(rows, i, r, heading, true)) bands[i] = 'guess'
+  })
   const indents = rows.map((x, i) => (bands[i] ? indentOf(labelCell(x)) : 0))
   const nested = new Set(indents.filter((_, i) => bands[i])).size > 1
   const stack: { indent: number; path: string }[] = []

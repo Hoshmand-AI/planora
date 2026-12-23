@@ -17,7 +17,7 @@ import { shiftHoursIfDifferent } from '@/lib/parsers/p6-common'
 import { keepInTarget, keepOriginal, readUploadSource, type UploadSource } from '@/lib/storage/upload-source'
 import { MAX_SCHEDULE_BYTES } from '@/lib/upload-limit'
 import { isDay, missingDataDate, NO_DATA_DATE_WARNING } from '@/lib/planning/data-date'
-import { cleanParsedText, lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
+import { lockSeries, projectsOf, SeriesChanged, seriesState, turnKey } from '@/lib/server/schedule-import'
 import { chooseSeries, refusalFor, type SeriesQuestion } from '@/lib/server/upload-series'
 import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
@@ -29,7 +29,7 @@ import { nearTermOutlook } from '@/lib/analysis/near-term'
 import { recalcWarning } from '@/lib/analysis/recalc-warning'
 import { criticalPathStatus } from '@/lib/analysis/critical-status'
 import { schedulePercentComplete } from '@/lib/analysis/progress'
-import { analyzableFromDb, basisFrom, basisLabel, FIRST_UPLOAD_LABEL, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
+import { analyzableFromDb, basisFrom, basisLabel, FIRST_UPLOAD_LABEL, isBaselineVersion, loadScheduleData, pickSeriesBaseline, seriesBaselineFrom } from '@/lib/planning/service'
 import { flagLinks } from '@/lib/planning/driving'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { scheduleOptionsFrom } from '@/lib/planning/cpm-input'
@@ -251,7 +251,6 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
       return NextResponse.json({ error: (err as Error).message, ...(err instanceof XerCutOffError ? { code: err.code } : {}) }, { status: 400 })
     }
     if (!parsed.activities.length) return NextResponse.json({ error: 'RunF9 found no activities in this file, so nothing was imported. Check that it is the schedule you meant to upload.', code: 'no_activities' }, { status: 400 })
-    cleanParsedText(parsed)
     // Said below, in words that go away once a data date is set.
     parsed.warnings = parsed.warnings.filter(w => !w.startsWith(NO_DATA_DATE_ALERT))
 
@@ -259,8 +258,9 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const projects = projectsOf(parsed)
     if (ask && !projectIdInput && projects.length > 1) return NextResponse.json({ needsAnswer: true, fileName: file.name, questions: { projects } })
 
-    // Uploads of the same project form an update series: the project the file names, or the one it was added to.
-    const fileKey = (parsed.projectKey || (parsed.projectName === 'Imported Schedule' ? '' : parsed.projectName) || '').trim().toLowerCase().slice(0, 120) || null
+    // Uploads of the same project form an update series: the project the file names, or the one it was added to. A key cut
+    // through an emoji ends in the character Postgres stores for its half.
+    const fileKey = (parsed.projectKey || (parsed.projectName === 'Imported Schedule' ? '' : parsed.projectName) || '').trim().toLowerCase().slice(0, 120).replace(/[\uD800-\uDBFF]$/, '\uFFFD') || null
     const fileProject = parsed.projectKey || parsed.projectName
     const target = async () => (seriesOfInput ? getScheduleById(seriesOfInput, ctx.orgId) : undefined)
     // The project's other uploads take their turn first; from here on this upload sees them all.
@@ -479,7 +479,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // one project are saved one after the other, and the second is measured again with the first in the series.
     try {
       await withTransaction(async q => {
-        await lockSeries(q, ctx.orgId, projectKey, sha256, seriesBefore)
+        await lockSeries(q, ctx.orgId, scope, sha256, seriesBefore)
         if (unnamedBefore && joined) {
           await q('UPDATE schedules SET project_key=$3 WHERE id=$1 AND org_id=$2 AND project_key IS NULL', [joined.id, ctx.orgId, projectKey])
           await moveProjectRecords(q, ctx.orgId, registerKey(joined), registerKey({ ...joined, projectKey }))
@@ -593,9 +593,11 @@ export const PATCH = api({ permission: 'schedule.write' }, async (req, { auth: c
       if (order) warnings.push(order)
     }
   }
-  if (version !== null && version !== s.version) {
+  // Typing "Baseline" on an upload RunF9 labelled so (or that dates from before it was recorded who did) makes it the chosen one.
+  const confirmsBaseline = version !== null && version === s.version && isBaselineVersion(version) && s.versionTyped !== true
+  if (version !== null && (version !== s.version || confirmsBaseline)) {
     await setScheduleVersion(s.id, ctx.orgId, version)
-    await audit({ action: 'schedule.relabel', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.version, after: version } })
+    await audit({ action: 'schedule.relabel', targetType: 'schedule', targetId: s.id, detail: { name: s.name, before: s.version, after: version, ...(confirmsBaseline ? { confirmed: true } : {}) } })
     // Relabeling can make (or stop making) this upload the series Baseline; the next read re-measures variance.
     if (s.projectKey) {
       const series = await getScheduleSeries(ctx.orgId, s.projectKey, s.workspaceId ?? null)

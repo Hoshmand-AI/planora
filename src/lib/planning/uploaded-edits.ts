@@ -69,6 +69,12 @@ export function constraintText(a: Constrained): string | null {
   return first ?? second
 }
 
+/** The same limits in another order are not a change; beside a mandatory constraint only the first one counts. */
+export const sameConstraints = (a: Constrained, b: Constrained): boolean => {
+  const key = (x: Constrained) => { const t = constraintText(x) ?? ''; return /^M[SF]O /.test(t) ? t : t.split(' and ').sort().join(' and ') }
+  return key(a) === key(b)
+}
+
 /** Why a new relationship is left out when it would close a loop (see revertLoopError). */
 const LOOP_NOTE = 'This relationship would create a logic loop, so it is not applied.'
 

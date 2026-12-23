@@ -12,6 +12,8 @@ import type { AuthContext } from '@/lib/auth'
 import type { WorkspaceAccess } from './context'
 import { canSeeWorkspace, FULL_ACCESS, SEES_ALL_ROLES } from './workspace-scope'
 import { ApiError } from './api'
+import { lockProject } from './schedule-import'
+import { baseProjectKey } from './upload-keys'
 
 export interface Workspace {
   id: string; orgId: string; name: string; walled: boolean; createdBy: string | null; createdAt: string
@@ -163,6 +165,9 @@ export async function assignToWorkspace(orgId: string, item: { type: 'schedule' 
   if (workspaceId && !(await getWorkspace(orgId, workspaceId))) throw new ApiError(404, 'Workspace not found.')
   return withTransaction(async q => {
     if (item.type === 'schedule') {
+      // An update being imported is saved before the move, and moves too, or after it, in the project's new workspace.
+      const key = (await q('SELECT project_key FROM schedules WHERE id=$1 AND org_id=$2', [item.id, orgId])).rows[0]?.project_key as string | null | undefined
+      await lockProject(q, orgId, baseProjectKey(key ?? `upload:${item.id}`))
       const cur = await q('SELECT id, name, project_key, workspace_id FROM schedules WHERE id=$1 AND org_id=$2 FOR UPDATE', [item.id, orgId])
       const s = cur.rows[0]
       if (!s) throw new ApiError(404, 'Schedule not found.')

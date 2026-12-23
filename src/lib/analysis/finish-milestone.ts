@@ -19,6 +19,8 @@ export interface FinishCandidate {
   /** P6 milestone type: TT_FinMile -> 'finish', TT_Mile -> 'start'; null when the source has no such type */
   milestoneKind?: 'start' | 'finish' | null
   constraintType?: string | null
+  /** The secondary constraint: often the one that limits the finish (an MS Project Deadline, a P6 Finish On or Before) */
+  constraint2Type?: string | null
   hasSuccessor: boolean
   /** Forecast (or actual) finish, ISO */
   finish: string | null
@@ -51,7 +53,7 @@ export function finishScore(c: FinishCandidate): number | null {
   const completion = !interim && (substantial || COMPLETION.test(c.name))
   // An activity with successors only qualifies as the finish when its name says it is a completion.
   if (c.hasSuccessor && !completion) return null
-  const constrained = FINISH_CONSTRAINTS.has(normalizeConstraint(c.constraintType))
+  const constrained = [c.constraintType, c.constraint2Type].some(t => FINISH_CONSTRAINTS.has(normalizeConstraint(t)))
   return (interim ? -100 : 0)
     + (completion ? 40 : 0)
     + (constrained ? 20 : 0)

@@ -16,7 +16,7 @@ import {
   agreedDataDate, calendarSpanWorkDays, cellText, elapsedLagDays, findDataDates, isBlankDate, looksGrouped, looksPointGrouped, parseDateCell, parseDurationDays, parseNumber, readDateStyle, readDuration,
   usesDecimalComma, weekdaysInclusive, type Cell, type DateSample, type NumberStyle,
 } from './field-values'
-import { detectHeader, matchHeader, normHeader, unitNear, UNIT_DAYS, UNIT_NAME, type ColumnUnit, type Field, type HeaderInfo } from './sheet-header'
+import { detectHeader, fromMsProject, matchHeader, normHeader, unitNear, UNIT_DAYS, UNIT_NAME, type ColumnUnit, type Field, type HeaderInfo } from './sheet-header'
 import { arrangeRows, isYesNo, type SheetRow } from './sheet-rows'
 import { pickSheet } from './sheet-pick'
 import { spanCheck, type Span } from './span-check'
@@ -445,6 +445,15 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
     F.delete('summary')
   }
 
+  // MS Project's Active column leaves tasks out of the schedule. In a sheet that shows no other sign of MS Project,
+  // "Active" says that work is under way: every row is work, and the column is reported as not used.
+  if (F.has('active') && !fromMsProject(sheet.grid[header.row].map(c => cellText(c)), F, dataRows.map(r => txt(r, 'code')).filter(Boolean))) {
+    const no = dataRows.filter(r => /^(n|no|false|0|inactive)$/i.test(txt(r, 'active'))).length, col = F.get('active')!
+    header.ignoredCols.push({ label: cellText(sheet.grid[header.row][col] ?? null) || 'Active', col, duplicate: false })
+    F.delete('active')
+    if (no) warn(2, `The Active column was not used, and the ${plural(no, 'row')} marked No ${no === 1 ? 'was' : 'were'} imported as work: only MS Project leaves inactive tasks out of the schedule, and this sheet does not look like an MS Project export.`)
+  }
+
   // Cost columns (Budget, Actual cost, BCWS, ...) are not schedule fields but earned value reads them
   // from the stored file (./costs.ts), so they are not reported as ignored.
   const unrecognized = header.unrecognized.filter(l => !isCostColumn(l))
@@ -601,8 +610,8 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const summaries = byKind('summary'), inactive = byKind('inactive'), bands = byKind('band')
   if (summaries.length) warn(2, `${plural(summaries.length, 'summary row')} (${listed(summaries.map(label), 3)}) ${summaries.length === 1 ? 'was' : 'were'} read as the WBS above the work, not as work`)
   if (inactive.length) {
-    warn(2, `${inactive.length} inactive task${inactive.length === 1 ? ' was' : 's were'} left out (MS Project does not schedule inactive tasks): ${listed(inactive.map(label))}`)
-    ex.add({ severity: 'warning', entity: 'activity', field: 'Active', disposition: 'dropped', count: inactive.length, examples: inactive.map(label), message: 'Inactive tasks left out (MS Project does not schedule them)' })
+    warn(1, `${inactive.length} inactive task${inactive.length === 1 ? ' was' : 's were'} left out (MS Project does not schedule inactive tasks): ${listed(inactive.map(label))}`)
+    ex.add({ severity: 'loss', entity: 'activity', field: 'Active', disposition: 'dropped', count: inactive.length, examples: inactive.map(label), message: 'Inactive tasks left out (MS Project does not schedule them)' })
   }
   // Nothing marks these rows as titles, only their dates: work may have been taken out, so it ranks with the losses.
   if (arranged.guessedBands.length) warn(1, `${plural(arranged.guessedBands.length, 'row')} without ${arranged.guessedBands.every(b => !b.name) ? 'a name' : arranged.guessedBands.every(b => !b.code) ? 'an ID' : 'an ID, a name or a duration'} (${listed(arranged.guessedBands.map(label), 3)}) ${arranged.guessedBands.length === 1 ? 'was' : 'were'} read as group titles, not as work, because ${arranged.guessedBands.length === 1 ? 'its dates sum' : 'their dates sum'} up the rows below. Check that no activity is missing.`)

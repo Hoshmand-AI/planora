@@ -7,7 +7,7 @@ import { parseP6Xml, isP6Xml } from './p6-xml-parser'
 import { parseOfficeDocument } from './office-parser'
 import { parsePDF } from './pdf-parser'
 import { parseSpreadsheet } from './excel-parser'
-import { decodeText, makeStorable, sniffFile, type FileKind } from './text-decode'
+import { cleanParsedText, decodeText, sniffFile, type FileKind } from './text-decode'
 
 export type { ParsedSchedule, ParsedSourceType, ParseOptions, ProjectInFile } from './types'
 export { parseXER, XerCutOffError } from './xer-parser'
@@ -57,7 +57,7 @@ export async function parseScheduleFile(fileName: string, data: Buffer, schedule
       ? 'No activities were found in this PDF. It may be a scan or a chart without text. Upload the P6 (.xer), MS Project (.xml) or Excel file instead, or a PDF of the activity table.'
       : 'No activities were found in this file. Check that the export includes the activities, and upload it again.')
   }
-  return makeStorable(parsed)
+  return cleanParsedText(parsed, kind === 'text' || kind === 'xer' ? data : undefined)
 }
 
 function parseXerText(text: string, scheduleId: string, opts: { projectId?: string | null }): ParsedSchedule {

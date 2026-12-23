@@ -384,7 +384,12 @@ export function runCpm(input: CpmInput): CpmResult {
   const msSnapLate = (node: Node, t: number) => {
     // A start milestone's late date is the last start of a work day that still meets t. Where t is already
     // before its early date, the overrun is counted in work days (a Friday finish and a Monday start are the same moment).
-    if (node.startLike) return t >= node.es ? node.c.prev(t) : node.c.next(t)
+    if (node.startLike) {
+      // Whole days: a successor that starts where this calendar's work day ended (on the Friday of a Monday to Thursday week)
+      // leaves that whole day as float, as the minute calculation finds; the late date is shown on that day.
+      if (!minute && t > node.es && t < anchor && node.c.isWork(t - 1) && !node.c.isWork(t)) return t
+      return t >= node.es ? node.c.prev(t) : node.c.next(t)
+    }
     const end = node.c.prev(t - 1) + 1
     return end >= node.ef || end >= t ? end : msSnapBack(t, node.c)
   }
@@ -607,7 +612,7 @@ export function runCpm(input: CpmInput): CpmResult {
       for (const k of node.ks) if (LATE_CONSTRAINTS.has(k.type)) t = Math.min(t, msInstant(node, k))
       if (node.mand) t = node.pinEs
       node.ls = node.lf = msSnapLate(node, t)
-      node.lateIn = node.lateOut = node.startLike ? node.ls : msSnapBack(t, c)
+      node.lateIn = node.lateOut = !node.startLike ? msSnapBack(t, c) : c.isWork(node.ls) ? node.ls : c.prev(node.ls)
       continue
     }
 

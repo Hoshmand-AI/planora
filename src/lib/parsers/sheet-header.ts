@@ -260,3 +260,9 @@ export function detectHeader(grid: Cell[][]): HeaderInfo | null {
   }
   return best
 }
+
+/** Columns only MS Project writes: its outline, its scheduling mode, its own IDs. */
+const MSP_TITLES = new Set(['taskmode', 'outlinenumber', 'uniqueid', 'resourcenames', 'resourceinitials', 'indicators'])
+/** The sheet shows another sign of MS Project than its Active column: one of its columns, or rows numbered instead of coded. */
+export const fromMsProject = (titles: string[], fields: Map<Field, number>, codes: string[]): boolean =>
+  fields.has('outlineLevel') || fields.has('summary') || titles.some(t => MSP_TITLES.has(normHeader(t))) || (codes.length > 0 && codes.every(c => /^\d+$/.test(c)))

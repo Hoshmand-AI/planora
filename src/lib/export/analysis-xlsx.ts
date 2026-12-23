@@ -13,6 +13,7 @@ import type { WindowsAnalysis } from '@/lib/analysis/windows'
 import { windowDriverRows, windowsTableRows, WINDOWS_COLUMNS } from '@/lib/analysis/windows'
 import { fmtDate, fmtDates } from '@/lib/format'
 import { EVM_PRINCIPLE_NOTE, percentTypeLabel, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
+import { constraintText } from '@/lib/planning/uploaded-edits'
 import { neutralizeFormula } from './csv'
 import { addProvenance, type Provenance } from './provenance'
 import { markFilledSheet, type ExportMarking } from './markings'
@@ -182,7 +183,7 @@ export function lookaheadRows(activities: Activity[], relationships: Relationshi
         const st = p.actualFinish || p.status === 'complete' ? 'done' : p.actualStart ? 'in progress' : 'open'
         return `${p.activityId} ${r.type}${r.lag ? `${r.lag > 0 ? '+' : ''}${r.lag}d` : ''} (${st})`
       }).filter(Boolean).join(', '),
-      constraint: a.constraintType ? `${a.constraintType}${a.constraintDate ? ` ${fmtDate(a.constraintDate)}` : ''}` : '',
+      constraint: fmtDates(constraintText(a)),
     }))
 }
 

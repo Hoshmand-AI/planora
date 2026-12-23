@@ -21,6 +21,16 @@ describe('keys of projects that share a Project ID', () => {
     const long = 'x'.repeat(120)
     expect(isForkOf(separateKey(long, sha, new Set()), long)).toBe(true)
   })
+  it('a Project ID that itself ends in # and 12 hex digits shares its base with its separate projects', () => {
+    const id = 'abc#0123456789ab', key = separateKey(id, sha, new Set([id]))
+    expect(isForkOf(key, id)).toBe(true)
+    expect(baseProjectKey(key)).toBe(baseProjectKey(id))
+  })
+  it('counts an emoji as one character, as the database does', () => {
+    const name = `\u{1F6A7}\u{1F6A7} ${'x'.repeat(110)}`
+    expect(Array.from(baseProjectKey(name))).toHaveLength(100)
+    expect(isForkOf(separateKey(name, sha, new Set()), name)).toBe(true)
+  })
 })
 
 describe('turns', () => {

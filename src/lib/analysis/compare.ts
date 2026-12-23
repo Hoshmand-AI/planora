@@ -16,6 +16,8 @@
 import type { Activity, Relationship, Schedule } from '@/lib/db'
 import type { CpmResult, WorkCalendar } from '@/lib/planning/types'
 import { fmtDate } from '@/lib/format'
+import { comparableDays, dayDelta } from '@/lib/planning/cpm-input'
+import { constraintText, sameConstraints } from '@/lib/planning/uploaded-edits'
 import type { DriverChange, WindowRow } from '@/lib/analysis/windows'
 import { absorbedText } from '@/lib/analysis/windows'
 
@@ -210,9 +212,10 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     if (!b) continue
     matched++
     const base = { code: a.activityId, name: a.name, calendar: calName(after, a.calendarId) }
-    if (Math.round(b.duration) !== Math.round(a.duration)) push({ ...base, field: 'duration', before: b.duration, after: a.duration, delta: Math.round(a.duration - b.duration) })
-    if (a.status !== 'complete' && b.status !== 'complete' && Math.round(b.remainingDuration) !== Math.round(a.remainingDuration) && a.status === 'in_progress' && b.status === 'in_progress') {
-      push({ ...base, field: 'remaining', before: b.remainingDuration, after: a.remainingDuration, delta: Math.round(a.remainingDuration - b.remainingDuration) })
+    const days = comparableDays(b, a)
+    if (days(b.duration) !== days(a.duration)) push({ ...base, field: 'duration', before: b.duration, after: a.duration, delta: dayDelta(days(b.duration), days(a.duration)) })
+    if (a.status !== 'complete' && b.status !== 'complete' && days(b.remainingDuration) !== days(a.remainingDuration) && a.status === 'in_progress' && b.status === 'in_progress') {
+      push({ ...base, field: 'remaining', before: b.remainingDuration, after: a.remainingDuration, delta: dayDelta(days(b.remainingDuration), days(a.remainingDuration)) })
     }
     const bs = b.actualStart || b.earlyStart, as = a.actualStart || a.earlyStart
     const ds = calDays(bs, as)
@@ -221,9 +224,7 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     const df = calDays(bf, af)
     if (df) push({ ...base, field: 'finish', before: bf, after: af, delta: df })
     if (b.name !== a.name) push({ ...base, field: 'name', before: b.name, after: a.name, delta: null })
-    const bk = b.constraintType ? `${b.constraintType} ${b.constraintDate ?? ''}`.trim() : null
-    const ak = a.constraintType ? `${a.constraintType} ${a.constraintDate ?? ''}`.trim() : null
-    if (bk !== ak) push({ ...base, field: 'constraint', before: bk, after: ak, delta: null })
+    if (!sameConstraints(b, a)) push({ ...base, field: 'constraint', before: constraintText(b), after: constraintText(a), delta: null })
     const bc = calName(before, b.calendarId), ac = calName(after, a.calendarId)
     if ((bc === null ? null : calKey(bc)) !== (ac === null ? null : calKey(ac))) push({ ...base, field: 'calendar', before: bc, after: ac, delta: null })
     if (b.baselineFinish && a.baselineFinish && b.baselineFinish !== a.baselineFinish) push({ ...base, field: 'baseline_finish', before: b.baselineFinish, after: a.baselineFinish, delta: calDays(b.baselineFinish, a.baselineFinish) })
@@ -233,7 +234,7 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     if (!b.actualStart && a.actualStart) started.push(a.activityId)
     if (!b.actualFinish && a.actualFinish) finished.push(a.activityId)
     if (a.status !== 'complete' && b.status !== 'complete' && a.totalFloat < b.totalFloat) {
-      floatErosion.push({ ...base, before: b.totalFloat, after: a.totalFloat, delta: a.totalFloat - b.totalFloat })
+      floatErosion.push({ ...base, before: b.totalFloat, after: a.totalFloat, delta: dayDelta(b.totalFloat, a.totalFloat) })
     }
   }
   // Most negative resulting float first (the work now driving a slip), then the largest drop.

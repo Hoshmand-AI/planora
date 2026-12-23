@@ -23,8 +23,9 @@ import type { Activity, Relationship } from '@/lib/db'
 import type { CpmResult, LinkType, ProgressMode, ScheduleOptions, WorkCalendar } from '@/lib/planning/types'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
 import { defaultCalendar, workDaysBetween } from '@/lib/planning/calendar'
-import { lagCalendarText } from '@/lib/planning/cpm-input'
-import { contractTarget, FINISH_DATE_CONSTRAINTS } from '@/lib/planning/contract-target'
+import { dayDelta, lagCalendarText } from '@/lib/planning/cpm-input'
+import { constraintText } from '@/lib/planning/uploaded-edits'
+import { contractTarget, finishLimitOf } from '@/lib/planning/contract-target'
 import { analyzeSchedule, type ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import { fmtDate } from '@/lib/format'
 
@@ -553,16 +554,16 @@ export function runTia(net: TiaNetwork, event: TiaEventInput, previous?: TiaPrev
     const b = datesOf(before, a.id), f = datesOf(after, a.id)
     const cal = calOf(a.calendarId)
     const isContract = a.id === fmBefore?.id
-    const k = a.constraintType && FINISH_DATE_CONSTRAINTS.has(a.constraintType) && a.constraintDate ? { date: a.constraintDate.slice(0, 10), src: `${a.activityId} ${a.constraintType} constraint` } : null
+    const limit = finishLimitOf(a), k = limit && { date: limit.date.slice(0, 10), src: `${a.activityId} ${limit.type} constraint` }
     const contractDate = isContract ? target?.date ?? null : k?.date ?? null
     const contractSource = isContract ? target?.dateSource ?? null : k?.src ?? null
     return {
       id: a.id, code: a.activityId, name: a.name, kind: isContract ? 'contract' : k ? 'interim' : 'milestone',
-      contractDate, contractSource, calendar: cal.name, constraint: a.constraintType && a.constraintDate ? `${a.constraintType} ${a.constraintDate.slice(0, 10)}` : null,
+      contractDate, contractSource, calendar: cal.name, constraint: constraintText(a),
       before: { scheduled: b.scheduled, logic: b.logic, totalFloat: b.totalFloat }, after: { scheduled: f.scheduled, logic: f.logic, totalFloat: f.totalFloat },
       impactCd: { scheduled: calDays(b.scheduled, f.scheduled), logic: calDays(b.logic, f.logic) },
       impactWd: { scheduled: wd(b.scheduled, f.scheduled, cal), logic: wd(b.logic, f.logic, cal) },
-      floatChange: b.totalFloat != null && f.totalFloat != null ? f.totalFloat - b.totalFloat : null,
+      floatChange: b.totalFloat != null && f.totalFloat != null ? dayDelta(b.totalFloat, f.totalFloat) : null,
       lateVsContract: { before: calDays(contractDate, b.logic), after: calDays(contractDate, f.logic) },
     }
   }).sort((x, y) => (x.kind === 'contract' ? -1 : y.kind === 'contract' ? 1 : 0) || (x.before.logic ?? '').localeCompare(y.before.logic ?? '') || x.code.localeCompare(y.code))
