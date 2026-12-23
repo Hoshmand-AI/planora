@@ -4,12 +4,14 @@
 // baseline resolved here, per activity code, so a report never contradicts itself.
 //
 // Precedence:
-//   (a) a Baseline upload of the update series: the one the scheduler designated
-//       (PATCH /api/schedules { id, baselineScheduleId }), else the upload labelled "Baseline";
-//       its forecast (or actual) dates per activity code are the baseline
+//   (a) a Baseline upload of the update series that a person chose: the one the scheduler designated
+//       (PATCH /api/schedules { id, baselineScheduleId }), else the upload whose label was typed as
+//       "Baseline"; its forecast (or actual) dates per activity code are the baseline
 //   (b) the P6 project baseline embedded in the uploaded XER (PROJECT.sum_base_proj_id, or a project
 //       whose orig_proj_id points at the imported one): that project's TASK dates by task_code
-//   (c) the file's own P6 target dates, only when most activities carry them and the schedule is not
+//   (c) the project's first upload, which RunF9 labelled itself: nobody said it is the baseline, so the
+//       one the file carries comes first
+//   (d) the file's own P6 target dates, only when most activities carry them and the schedule is not
 //       an update whose targets merely equal the planned dates of its not-started work (P6 keeps the
 //       planned dates of not-started work equal to their early dates, so they are not a baseline)
 //   otherwise no baseline (variance, BEI and missed tasks are not measured).
@@ -57,6 +59,8 @@ export interface ResolvedBaseline {
   seriesIndex: number | null
   /** True when the scheduler chose this upload (rather than the upload labelled Baseline) */
   designated: boolean
+  /** True when nobody chose this upload: it is the project's first one, labelled by RunF9 */
+  automatic?: boolean
   /** activity code -> baseline start / finish */
   starts: Record<string, string>
   finishes: Record<string, string>
@@ -90,7 +94,7 @@ function uploadHeader(label: string, seriesIndex: number | null, uploadedAt: str
 export function baselineFromUpload(
   base: Pick<Schedule, 'id' | 'version' | 'dataDate' | 'uploadedAt'> & { analysis?: Schedule['analysis'] },
   activities: Activity[],
-  opts: { seriesIndex?: number | null; designated?: boolean } = {},
+  opts: { seriesIndex?: number | null; designated?: boolean; automatic?: boolean } = {},
 ): ResolvedBaseline | null {
   const starts: Record<string, string> = {}
   const finishes: Record<string, string> = {}
@@ -108,7 +112,8 @@ export function baselineFromUpload(
   const designated = !!opts.designated
   return {
     source: 'baseline_upload', scheduleId: base.id, label: base.version, dataDate: base.dataDate, uploadedAt: base.uploadedAt ? String(base.uploadedAt) : null,
-    seriesIndex, designated, starts, finishes, header: uploadHeader(base.version, seriesIndex, base.uploadedAt ? String(base.uploadedAt) : null, base.dataDate, designated), note: null,
+    seriesIndex, designated, starts, finishes, header: uploadHeader(base.version, seriesIndex, base.uploadedAt ? String(base.uploadedAt) : null, base.dataDate, designated),
+    ...(opts.automatic ? { automatic: true } : {}), note: opts.automatic ? 'No baseline was chosen, so this is measured against the first upload of the project.' : null,
   }
 }
 
@@ -149,15 +154,16 @@ export function assessFileTargets(activities: Activity[], early?: Map<string, { 
   return { usable: true, withTargets: withT.length, work: work.length, reason: null }
 }
 
-/** Resolve the baseline by precedence: series Baseline upload, embedded P6 baseline, the file's targets, none. */
+/** Resolve the baseline by precedence: a chosen Baseline upload, embedded P6 baseline, the first upload, the file's targets, none. */
 export function resolveBaseline(input: {
   activities: Activity[]
   seriesBaseline?: ResolvedBaseline | null
   meta?: BaselineMeta | null
 }): ResolvedBaseline {
-  if (input.seriesBaseline) return input.seriesBaseline
+  if (input.seriesBaseline && !input.seriesBaseline.automatic) return input.seriesBaseline
   const emb = input.meta?.embedded ? baselineFromEmbedded(input.meta.embedded) : null
   if (emb) return emb
+  if (input.seriesBaseline) return input.seriesBaseline
   const ft = input.meta?.fileTargets ?? assessFileTargets(input.activities)
   const empty = { scheduleId: null, label: null, dataDate: null, uploadedAt: null, seriesIndex: null, designated: false, starts: {}, finishes: {} }
   if (ft.usable) return { ...empty, source: 'file', header: "Baseline: the file's own P6 target dates", note: null }

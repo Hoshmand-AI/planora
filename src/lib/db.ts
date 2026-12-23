@@ -73,6 +73,9 @@ export async function query(text: string, params?: unknown[]) {
   }
 }
 
+/** Runs one statement: the pool, or the client of an open transaction (withTransaction). */
+export type Exec = (text: string, params?: unknown[]) => Promise<import('pg').QueryResult>
+
 let schemaReady: Promise<void> | null = null
 
 export function initSchema(): Promise<void> {
@@ -152,7 +155,7 @@ export async function schemaStatus(): Promise<{ latest: number; applied: number[
 }
 
 /** Runs fn inside a transaction on a dedicated client. */
-export async function withTransaction<T>(fn: (q: (text: string, params?: unknown[]) => Promise<import('pg').QueryResult>) => Promise<T>): Promise<T> {
+export async function withTransaction<T>(fn: (q: Exec) => Promise<T>): Promise<T> {
   await initSchema()
   const client = await pool.connect()
   try {
@@ -311,6 +314,10 @@ export interface Schedule {
   baselineScheduleId?: string | null
   /** Embedded P6 baseline and the assessment of the file's own target dates (src/lib/analysis/baseline.ts) */
   baselineMeta?: BaselineMeta | null
+  /** The version label was typed by a person (false: RunF9 chose it; null: uploaded before this was recorded) */
+  versionTyped?: boolean | null
+  /** The data date was entered in RunF9 because the file has none */
+  dataDateEntered?: boolean
   /** What the importer saw but did not map, converted or defaulted (src/lib/parsers/exceptions.ts); null for older uploads */
   importExceptions?: ExceptionReport | null
 }
@@ -335,8 +342,26 @@ function rowToSchedule(row: Record<string, unknown>): Schedule {
     workspaceId: (row.workspace_id as string) ?? null,
     baselineScheduleId: (row.baseline_schedule_id as string) ?? null,
     baselineMeta: (row.baseline_meta as BaselineMeta) ?? null,
+    versionTyped: typeof row.version_typed === 'boolean' ? row.version_typed : null,
+    dataDateEntered: row.data_date_entered === true,
     importExceptions: asExceptionReport(row.import_exceptions),
   }
+}
+
+/**
+ * A short text that changes whenever anything loadScheduleData reads changes: the schedule, its edits, its activities'
+ * categories, the other uploads of its project and the plan it was built from. Undefined when the caller may not see it.
+ */
+export async function scheduleReadState(id: string, orgId: string): Promise<string | undefined> {
+  await initSchema()
+  const ws = await workspaceScope('s.workspace_id', 3)
+  const res = await query(`SELECT concat_ws('/', s.xmin,
+      (SELECT concat_ws(':', COUNT(*), MAX(e.created_at), MAX(e.reverted_at)) FROM schedule_edits e WHERE e.schedule_id=s.id AND e.org_id=s.org_id),
+      (SELECT concat_ws(':', COUNT(*), MAX(a.xmin::text::bigint)) FROM activities a WHERE a.schedule_id=s.id),
+      (SELECT string_agg(concat_ws(':', o.id, o.xmin), ',' ORDER BY o.id) FROM schedules o WHERE o.org_id=s.org_id AND o.project_key=s.project_key),
+      (SELECT p.xmin::text FROM plans p WHERE p.id=s.plan_id AND p.org_id=s.org_id)) AS state
+    FROM schedules s WHERE s.id=$1 AND s.org_id=$2${ws.and}`, [id, orgId, ...ws.params])
+  return res.rows[0]?.state as string | undefined
 }
 
 /** The organization's schedules the caller may see (organization and workspace scoped). */
@@ -362,13 +387,14 @@ export async function getScheduleById(id: string, orgId: string): Promise<Schedu
   return res.rows[0] ? rowToSchedule(res.rows[0]) : undefined
 }
 
-export async function createSchedule(s: Schedule): Promise<Schedule> {
-  await initSchema()
-  await query(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+/** The helpers that take `q` run inside the caller's transaction when given one (its schema is ready by then). */
+export async function createSchedule(s: Schedule, q?: Exec): Promise<Schedule> {
+  if (!q) await initSchema()
+  await (q ?? query)(`INSERT INTO schedules (id,user_id,org_id,name,version,source_type,file_name,uploaded_at,activity_count,relationship_count,project_start,project_finish,data_date,variance_days,critical_count,percent_complete,calendars,default_calendar_id,warnings,plan_id,project_type,region,gross_sqft,analysis,project_key,in_history,workspace_id,version_typed,data_date_entered)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`,
     [s.id, s.userId, s.orgId, s.name, s.version, s.sourceType, s.fileName, s.uploadedAt, s.activityCount, s.relationshipCount, s.projectStart, s.projectFinish, s.dataDate, s.varianceDays, s.criticalCount, s.percentComplete,
       JSON.stringify(s.calendars), s.defaultCalendarId, JSON.stringify(s.warnings), s.planId, s.projectType, s.region, s.grossSqft,
-      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null])
+      s.analysis ? JSON.stringify(s.analysis) : null, s.projectKey ?? null, s.inHistory ?? true, s.workspaceId ?? null, s.versionTyped ?? null, s.dataDateEntered ?? false])
   return s
 }
 
@@ -380,21 +406,21 @@ export async function updateScheduleAnalysis(id: string, orgId: string, a: { ana
 }
 
 /** Designate (or clear, with null) the earlier upload this schedule's variance, BEI and reports measure against. */
-export async function setScheduleBaseline(id: string, orgId: string, baselineScheduleId: string | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET baseline_schedule_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, baselineScheduleId])
+export async function setScheduleBaseline(id: string, orgId: string, baselineScheduleId: string | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET baseline_schedule_id=$3 WHERE id=$1 AND org_id=$2', [id, orgId, baselineScheduleId])
 }
 
 /** Baseline facts captured at import (embedded P6 baseline, file target assessment). */
-export async function setScheduleBaselineMeta(id: string, orgId: string, meta: BaselineMeta | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET baseline_meta=$3 WHERE id=$1 AND org_id=$2', [id, orgId, meta ? JSON.stringify(meta) : null])
+export async function setScheduleBaselineMeta(id: string, orgId: string, meta: BaselineMeta | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET baseline_meta=$3 WHERE id=$1 AND org_id=$2', [id, orgId, meta ? JSON.stringify(meta) : null])
 }
 
 /** The import exception report captured when the file was parsed. */
-export async function setScheduleImportExceptions(id: string, orgId: string, report: ExceptionReport | null): Promise<void> {
-  await initSchema()
-  await query('UPDATE schedules SET import_exceptions=$3 WHERE id=$1 AND org_id=$2', [id, orgId, report ? JSON.stringify(report) : null])
+export async function setScheduleImportExceptions(id: string, orgId: string, report: ExceptionReport | null, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
+  await (q ?? query)('UPDATE schedules SET import_exceptions=$3 WHERE id=$1 AND org_id=$2', [id, orgId, report ? JSON.stringify(report) : null])
 }
 
 /** Designate (or clear, with null) the schedule's contract/finish milestone. */
@@ -409,8 +435,8 @@ export async function setScheduleInHistory(id: string, orgId: string, inHistory:
 }
 
 /** Upload metadata set after the row is created (origin, classification, RunF9 re-import, history override). */
-export async function updateScheduleMeta(id: string, orgId: string, m: { classification?: Schedule['classification']; uploadOrigin?: Schedule['uploadOrigin']; runf9Export?: boolean; historyOverride?: boolean }): Promise<void> {
-  await initSchema()
+export async function updateScheduleMeta(id: string, orgId: string, m: { classification?: Schedule['classification']; uploadOrigin?: Schedule['uploadOrigin']; runf9Export?: boolean; historyOverride?: boolean }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   const sets: string[] = []
   const vals: unknown[] = [id, orgId]
   const add = (col: string, v: unknown) => { vals.push(v); sets.push(`${col}=$${vals.length}`) }
@@ -419,13 +445,19 @@ export async function updateScheduleMeta(id: string, orgId: string, m: { classif
   if (m.runf9Export !== undefined) add('planora_export', m.runf9Export)
   if (m.historyOverride !== undefined) add('history_override', m.historyOverride)
   if (!sets.length) return
-  await query(`UPDATE schedules SET ${sets.join(', ')} WHERE id=$1 AND org_id=$2`, vals)
+  await (q ?? query)(`UPDATE schedules SET ${sets.join(', ')} WHERE id=$1 AND org_id=$2`, vals)
+}
+
+/** Set (or clear, with null) the data date of an upload whose file has none. */
+export async function setScheduleDataDate(id: string, orgId: string, dataDate: string | null): Promise<void> {
+  await initSchema()
+  await query('UPDATE schedules SET data_date=$3, data_date_entered=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, dataDate])
 }
 
 /** Relabel an upload (its version label, e.g. "Update 3" or "Baseline"). */
 export async function setScheduleVersion(id: string, orgId: string, version: string): Promise<void> {
   await initSchema()
-  await query('UPDATE schedules SET version=$3 WHERE id=$1 AND org_id=$2', [id, orgId, version])
+  await query('UPDATE schedules SET version=$3, version_typed=TRUE WHERE id=$1 AND org_id=$2', [id, orgId, version])
 }
 
 /**
@@ -453,20 +485,32 @@ export async function getScheduleSeries(orgId: string, projectKey: string, works
   return res.rows.map(rowToSchedule)
 }
 
-export async function saveScheduleFile(f: { scheduleId: string; orgId: string; fileName: string; sha256: string; content: Buffer; kept?: { connectionId: string; objectKey: string } | null; from?: { connectionId: string; key: string } | null }): Promise<void> {
-  await initSchema()
+export async function saveScheduleFile(f: { scheduleId: string; orgId: string; fileName: string; sha256: string; content: Buffer; kept?: { connectionId: string; objectKey: string } | null; from?: { connectionId: string; key: string } | null }, q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   // Kept in the firm's own storage: RunF9 records only where it is (content left empty).
-  await query(`INSERT INTO schedule_files (schedule_id, org_id, file_name, sha256, size_bytes, content, storage_connection_id, object_key, source_connection_id, source_key)
+  await (q ?? query)(`INSERT INTO schedule_files (schedule_id, org_id, file_name, sha256, size_bytes, content, storage_connection_id, object_key, source_connection_id, source_key)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (schedule_id) DO NOTHING`,
   [f.scheduleId, f.orgId, f.fileName, f.sha256, f.content.length, f.kept ? Buffer.alloc(0) : f.content, f.kept?.connectionId ?? null, f.kept?.objectKey ?? null, f.from?.connectionId ?? null, f.from?.key ?? null])
 }
 
 /** Uploads among `scheduleIds` whose stored original file has this SHA-256 (identical bytes). */
-export async function findScheduleFilesBySha(orgId: string, sha256: string, scheduleIds: string[]): Promise<string[]> {
+export async function findScheduleFilesBySha(orgId: string, sha256: string, scheduleIds: string[], q?: Exec): Promise<string[]> {
   if (!scheduleIds.length) return []
-  await initSchema()
-  const res = await query('SELECT schedule_id FROM schedule_files WHERE org_id=$1 AND sha256=$2 AND schedule_id = ANY($3::text[])', [orgId, sha256, scheduleIds])
+  if (!q) await initSchema()
+  const res = await (q ?? query)('SELECT schedule_id FROM schedule_files WHERE org_id=$1 AND sha256=$2 AND schedule_id = ANY($3::text[])', [orgId, sha256, scheduleIds])
   return res.rows.map(r => String(r.schedule_id))
+}
+
+/**
+ * The visible uploads whose original file has this SHA-256, newest first. `unnamed` keeps only uploads that belong to
+ * no update series (their file names no project).
+ */
+export async function findSchedulesBySha(orgId: string, sha256: string, opts: { unnamed?: boolean } = {}): Promise<Schedule[]> {
+  await initSchema()
+  const ws = await workspaceScope('s.workspace_id', 3)
+  const res = await query(`SELECT s.* FROM schedules s JOIN schedule_files f ON f.schedule_id = s.id AND f.org_id = s.org_id
+    WHERE s.org_id=$1 AND f.sha256=$2${opts.unnamed ? ' AND s.project_key IS NULL' : ''}${ws.and} ORDER BY s.uploaded_at DESC LIMIT 20`, [orgId, sha256, ...ws.params])
+  return res.rows.map(rowToSchedule)
 }
 
 export async function getScheduleFile(scheduleId: string, orgId: string): Promise<{ fileName: string; sha256: string; content: Buffer; createdAt: string } | undefined> {
@@ -568,14 +612,15 @@ export async function getActivities(scheduleId: string): Promise<Activity[]> {
   return res.rows.map(rowToActivity)
 }
 
-async function bulkInsert(table: string, columns: string[], rows: unknown[][]) {
-  // Postgres caps bind params at 65535; stay well under.
-  const chunk = Math.max(1, Math.floor(5000 / columns.length))
+/** Values sent per statement. Postgres accepts 65,535; stay well under. */
+const BULK_PARAMS = 20_000
+async function bulkInsert(table: string, columns: string[], rows: unknown[][], q: Exec = query) {
+  const chunk = Math.max(1, Math.floor(BULK_PARAMS / columns.length))
   for (let i = 0; i < rows.length; i += chunk) {
     const slice = rows.slice(i, i + chunk)
     const params: unknown[] = []
     const values = slice.map(r => `(${r.map(v => { params.push(v); return `$${params.length}` }).join(',')})`)
-    await query(`INSERT INTO ${table} (${columns.join(',')}) VALUES ${values.join(',')} ON CONFLICT (id) DO NOTHING`, params)
+    await q(`INSERT INTO ${table} (${columns.join(',')}) VALUES ${values.join(',')} ON CONFLICT (id) DO NOTHING`, params)
   }
 }
 
@@ -592,11 +637,11 @@ export async function setActivityCategory(orgId: string, scheduleId: string, act
   return { name: String(r.name ?? ''), previous: (r.category as string) ?? null }
 }
 
-export async function createActivities(activities: Activity[]): Promise<void> {
-  await initSchema()
+export async function createActivities(activities: Activity[], q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   await bulkInsert('activities',
     ['id', 'schedule_id', 'activity_id', 'name', 'wbs', 'duration', 'remaining_duration', 'percent_complete', 'early_start', 'early_finish', 'late_start', 'late_finish', 'actual_start', 'actual_finish', 'baseline_start', 'baseline_finish', 'total_float', 'free_float', 'is_critical', 'status', 'activity_type', 'calendar_id', 'constraint_type', 'constraint_date', 'category', 'source_id', 'milestone_kind'],
-    activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null]))
+    activities.map(a => [a.id, a.scheduleId, a.activityId, a.name, a.wbs, a.duration, a.remainingDuration, a.percentComplete, a.earlyStart, a.earlyFinish, a.lateStart, a.lateFinish, a.actualStart, a.actualFinish, a.baselineStart, a.baselineFinish, a.totalFloat, a.freeFloat, a.isCritical, a.status, a.activityType, a.calendarId ?? null, a.constraintType ?? null, a.constraintDate ?? null, a.category ?? null, a.sourceId ?? null, a.milestoneKind ?? null]), q)
 }
 
 export interface Relationship {
@@ -609,10 +654,10 @@ export async function getRelationships(scheduleId: string): Promise<Relationship
   return res.rows.map(row => ({ id: row.id, scheduleId: row.schedule_id, predecessorId: row.predecessor_id, successorId: row.successor_id, type: row.type, lag: Number(row.lag) }))
 }
 
-export async function createRelationships(rels: Relationship[]): Promise<void> {
-  await initSchema()
+export async function createRelationships(rels: Relationship[], q?: Exec): Promise<void> {
+  if (!q) await initSchema()
   await bulkInsert('relationships', ['id', 'schedule_id', 'predecessor_id', 'successor_id', 'type', 'lag'],
-    rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag]))
+    rels.map(r => [r.id, r.scheduleId, r.predecessorId, r.successorId, r.type, r.lag]), q)
 }
 
 /* ─── Edits to uploaded schedules (override layer) and risk inputs ── */

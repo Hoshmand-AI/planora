@@ -328,7 +328,8 @@ export function analyzeSchedule(input: {
     reasons.push(why)
     if (s === 'at_risk' || (s === 'attention' && status === 'on_track')) status = s
   }
-  if (!open.length) status = 'complete'
+  if (!work.length) bump('attention', 'This upload has no activities.')
+  else if (!open.length) status = 'complete'
   else {
     if (negativeFloatCount > 0 && lowest) {
       const cal = calName(lowest)
