@@ -14,8 +14,10 @@ import { WorkspaceSelect } from '@/components/WorkspaceSelect'
 import { fmtDate } from '@/lib/format'
 import type { ExceptionReport } from '@/lib/parsers/exceptions'
 import { PROJECT_TYPES, PROJECT_TYPE_LABELS } from '@/lib/planning/types'
-import { findUpload, phaseText, prepareUpload, sendUpload, sizeHint, UploadTooLarge, withFile, type UploadLimits, type UploadPhase } from '@/lib/upload-client'
+import { findUpload, phaseText, prepareUpload, sendUpload, sizeHint, uploadsOf, UploadTooLarge, withFile, type UploadLimits, type UploadPhase } from '@/lib/upload-client'
 import { MAX_SCHEDULE_BYTES, tooLargeMessage } from '@/lib/upload-limit'
+import { choiceNote, seriesQuestionText } from '@/lib/upload-questions'
+import type { SeriesQuestion } from '@/lib/server/upload-series'
 
 interface Summary {
   activitiesImported: number; relationshipsImported: number; calendarsImported: number; classifiedPct: number; dataQuestions: number
@@ -23,7 +25,7 @@ interface Summary {
 }
 interface Questions {
   projects?: { id: string; name: string; activities: number | null; dataDate: string | null }[]
-  updateOf?: { scheduleId: string; name: string; version: string; codes: number; names: number; reason: 'suggested' | 'low_match' }
+  updateOf?: SeriesQuestion
   dataDate?: { latestActual: string | null; suggested: string | null }
 }
 /** The project the dialog was opened from: the file is an update of it unless the person says otherwise. */
@@ -45,7 +47,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
   const [error, setError] = useState('')
   const [questions, setQuestions] = useState<Questions | null>(null)
   const [done, setDone] = useState<{ scheduleId: string; version: string; summary: Summary | null } | null>(null)
-  const pending = useRef<{ form: FormData; sha256: string | null; fileName: string } | null>(null)
+  const pending = useRef<{ form: FormData; sha256: string | null; before: string[] | null; fileName: string } | null>(null)
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   const busy = !!phase
@@ -59,7 +61,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
     if (r.kind === 'unknown') {
       // The connection dropped or timed out. The upload may well have been saved: look before saying anything.
       setPhase({ step: 'checking' })
-      const found = await findUpload(p.sha256)
+      const found = await findUpload(p.sha256, p.before)
       if (found) { await onUploaded(found.id, open.current); setDone({ scheduleId: found.id, version: found.version, summary: null }); return }
       setError('The connection was lost, so RunF9 cannot tell whether the upload finished. It may still be saving: look at your projects in a minute. Sending the same file again will not add it twice.')
       return
@@ -93,7 +95,8 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
         withFile(form, file.name, ready)
         sha256 = ready.sha256; fileName = file.name
       }
-      pending.current = { form, sha256, fileName }
+      // What RunF9 has of this file already, so that a lost connection is not taken for one of those.
+      pending.current = { form, sha256, before: await uploadsOf(sha256), fileName }
       await send()
     })
   }
@@ -103,8 +106,10 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
     if (!p || !questions) return
     if (questions.projects) p.form.set('projectId', String(given.get('projectId') ?? ''))
     if (questions.updateOf) {
-      if (given.get('updateOf') === 'yes') { p.form.set('seriesOf', questions.updateOf.scheduleId); p.form.set('confirmSeries', 'true') }
-      else { p.form.delete('seriesOf'); p.form.set('separate', 'true') }
+      // The question named every project the file may belong to, so "separate" is meant.
+      const chosen = String(given.get('updateOf') ?? '')
+      if (chosen !== SEPARATE) { p.form.set('seriesOf', chosen); p.form.delete('separate') } else { p.form.delete('seriesOf'); p.form.set('separate', 'true') }
+      p.form.set('confirmSeries', 'true')
     }
     // Left empty, the file is imported without one, and the schedule says what that means.
     if (questions.dataDate) p.form.set('dataDate', String(given.get('dataDate') ?? ''))
@@ -168,14 +173,14 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
           )}
           {questions.updateOf && (
             <fieldset>
-              <legend className="text-subhead font-semibold text-ink mb-1">Is it an update of {questions.updateOf.name}?</legend>
-              <p className="text-body text-warm-600 mb-2">{questions.updateOf.reason === 'suggested'
-                ? `${pct(questions.updateOf.codes)} of its activity IDs are also in ${questions.updateOf.version} of that project.`
-                : `Only ${pct(questions.updateOf.codes)} of its activity IDs are in ${questions.updateOf.version}, so comparisons between them would show little.`}</p>
-              <div className="divide-y divide-warm-200 border-y border-warm-200">
-                {/* A likely match is preselected; an unlikely one is left for the scheduler to pick. */}
-                <Choice name="updateOf" value="yes" required defaultChecked={questions.updateOf.reason === 'suggested'} label="Yes, add it as an update" />
-                <Choice name="updateOf" value="no" required label="No, it is a separate project" />
+              <legend className="text-subhead font-semibold text-ink mb-1">What is it an update of?</legend>
+              <p className="text-body text-warm-600 mb-2 break-words">{seriesQuestionText(questions.updateOf, target?.name)}</p>
+              <div className="max-h-72 overflow-y-auto divide-y divide-warm-200 border-y border-warm-200">
+                {/* What the file's contents point to is preselected; otherwise the scheduler picks. */}
+                {questions.updateOf.choices.map(c => (
+                  <Choice key={c.scheduleId} name="updateOf" value={c.scheduleId} required defaultChecked={c.scheduleId === questions.updateOf!.suggested} label={c.name} note={choiceNote(c)} />
+                ))}
+                <Choice name="updateOf" value={SEPARATE} required label="None: it is a separate project" />
               </div>
             </fieldset>
           )}
@@ -264,7 +269,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
   )
 }
 
-const pct = (share: number) => `${Math.round(share * 100)}%`
+const SEPARATE = 'separate'
 const largest = (p: NonNullable<Questions['projects']>) => p.reduce((m, x, i) => ((x.activities ?? 0) > (p[m].activities ?? 0) ? i : m), 0)
 
 function Choice({ name, value, label, note, defaultChecked, required }: { name: string; value: string; label: string; note?: string; defaultChecked?: boolean; required?: boolean }) {

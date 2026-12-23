@@ -57,14 +57,24 @@ export function sendUpload(url: string, form: FormData, onPhase: (p: UploadPhase
 }
 
 export interface FoundUpload { id: string; name: string; version: string; uploadedAt: string }
-/** Asks for the file's upload every few seconds until it is there or the time is up. */
-export async function findUpload(sha256: string | null, o: { tries?: number; waitMs?: number; get?: typeof fetch } = {}): Promise<FoundUpload | null> {
-  if (!sha256) return null
+const listed = async (sha256: string, get: typeof fetch): Promise<FoundUpload[] | null> => {
+  const d = await get(`/api/schedules?sha256=${sha256}`).then(r => (r.ok ? r.json() : null)).catch(() => null) as { schedules?: FoundUpload[] } | null
+  return d?.schedules ?? null
+}
+/** The uploads RunF9 has of a file before it is sent; null when that is not known. */
+export const uploadsOf = async (sha256: string | null, get: typeof fetch = fetch): Promise<string[] | null> =>
+  sha256 ? (await listed(sha256, get))?.map(u => u.id) ?? null : null
+/**
+ * Asks for the file's upload every few seconds until it is there or the time is up. Only one that was not there
+ * `before` counts: the same file may have been uploaded earlier, to another project. Without that list there is no telling.
+ */
+export async function findUpload(sha256: string | null, before: string[] | null, o: { tries?: number; waitMs?: number; get?: typeof fetch } = {}): Promise<FoundUpload | null> {
+  if (!sha256 || !before) return null
   const { tries = 20, waitMs = 3000, get = fetch } = o
   for (let i = 0; i < tries; i++) {
     if (i) await new Promise(r => setTimeout(r, waitMs))
-    const d = await get(`/api/schedules?sha256=${sha256}`).then(r => (r.ok ? r.json() : null)).catch(() => null) as { schedules?: FoundUpload[] } | null
-    if (d?.schedules?.length) return d.schedules[0]
+    const found = (await listed(sha256, get))?.find(u => !before.includes(u.id))
+    if (found) return found
   }
   return null
 }

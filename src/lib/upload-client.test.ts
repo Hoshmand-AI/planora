@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'crypto'
 import { gunzipSync } from 'zlib'
-import { findUpload, phaseText, prepareUpload, sizeHint, UploadTooLarge, withFile } from './upload-client'
+import { findUpload, phaseText, prepareUpload, sizeHint, uploadsOf, UploadTooLarge, withFile } from './upload-client'
 
 const MB = 1024 * 1024
 const text = 'A1000\tErect structural steel\r\n'.repeat(60_000)
@@ -40,12 +40,26 @@ describe('after a lost connection', () => {
   it('finds the upload once it is saved, through failed requests', async () => {
     const answers = [() => Promise.reject(new Error('offline')), async () => Response.json({ schedules: [] }), async () => Response.json({ schedules: [{ id: 's1' }] })]
     const get = vi.fn(async () => answers.shift()!())
-    expect(await findUpload('ab', { waitMs: 0, get: get as unknown as typeof fetch })).toEqual({ id: 's1' })
+    expect(await findUpload('ab', [], { waitMs: 0, get: get as unknown as typeof fetch })).toEqual({ id: 's1' })
     expect(get).toHaveBeenCalledTimes(3)
   })
   it('gives up when it is not there, and never guesses without a fingerprint', async () => {
-    expect(await findUpload('ab', { tries: 2, waitMs: 0, get: (async () => Response.json({ schedules: [] })) as unknown as typeof fetch })).toBeNull()
-    expect(await findUpload(null)).toBeNull()
+    expect(await findUpload('ab', [], { tries: 2, waitMs: 0, get: (async () => Response.json({ schedules: [] })) as unknown as typeof fetch })).toBeNull()
+    expect(await findUpload(null, [])).toBeNull()
+  })
+  it('does not take an upload made before this one for it', async () => {
+    const has = (...ids: string[]) => vi.fn(async () => Response.json({ schedules: ids.map(id => ({ id })) })) as unknown as typeof fetch
+    const before = await uploadsOf('ab', has('old'))
+    expect(before).toEqual(['old'])
+    expect(await findUpload('ab', before, { tries: 2, waitMs: 0, get: has('old') })).toBeNull()
+    expect(await findUpload('ab', before, { tries: 2, waitMs: 0, get: has('new', 'old') })).toEqual({ id: 'new' })
+  })
+  it('does not guess when it is not known what was there before', async () => {
+    expect(await uploadsOf('ab', (async () => { throw new Error('offline') }) as unknown as typeof fetch)).toBeNull()
+    expect(await uploadsOf(null)).toBeNull()
+    const get = vi.fn()
+    expect(await findUpload('ab', null, { get })).toBeNull()
+    expect(get).not.toHaveBeenCalled()
   })
   it('names each step', () => {
     expect([{ step: 'sending', percent: 40 } as const, { step: 'calculating' } as const].map(phaseText)).toEqual(['Sending… 40%', 'Calculating and saving…'])
