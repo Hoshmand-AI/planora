@@ -13,7 +13,7 @@ import { finishVariance } from '@/lib/gantt/columns'
 const SHOWN = 30
 const n = (v: number, one: string) => `${v} ${one}${Math.abs(v) === 1 ? '' : 's'}`
 
-export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing, onTrace, onOpen, onClose }: {
+export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing, headingRef, onTrace, onOpen, onClose }: {
   a: GanttActivity
   /** Where it sits: its WBS path in words */
   place: string
@@ -21,6 +21,8 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
   preds: GanttLink[]; succs: GanttLink[]
   byId: ReadonlyMap<string, GanttActivity>
   tracing: boolean
+  /** Takes the keyboard when a neighbour was opened from this pane */
+  headingRef?: React.Ref<HTMLHeadingElement>
   onTrace: () => void
   onOpen: (id: string) => void
   onClose: () => void
@@ -40,10 +42,10 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
   ]
   return (
     <aside aria-label={`Activity ${a.activityId}`}
-      className="max-md:rise-in max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:mb-16 max-md:max-h-[70vh] max-md:rounded-t-3xl max-md:shadow-[0_-16px_40px_-20px_rgba(29,33,37,0.35)] flex-shrink-0 overflow-y-auto border-t border-warm-300 bg-white md:max-h-[min(272px,30vh)]">
+      className="max-md:rise-in max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:mb-16 max-md:max-h-[50vh] max-md:rounded-t-3xl max-md:shadow-[0_-16px_40px_-20px_rgba(29,33,37,0.35)] flex-shrink-0 overflow-y-auto border-t border-warm-300 bg-white md:max-h-[min(272px,30vh)]">
       <div className="sticky top-0 z-10 flex items-start gap-3 bg-white px-4 pb-2 pt-3 max-md:flex-wrap">
         <div className="min-w-0 flex-1 max-md:basis-[70%]">
-          <h2 className="text-subhead font-semibold leading-snug text-ink"><span className="tabular-nums text-warm-600">{a.activityId}</span> {a.name}</h2>
+          <h2 ref={headingRef} tabIndex={-1} className="text-subhead font-semibold leading-snug text-ink"><span className="tabular-nums text-warm-600">{a.activityId}</span> {a.name}</h2>
           <p className="truncate text-caption text-warm-600" title={place}>{place}{a.isCritical && open ? <>{place ? ' · ' : ''}<span className="font-semibold text-status-at-risk">On the critical path</span></> : ''}</p>
         </div>
         {open && <button type="button" aria-pressed={tracing} onClick={onTrace} className="pressable max-md:order-last inline-flex min-h-[34px] flex-shrink-0 items-center gap-1.5 rounded-lg border border-warm-300 bg-white px-3 text-body font-semibold text-ink hover:bg-warm-100"><Route size={14} aria-hidden="true" /> {tracing ? 'Show everything' : <>Trace what drives this</>}</button>}

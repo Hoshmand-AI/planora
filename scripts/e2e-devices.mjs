@@ -98,6 +98,15 @@ for (const name of DEVICES) {
         else console.log(`   ✓ Schedule keeps ${open}px of chart with an activity open`)
         if (!(await panel.getByText('Predecessors').isVisible())) fail(name, 'Schedule: the open activity shows no predecessors')
         await fits('Schedule with an activity open')
+        // Walking the logic with the keyboard: opening a neighbour replaces the pane, and the focus must arrive on its heading, not on the page.
+        const next = panel.locator('section button').first()
+        if (await next.count()) {
+          const was = await panel.getAttribute('aria-label')
+          await next.focus(); await page.keyboard.press('Enter'); await page.waitForTimeout(400)
+          const at = await page.evaluate(() => { const e = document.activeElement; return { tag: e.tagName, pane: e.closest('aside')?.getAttribute('aria-label') ?? '' } })
+          if (at.tag !== 'H2' || !at.pane.startsWith('Activity') || at.pane === was) fail(name, `Schedule: the focus is on ${at.tag} (${at.pane}) after opening a neighbour of ${was}`)
+          else console.log('   ✓ the keyboard follows the logic from one activity to the next')
+        }
         await page.keyboard.press('Escape'); await page.waitForTimeout(300)
         if (await panel.isVisible()) fail(name, 'Schedule: Escape does not close the activity')
       } else {
@@ -105,6 +114,20 @@ for (const name of DEVICES) {
         const row = await page.locator('button[aria-pressed]').filter({ hasText: /\d{2}\/\d{2}\/\d{4}/ }).first().textContent().catch(() => null)
         if (!row) fail(name, 'Schedule list shows no activity dates on a phone'); else console.log('   ✓ Schedule is a list with dates on a phone')
         if (await page.getByRole('button', { name: 'Zoom in' }).isVisible().catch(() => false)) fail(name, 'zoom control shown on a phone, where there is no chart')
+        // The details are a sheet over the list: the row it is about must stay in sight above it, even the last one.
+        for (const which of ['first', 'last']) {
+          const act = page.locator('button[data-row][aria-pressed]')[which](), sheet = page.locator('aside[aria-label^="Activity"]')
+          await act.scrollIntoViewIfNeeded(); await tap(act); await page.waitForTimeout(700)
+          const r = await page.locator('button[data-row][aria-pressed="true"]').boundingBox().catch(() => null), s = await sheet.boundingBox().catch(() => null)
+          if (!r || !s || r.y < 40 || r.y + r.height > s.y + 1) fail(name, `Schedule: the ${which} activity opened at ${r && Math.round(r.y)} is under the bar or the sheet (from ${s && Math.round(s.y)})`)
+          else console.log(`   ✓ the ${which} activity stays in sight above its details`)
+          if (which === 'last') {
+            await tap(sheet.getByRole('button', { name: 'Trace what drives this' })); await page.waitForTimeout(700)
+            const id = await page.evaluate(() => document.activeElement?.getAttribute('data-row'))
+            if (await sheet.isVisible() || !id) fail(name, 'Schedule: the details still cover the traced chain')
+            else console.log('   ✓ tracing closes the details and shows the chain')
+          } else { await tap(sheet.getByRole('button', { name: 'Close activity details' })); await page.waitForTimeout(300) }
+        }
       }
       if (out) await page.screenshot({ path: `${out}/${name.replace(/\W+/g, '-')}-schedule.png` })
     }

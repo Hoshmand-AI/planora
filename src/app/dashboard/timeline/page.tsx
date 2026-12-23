@@ -145,6 +145,8 @@ function Timeline() {
   const pending = useRef<{ id: string; focus: boolean } | null>(null)
   const [asked, setAsked] = useState(0)
   const seek = useCallback((id: string, focus = false) => { pending.current = { id, focus }; setAsked(n => n + 1) }, [])
+  // A neighbour opened from the pane replaces the pane, and with it the button that had the keyboard: it goes to the new heading.
+  const heading = useRef<HTMLHeadingElement>(null), toHeading = useRef(false)
   const goTo = useCallback((id: string) => {
     const a = byId.get(id)
     if (!a) return
@@ -175,6 +177,14 @@ function Timeline() {
     set({ activity: '' })
   }, [current, set, seek])
   const narrowId = current?.id
+  useEffect(() => { if (toHeading.current && narrowId) { toHeading.current = false; heading.current?.focus({ preventScroll: true }) } }, [narrowId])
+  /** On a phone the details are a sheet over the list, so it closes and the chain it asked for is what is seen. */
+  const trace = useCallback(() => {
+    if (!current) return
+    const off = traced?.id === current.id
+    seek(current.id, phone && !off)
+    set(off ? { trace: '' } : { trace: current.activityId, filter: 'all', query: '', window: 'all', check: null, codes: [], ...(phone ? { activity: '' } : {}) })
+  }, [current, traced, phone, seek, set])
   useEffect(() => {
     // Escape closes the details and returns to the row, from anywhere on the page but an open menu or a field in use.
     if (!narrowId) return
@@ -221,7 +231,7 @@ function Timeline() {
       {first && traced && <p className="mb-3 text-body text-warm-600">{chain!.ids.size === 1 ? <>Nothing in the logic drives {traced.activityId}.</> : <>The chain starts at <span className="font-semibold text-ink">{first.activityId} {first.name}</span>.</>} {why}</p>}
 
       {/* The key sits above the chart, where it is read before the bars, not below a long scroll. */}
-      <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-caption text-warm-700">
+      <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-caption text-warm-700 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
         {/* Three colours, as in Primavera P6: work done, work remaining, the critical path. */}
         <Legend className="bg-bar-done" label="Completed" />
         <Legend className="bg-bar-todo" label="Remaining" />
@@ -245,7 +255,7 @@ function Timeline() {
           marks={marks} links={drawn} calendar={calendar} heading={narrowed ? `${matches.toLocaleString()} ${matches === 1 ? 'activity' : 'activities'}` : 'Activity'}
           empty={narrowed ? 'No activities match.' : 'No activities with dates in this schedule.'}
           detail={current && <ActivityDetail key={current.id} a={current} place={place(current)} calendar={calendar(current.calendarId)} preds={into.get(current.id) ?? []} succs={from.get(current.id) ?? []} byId={byId}
-            tracing={traced?.id === current.id} onTrace={() => { seek(current.id); set({ trace: traced?.id === current.id ? '' : current.activityId, ...(traced?.id === current.id ? {} : { filter: 'all', query: '', window: 'all', check: null, codes: [] }) }) }} onOpen={goTo} onClose={close} />} />
+            tracing={traced?.id === current.id} headingRef={heading} onTrace={trace} onOpen={id => { toHeading.current = id !== current.id; goTo(id) }} onClose={close} />} />
       )}
     </div>
   )

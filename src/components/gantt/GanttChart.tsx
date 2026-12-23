@@ -106,8 +106,9 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
     const s = scroller.current, b = body.current
     if (!s || !b) return
     if (phone) {
-      const y = b.getBoundingClientRect().top + tops[i]
-      if (y < 60 || y > window.innerHeight - 160) window.scrollBy({ top: y - window.innerHeight / 3 })
+      // The list scrolls with the page, between the bar at the top and the details sheet (or the tab bar) at the bottom.
+      const y = b.getBoundingClientRect().top + tops[i], floor = window.innerHeight - 64 - (frame.current?.querySelector('aside')?.offsetHeight ?? 0)
+      if (y < 72 || y + heights.act > floor - 8) window.scrollBy({ top: y - Math.max(72, floor / 3) })
       return
     }
     const head = b.offsetTop, y = tops[i] + head
@@ -116,6 +117,9 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
     else if (y < s.scrollTop + head) s.scrollTop = Math.max(0, y - head)
     else if (tops[i + 1] + head > s.scrollTop + s.clientHeight) s.scrollTop = tops[i + 1] + head - s.clientHeight
   }, [phone, tops, heights.act])
+  // The sheet opens over the list on a phone, after the row was asked for: clear it once it is there.
+  const chosenAt = selected != null ? index.get(selected) : undefined
+  useEffect(() => { if (phone && hasDetail && chosenAt != null) reveal(chosenAt, true) }, [phone, hasDetail, selected]) // eslint-disable-line
   useImperativeHandle(ref, () => ({
     show: (key, focus) => { const i = index.get(key); if (i == null) return; if (focus) wantFocus.current = true; setCursor(key); reveal(i, true) },
   }), [index, reveal])
@@ -179,7 +183,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
   }
 
   return (
-    <div ref={frame} className="flex flex-col overflow-hidden rounded-2xl border border-warm-200 bg-white print:!max-h-none max-md:overflow-visible" style={size && !phone && !printing ? { maxHeight: size.max } : undefined}>
+    <div ref={frame} className="[print-color-adjust:exact] [-webkit-print-color-adjust:exact] flex flex-col overflow-hidden rounded-2xl border border-warm-200 bg-white print:!max-h-none max-md:overflow-visible" style={size && !phone && !printing ? { maxHeight: size.max } : undefined}>
       <div ref={scroller} role="group" aria-label="Activities. Arrow keys move between rows, right and left open and close a group." onKeyDown={onKeyDown} className="min-h-0 md:overflow-auto print:!overflow-visible">
         <div className="relative" style={{ width: phone ? '100%' : table + chart }}>
           {/* Heading and time ruler, always in view */}
@@ -204,7 +208,7 @@ export const GanttChart = forwardRef<GanttHandle, Props>(function GanttChart(p, 
             )}
           </div>
 
-          <div ref={body} className="relative" style={{ height: total }}>
+          <div ref={body} className={`relative ${hasDetail ? 'max-md:mb-[50vh]' : ''}`} style={{ height: total }}>
             {!phone && (
               <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 overflow-hidden" style={{ left: table, width: chart }}>
                 {perDay >= 14 && span && Array.from({ length: Math.min(400, Math.round((span.hi - span.lo) / DAY)) }, (_, i) => span.lo + i * DAY).map(t => {
