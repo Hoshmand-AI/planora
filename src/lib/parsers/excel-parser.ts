@@ -21,6 +21,7 @@ import { arrangeRows, isYesNo, type SheetRow } from './sheet-rows'
 import { pickSheet } from './sheet-pick'
 import { spanCheck, type Span } from './span-check'
 import { fmtDate } from '@/lib/format'
+import { applyExactSheet } from './exact-sheet'
 import { isRunF9InfoSheet, readCalendarSheet, readSettingsSheet } from './calendar-sheet'
 
 export { parseDateCell, parseDurationDays } from './field-values'
@@ -957,11 +958,15 @@ export async function parseSpreadsheet(buffer: Buffer, fileName: string, schedul
   const calList = Array.from(calendars.values())
   const baseName = fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '')
 
+  const projectStart = ownSettings?.projectStart ?? starts[0] ?? null
+  const options = ownSettings ? applyExactSheet(sheets, { activities, relationships, calendars: calList, dataDate, projectStart, mustFinishBy: ownSettings.mustFinishBy ?? null }) : null
+
   return {
+    ...(options ? { options } : {}),
     projectName: baseName || sheet.name || 'Imported Schedule',
     dataDate,
     needsDataDate,
-    projectStart: ownSettings?.projectStart ?? starts[0] ?? null,
+    projectStart,
     ...(ownSettings ? { progressMode: ownSettings.progressMode, mustFinishBy: ownSettings.mustFinishBy ?? null } : {}),
     projectFinish: finishes[finishes.length - 1] ?? null,
     activities,

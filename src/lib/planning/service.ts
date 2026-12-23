@@ -1,5 +1,6 @@
 import { getOrgHistory, type Activity, type Relationship, type Schedule } from '@/lib/db'
 import { applyBaseline, baselineFromUpload, resolveBaseline, type ResolvedBaseline } from '@/lib/analysis/baseline'
+import { finishPosition, HEADER_NOTE, headerFinishNote, headerFinishWarning } from '@/lib/analysis/finish-position'
 import { orderSeries } from '@/lib/analysis/compare'
 import type { ScheduleAnalysis, SeriesBaseline } from '@/lib/analysis/schedule-analysis'
 import { inFlight } from '@/lib/server/in-flight'
@@ -238,7 +239,10 @@ async function readScheduleData(id: string, orgId: string, opts: { basis?: Sched
     const { updateScheduleAnalysis } = await import('@/lib/db')
     await updateScheduleAnalysis(schedule.id, orgId, { analysis, projectFinish: analysis.forecastFinish, varianceDays: analysis.varianceDays, criticalCount }).catch(() => {})
   }
-  const warnings = importNotes(schedule.warnings.filter(w => w !== NO_DATA_DATE_WARNING), done.note, !!prior, analysis.recalc)
+  // The finish in the note about the file's header moves with a data date, an edit of the milestone, or progress mode.
+  const headerNote = headerFinishNote(finishPosition(analysis), analysis.reportedFinish)
+  const stored = schedule.warnings.flatMap(w => (w === NO_DATA_DATE_WARNING ? [] : HEADER_NOTE.test(w) ? (headerNote ? [headerFinishWarning(headerNote)] : []) : [w]))
+  const warnings = importNotes(stored, done.note, !!prior, analysis.recalc)
   // Every P6 XML imported before minute precision lost its calendar holidays (they were read under the wrong tag name).
   if (schedule.sourceType === 'p6_xml' && !schedule.options) warnings.unshift('This P6 XML was imported before RunF9 read calendar holidays from it, so its dates can be early. Upload the same file again to correct them.')
   if (missingDataDate(schedule.dataDate, importedActivities)) warnings.unshift(NO_DATA_DATE_WARNING)

@@ -302,7 +302,8 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   // to or from a summary in MS Project applies to the work under it.
   const summaryUidStack: string[] = []
   const workUnder = new Map<string, string[]>()
-  let idKeyed = 0, inactive = 0
+  const rowKeyed: Activity[] = []
+  let inactive = 0
   const wbsNodes: Parameters<typeof orderWbs>[0] = []
   const fileTimes: NonNullable<ParsedSchedule['fileTimes']> = {}
   const pendingLinks: { succUid: string; block: string }[] = []
@@ -467,7 +468,6 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     // MS Project Deadline: a target finish. Kept as the activity's finish constraint (or the project's
     // required finish on an end activity) once the links are known.
     const deadline = isoDatePrefix(tagText(own, 'Deadline'))
-    if (!code) idKeyed++
     const a = makeActivity(scheduleId, {
       activityId: code || `A${idTxt}`,
       name,
@@ -506,6 +506,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
       lateStart: isoAt(tagText(own, 'LateStart')), lateFinish: isoAt(tagText(own, 'LateFinish')), totalFloat: tf,
     }
     activities.push(a)
+    if (!code) rowKeyed.push(a)
     if (holds) manual.push(a)
     if (deadline && !isSummary) deadlines.push({ a, date: deadline, at: isoAt(tagText(own, 'Deadline')) })
     byUid.set(uid, a)
@@ -513,6 +514,10 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
     for (const link of allBlocks(block, 'PredecessorLink')) pendingLinks.push({ succUid: uid, block: link })
   }
 
+  // A row number can equal another task's own code (row 1010 and activity A1010): the row then takes its Unique ID too.
+  const fromRow = new Set(rowKeyed), ownCodes = new Set(activities.filter(a => !fromRow.has(a)).map(a => a.activityId))
+  for (const a of rowKeyed) if (ownCodes.has(a.activityId)) a.activityId += `-U${a.sourceId}`
+  const idKeyed = rowKeyed.length
   // Without an activity code of their own, tasks are known by their MS Project row ID, which renumbers when rows are
   // inserted or deleted. Say so: comparing two updates then matches by row, not by task.
   if (idKeyed > 0) ex.add({ severity: 'warning', entity: 'activity', field: 'Task.ID', disposition: 'defaulted', count: idKeyed, message: 'Tasks without a code of their own are identified by their MS Project row number. When rows are renumbered between updates, RunF9 keeps each task on its earlier ID using the Unique ID in the file' })
@@ -612,6 +617,7 @@ export function parseMSProjectXML(content: string, scheduleId: string): ParsedSc
   resourceExceptions(xml, new Set(calendars.map(c => c.id)), ex)
 
   return {
+    rowIds: rowKeyed.map(a => a.activityId),
     projectName: title || projectSummaryName || fileName || 'Imported Schedule',
     mustFinishBy,
     dataDate,

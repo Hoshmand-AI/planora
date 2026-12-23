@@ -152,6 +152,7 @@ export function exportExceptions(s: GeneratedSchedule, format: ExportExceptionFo
       break
     }
     case 'xlsx-import': {
+      if (minute) ex.add({ severity: 'warning', entity: 'activity', field: 'Exact hours', disposition: 'converted', count: acts.length, message: 'Durations and lags are in work days to two decimals; the exact hours, shift times and second constraints are on the EXACT HOURS sheet, which RunF9 reads back. P6 and MS Project do not' })
       if (s.calendars.length) ex.add({ severity: 'loss', entity: 'calendar', field: 'Calendars', disposition: 'converted', count: s.calendars.length, examples: s.calendars.map(c => c.name), message: 'Calendar definitions are listed on the CALENDARS sheet, which RunF9 reads back; P6 and MS Project need the calendars set up by hand before the import' })
       if (started.length) ex.add({ severity: 'loss', entity: 'activity', field: 'Progress (actual dates, % complete, remaining)', disposition: 'converted', count: started.length, examples: started.map(a => a.code), message: 'Actual dates, remaining duration and % complete are on the TASK sheet; the MS Project sheet has no progress. For a progressed schedule use the P6 XER or MS Project XML export' })
       if (withBaseline.length) ex.add({ severity: 'warning', entity: 'baseline', field: 'Baseline dates', disposition: 'dropped', count: withBaseline.length, examples: withBaseline.map(a => a.code), message: 'Baseline (target) dates are not written' })

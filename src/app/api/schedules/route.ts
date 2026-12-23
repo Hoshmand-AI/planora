@@ -23,7 +23,7 @@ import { baseProjectKey, UploadTurn } from '@/lib/server/upload-keys'
 import { emptyReport, summarizeExceptions } from '@/lib/parsers/exceptions'
 import { classifySchedule, normalizeCalendar } from '@/lib/semantic/taxonomy'
 import { checkInputs } from '@/lib/analysis/input-checks'
-import { finishPosition, headerFinishNote } from '@/lib/analysis/finish-position'
+import { finishPosition, headerFinishNote, headerFinishWarning } from '@/lib/analysis/finish-position'
 import { carryContractTarget } from '@/lib/server/contract-carry'
 import { nearTermOutlook } from '@/lib/analysis/near-term'
 import { recalcWarning } from '@/lib/analysis/recalc-warning'
@@ -254,6 +254,10 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // Said below, in words that go away once a data date is set.
     parsed.warnings = parsed.warnings.filter(w => !w.startsWith(NO_DATA_DATE_ALERT))
 
+    // A project that is not in the file is refused: the readers would take the largest one instead.
+    const taken = parsed.projectsInFile?.find(p => p.imported), wanted = projectIdInput?.trim().toLowerCase()
+    if (wanted && taken && ![taken.id, taken.code].some(v => v?.toLowerCase() === wanted)) return NextResponse.json({ error: `This file has no project "${projectIdInput!.slice(0, 60)}". It holds ${parsed.projectsInFile!.slice(0, 6).map(p => `${p.code || p.name} (projectId ${p.id})`).join(', ')}.`, code: 'project_not_in_file' }, { status: 400 })
+
     // A P6 file with several projects: which one is meant is the scheduler's to say.
     const projects = projectsOf(parsed)
     if (ask && !projectIdInput && projects.length > 1) return NextResponse.json({ needsAnswer: true, fileName: file.name, questions: { projects } })
@@ -337,7 +341,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (parsed.sourceType === 'ms_xml') {
       const previous = [...series].reverse().find(x => x.sourceType === 'ms_xml')
       if (previous) {
-        const aligned = alignMspIds(await getActivities(previous.id), parsed.activities)
+        const aligned = alignMspIds(await getActivities(previous.id), parsed.activities, parsed.rowIds && new Set(parsed.rowIds))
         if (aligned.note) parsed.warnings.unshift(aligned.note)
       }
     }
@@ -406,7 +410,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     const recalcNote = recalcWarning(analysis.recalc)
     if (recalcNote) warnings.unshift(recalcNote)
     const headerNote = headerFinishNote(finishPosition(analysis), reportedFinish)
-    if (headerNote) warnings.unshift(`${headerNote} RunF9 reports its own dates.`)
+    if (headerNote) warnings.unshift(headerFinishWarning(headerNote))
     const varianceDays = analysis.varianceDays
     const percentComplete = schedulePercentComplete(parsed.activities)
     // Firm history: own as-built projects by default; never a RunF9 re-import or a third-party schedule.

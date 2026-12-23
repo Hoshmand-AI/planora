@@ -442,10 +442,11 @@ function driverChanges(P: Pair, code: string, e0: Map<string, Activity>): Driver
   const days = comparableDays(e, l)
   const ed = effectiveDuration({ ...e, status: 'not_started' }, days), ld = effectiveDuration(l, days)
   if (notStarted && ed !== ld) {
-    out.push({ kind: 'duration', delta: dayDelta(ed, ld), detail: days(e.duration) !== days(l.duration) ? `original duration ${e.duration} → ${l.duration} wd` : `remaining duration ${ed} → ${ld} wd (original ${l.duration} wd unchanged)` })
+    const original = days(e.duration) !== days(l.duration)
+    out.push({ kind: 'duration', delta: original ? dayDelta(e.duration, l.duration) : dayDelta(ed, ld), detail: original ? `original duration ${e.duration} → ${l.duration} wd` : `remaining duration ${ed} → ${ld} wd (original ${l.duration} wd unchanged)` })
   }
   if (l.status === 'in_progress' && e.status === 'in_progress' && days(e.remainingDuration) !== days(l.remainingDuration)) {
-    out.push({ kind: 'remaining', delta: dayDelta(days(e.remainingDuration), days(l.remainingDuration)), detail: `remaining duration ${e.remainingDuration} → ${l.remainingDuration} wd` })
+    out.push({ kind: 'remaining', delta: dayDelta(e.remainingDuration, l.remainingDuration), detail: `remaining duration ${e.remainingDuration} → ${l.remainingDuration} wd` })
   }
   // Progress shortfall against the earlier update's forecast at the later data date.
   const f = e0.get(code), dd = L.schedule.dataDate

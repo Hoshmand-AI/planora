@@ -380,6 +380,24 @@ describe.skipIf(!URL_)('uploading a schedule', () => {
     expect((await req('GET', `?id=${two.data.schedule.id}&view=summary`)).data.metrics.baseline).toMatch(/Update 0 'Baseline'/)
   })
 
+  it('refuses a project that is not in the file instead of importing another one', async () => {
+    const r = await send('p.xer', xer(named('PICK'), WORK), { projectId: '77' })
+    expect([r.status, r.data.code]).toEqual([400, 'project_not_in_file'])
+    expect(r.data.error).toMatch(/has no project "77"\. It holds PICK-.* \(projectId 1\)/)
+    expect((await send('p.xer', xer(named('PICK'), WORK), { projectId: '1' })).status).toBe(200)
+  })
+
+  it('the note about the finish in the file follows a data date set later', async () => {
+    const text = `Activity ID,Activity Name,Duration,Start,Finish,Actual Start,Predecessors,% Complete\nN${run}1,Pour,10,2026-03-02,2026-03-13,2026-03-02,,40\nN${run}2,Frame,5,2026-03-16,2026-03-20,,N${run}1,0\n`
+    const s = (await send('note.csv', text, { dataDate: '' })).data.schedule
+    const notes = async () => (await req('GET', `?id=${s.id}`)).data.schedule.warnings.filter((w: string) => /file's header says/.test(w))
+    expect(await notes()).toEqual([expect.stringMatching(/forecast finish is 03\/16\/2026; the file's header says 03\/20\/2026/)])
+    await req('PATCH', '', { id: s.id, dataDate: '2026-03-06' })
+    expect(await notes()).toEqual([])
+    await req('PATCH', '', { id: s.id, dataDate: '2026-03-10' })
+    expect(await notes()).toEqual([expect.stringMatching(/forecast finish is 03\/24\/2026; the file's header says 03\/20\/2026/)])
+  })
+
   it('confirms a baseline RunF9 labelled itself when the same label is typed', async () => {
     const p = named('CONF')
     const baseline = Object.fromEntries(WORK.map((t, i) => [t.id, [`2026-03-${String(2 + i * 3).padStart(2, '0')}`, `2026-03-${String(4 + i * 3).padStart(2, '0')}`] as [string, string]]))

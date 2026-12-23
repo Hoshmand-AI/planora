@@ -213,9 +213,9 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     matched++
     const base = { code: a.activityId, name: a.name, calendar: calName(after, a.calendarId) }
     const days = comparableDays(b, a)
-    if (days(b.duration) !== days(a.duration)) push({ ...base, field: 'duration', before: b.duration, after: a.duration, delta: dayDelta(days(b.duration), days(a.duration)) })
+    if (days(b.duration) !== days(a.duration)) push({ ...base, field: 'duration', before: b.duration, after: a.duration, delta: dayDelta(b.duration, a.duration) })
     if (a.status !== 'complete' && b.status !== 'complete' && days(b.remainingDuration) !== days(a.remainingDuration) && a.status === 'in_progress' && b.status === 'in_progress') {
-      push({ ...base, field: 'remaining', before: b.remainingDuration, after: a.remainingDuration, delta: dayDelta(days(b.remainingDuration), days(a.remainingDuration)) })
+      push({ ...base, field: 'remaining', before: b.remainingDuration, after: a.remainingDuration, delta: dayDelta(b.remainingDuration, a.remainingDuration) })
     }
     const bs = b.actualStart || b.earlyStart, as = a.actualStart || a.earlyStart
     const ds = calDays(bs, as)

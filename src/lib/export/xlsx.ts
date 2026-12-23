@@ -9,6 +9,8 @@ import type { ConstraintType, GeneratedSchedule, ProgressMode } from '@/lib/plan
 import { buildWbs, type WbsRow } from './wbs'
 import { fmtDate } from '@/lib/format'
 import { CALENDAR_COLUMNS, CALENDAR_SHEET, SETTINGS_SHEET, calendarSheetRows, settingsSheetRows } from '@/lib/parsers/calendar-sheet'
+import { EXACT_COLUMNS, EXACT_SHEET, exactSheetRows } from '@/lib/parsers/exact-sheet'
+import { isMinutePrecise } from '@/lib/planning/cpm-input'
 import { markFilledSheet, markingRows, type ExportMarking } from './markings'
 
 /**
@@ -151,6 +153,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   sets.columns.forEach((c, i) => { c.width = [28, 40][i] })
 
   const started = s.activities.some(a => a.actualStart || a.actualFinish || (a.status && a.status !== 'not_started'))
+  const exact = isMinutePrecise(s.options)
   const readme = wb.addWorksheet('How to import')
   const readmeOff = markSheet(readme, mk)
   const lines = [
@@ -159,7 +162,7 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
     ['Read this first'],
     [started ? 'This schedule has progress. Use the .xer export for P6 or the .xml export for MS Project: a spreadsheet import does not carry calendars or the data date into either program.' : 'A spreadsheet import does not carry calendars into P6 or MS Project. The .xer export (P6) and the .xml export (MS Project) do.'],
     [`Set up the calendars on the ${CALENDAR_SHEET} sheet by hand before importing (work days, hours per day, holidays), or the dates will differ.${s.dataDate ? ` Then set the data date to ${fmtDate(s.dataDate)}.` : ''}`],
-    [`The ${CALENDAR_SHEET} and ${SETTINGS_SHEET} sheets are read when this workbook is uploaded to RunF9 again. For P6 and MS Project they are for reference only.`],
+    [`The ${CALENDAR_SHEET}${exact ? `, ${SETTINGS_SHEET} and ${EXACT_SHEET}` : ` and ${SETTINGS_SHEET}`} sheets are read when this workbook is uploaded to RunF9 again. For P6 and MS Project they are for reference only.`],
     [''],
     ['Microsoft Project'],
     ['1. File › Open › choose this workbook › "New map" › Import as a new project.'],
@@ -177,6 +180,14 @@ export async function exportImportXlsx(s: GeneratedSchedule, projectName: string
   readme.getColumn(1).width = 140
   readme.getRow(readmeOff + 1).font = { bold: true, size: 13 }
   ;lines.forEach((l, i) => { if (['Read this first', 'Microsoft Project', 'Primavera P6'].includes(l[0])) readme.getRow(readmeOff + i + 1).font = { bold: true } })
+  if (exact) {
+    const hours = wb.addWorksheet(EXACT_SHEET)
+    const hoursOff = markSheet(hours, mk)
+    hours.getRow(hoursOff + 1).values = [...EXACT_COLUMNS]
+    for (const r of exactSheetRows(s)) hours.addRow(r)
+    header(hours, hoursOff + 1)
+    hours.columns.forEach((c, i) => { c.width = [12, 24, 24, 90][i] })
+  }
   wb.views = [{ x: 0, y: 0, width: 20000, height: 12000, firstSheet: 0, activeTab: 6, visibility: 'visible' }]
   // Provenance last, so the import sheets keep their positions.
   if (prov) markFilledSheet(addProvenance(wb, prov, `${projectName} — import workbook`), mk)

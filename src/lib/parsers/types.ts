@@ -74,6 +74,8 @@ export interface ParsedSchedule {
    * calendars their working periods, the file's lag calendar and critical definition, and the exact data date.
    */
   options?: ScheduleOptions | null
+  /** MS Project: the activity IDs RunF9 made from row numbers, for tasks without a code of their own */
+  rowIds?: string[]
   /** The file's work breakdown structure (Activity.wbsId names a node) */
   wbsNodes?: WbsNode[]
   /** P6 only: every project in the file */
