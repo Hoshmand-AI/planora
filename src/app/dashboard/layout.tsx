@@ -35,7 +35,6 @@ import { SampleTag } from '@/components/DataCenterSample'
 import { openAfterUpload } from '@/lib/planning/upload-rules'
 import { HelpPanel, NewDot, useHelp } from '@/components/HelpPanel'
 import { isSampleKey } from '@/lib/planning/sample-key'
-import { digitsFont } from '../fonts/digits'
 import type { UploadLimits } from '@/lib/upload-client'
 import type { BriefAlert } from '@/lib/analysis/project-watch'
 import { useBringUpToDate } from '@/components/useBringUpToDate'
@@ -81,12 +80,14 @@ interface AppContextType {
   can: (permission: string) => boolean
   /** Opens the upload dialog (empty states use it as their one action); without upload rights it opens Build */
   openUpload: () => void
+  /** Which AI model answers, if any (GET /api/system); null until it is known */
+  llm: LlmStatus | null
 }
 
 const AppContext = createContext<AppContextType>({
   user: null, schedules: [], selectedSchedule: null, setSelectedSchedule: () => {},
   refreshSchedules: async () => {}, metrics: null, refreshMetrics: async () => {}, metricsError: false, reportAlerts: () => {},
-  org: null, can: () => false, openUpload: () => {},
+  org: null, can: () => false, openUpload: () => {}, llm: null,
 })
 
 export const useApp = () => useContext(AppContext)
@@ -276,12 +277,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const pathname = usePathname()
   // The Master schedule entry appears once there is one: it is built from the Projects list, not from the menu.
   const [hasPrograms, setHasPrograms] = useState(false)
-  useEffect(() => {
-    const check = () => fetch('/api/programs').then(r => (r.ok ? r.json() : null)).then(d => { if (d) setHasPrograms((d.programs ?? []).length > 0) }).catch(() => {})
-    check()
-    window.addEventListener('runf9:programs-changed', check)
-    return () => window.removeEventListener('runf9:programs-changed', check)
-  }, [])
   const nav = NAV.filter(n => n.href !== '/dashboard/programs' || hasPrograms || pathname.startsWith('/dashboard/programs'))
 
   const [user,             setUser]             = useState<User | null>(null)
@@ -456,7 +451,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   useEffect(() => { if (user && !mfaSetupRequired) refreshSchedules() }, [user, mfaSetupRequired, refreshSchedules])
-  useEffect(() => { if (user && !mfaSetupRequired) fetch('/api/system').then(r => r.json()).then(d => { setLlm(d.llm || null); setUploadLimits(d.scheduleUpload ?? null) }).catch(() => {}) }, [user])
+  useEffect(() => {
+    if (!user || mfaSetupRequired) return
+    const check = () => { fetch('/api/system').then(r => r.json()).then(d => { setLlm(d.llm || null); setUploadLimits(d.scheduleUpload ?? null) }).catch(() => {}) }
+    check()
+    // An admin saved the organization's policies, which can turn AI on or off.
+    window.addEventListener('runf9:policies-changed', check)
+    return () => window.removeEventListener('runf9:policies-changed', check)
+  }, [user, mfaSetupRequired])
+  useEffect(() => {
+    if (!user || mfaSetupRequired) return
+    const check = () => { fetch('/api/programs').then(r => (r.ok ? r.json() : null)).then(d => { if (d) setHasPrograms((d.programs ?? []).length > 0) }).catch(() => {}) }
+    check()
+    window.addEventListener('runf9:programs-changed', check)
+    return () => window.removeEventListener('runf9:programs-changed', check)
+  }, [user, mfaSetupRequired])
   useEffect(() => { if (selectedSchedule) refreshMetrics() }, [selectedSchedule, refreshMetrics])
 
   /* ── Upload ── */
@@ -517,23 +526,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const sourceLabel = (t: string) => ({ p6_xer: 'P6', p6_xml: 'P6 XML', ms_xml: 'MS Project', pdf: 'PDF', excel: 'Excel', csv: 'CSV', word: 'Word', powerpoint: 'PowerPoint', generated: 'Built in RunF9' } as Record<string, string>)[t] || t
 
   return (
-    <AppContext.Provider value={{ user, schedules, selectedSchedule, setSelectedSchedule, refreshSchedules, metrics, refreshMetrics, metricsError, reportAlerts, org, can, openUpload: can('schedule.write') ? openUploadHere : () => router.push('/dashboard/plan') }}>
+    <AppContext.Provider value={{ user, schedules, selectedSchedule, setSelectedSchedule, refreshSchedules, metrics, refreshMetrics, metricsError, reportAlerts, org, can, llm, openUpload: can('schedule.write') ? openUploadHere : () => router.push('/dashboard/plan') }}>
       <Suspense fallback={null}><ScheduleDeepLink schedules={schedules} loaded={schedulesLoaded} select={setSelectedSchedule} onMissing={setLinkMissing} /></Suspense>
-      {/*
-       * LAYOUT STRATEGY
-       * ─────────────────────────────────────────────────────────
-       * Mobile  (< md): sticky top header + bottom tab bar
-       *   - Top bar: logo + schedule pill + upload button
-       *   - Bottom bar: 4 tabs with icons + labels
-       *   - Content fills viewport between the two bars
-       *
-       * Desktop (≥ md): sticky top header with tabs inline
-       *   - Single header: logo | schedule pill | upload | avatar
-       *   - Tab row beneath (horizontal, text+icon)
-       *   - Content area is full-width scrollable
-       * ─────────────────────────────────────────────────────────
-       */}
-      <div className={`${digitsFont.variable} font-sans min-h-screen bg-warm-50 md:flex ${fillScreen ? '[@media(min-height:640px)]:min-h-0' : ''}`}>
+      {/* Phones: a top bar (inside a project, the project's own header with its tabs) and a bottom bar.
+          From md up: a sidebar with the firm's pages and the open project's pages, and a thin bar that says where you are. */}
+      <div className={`font-sans min-h-screen bg-warm-50 md:flex ${fillScreen ? '[@media(min-height:640px)]:min-h-0' : ''}`}>
         <a href="#main" className="skip-link">Skip to content</a>
 
         {/* ── Sidebar (desktop) ─────────────────────────────── */}
@@ -560,12 +557,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   {sidebarOpen && n.href === '/dashboard' && recent.length > 0 && !(inProject && selectedSchedule) && (
                     <ul aria-label="Recent projects" className="mt-1 mb-2 ml-[38px] flex flex-col">
                       {recent.map(s => {
-                        const here = inProject && selectedSchedule?.id === s.id
                         const by = toldApartBy(s, recent)
                         return (
                           <li key={s.id}>
-                            <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)} aria-current={here ? 'page' : undefined}
-                              className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>
+                            <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)}
+                              className="block truncate py-1.5 text-body text-warm-600 transition-colors hover:text-ink">
                               {s.name}{(by.projectCode || by.dataDate) && <span className="block truncate text-caption font-normal text-warm-600">{by.projectCode && <><span className="sr-only">Project ID </span>{by.projectCode}</>}{by.projectCode && by.dataDate && ' · '}{by.dataDate && `data date ${fmtDate(by.dataDate)}`}</span>}</Link>
                           </li>
                         )
@@ -701,8 +697,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     {/* On a phone the breadcrumb is dropped to save height: switching project, uploading and deleting are in this menu. */}
                     {(() => {
                       const owns = can('schedule.write') && selectedSchedule.sourceType !== 'generated'
-                      const addRecord = () => router.push(`/dashboard/documents?schedule=${selectedSchedule.id}&add=1`)
-                      // Already on the Site page, the address would not change: ask the page itself to open a capture.
+                      // Already on the page that adds it, the address alone would not open anything: ask the page itself.
+                      const addRecord = () => (pathname === '/dashboard/documents' ? window.dispatchEvent(new Event('runf9:add-record')) : router.push(`/dashboard/documents?schedule=${selectedSchedule.id}&add=1`))
                       const addCapture = () => (pathname === '/dashboard/site' ? window.dispatchEvent(new Event('runf9:new-capture')) : router.push(`/dashboard/site?schedule=${selectedSchedule.id}&new=1`))
                       const captureOn = siteCaptureEnabled() && can('site.capture')
                       return (

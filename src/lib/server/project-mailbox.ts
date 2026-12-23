@@ -134,7 +134,7 @@ export interface SyncResult { received: number; duplicates: number; skipped: num
 
 /**
  * Copies the folder's new messages into the project (one batch). Never throws: the outcome is in
- * `status`, which is also stored on the mailbox for the Documents tab.
+ * `status`, which is also stored on the mailbox for the Project records page.
  */
 export async function syncMailbox(orgId: string, id: string, env: Env = process.env): Promise<SyncResult> {
   await initSchema()

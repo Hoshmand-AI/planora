@@ -12,9 +12,9 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { rememberPlace } from '@/lib/last-place'
 import { ArrowDown, ArrowUp, Download, Loader2, Plus, Printer, Trash2, X } from 'lucide-react'
-import { digitsFont } from '@/app/fonts/digits'
 import { EmptyState } from '@/components/EmptyState'
-import { Alert, Button, Field, Hint, Section, buttonClass, inputClass, postJson } from '@/components/ui'
+import { useDownload } from '@/components/ExportMenu'
+import { Alert, Button, Field, Hint, Section, inputClass, postJson } from '@/components/ui'
 import { fmtDate } from '@/lib/format'
 import { nameWithId } from '@/lib/project-id'
 import {
@@ -89,6 +89,7 @@ export function MasterSchedule() {
   const [tab, setTab] = useState<TabId>('milestones')
   const [sector, setSector] = useState('')
   const [cell, setCell] = useState<{ row: MasterRow; index: number } | null>(null)
+  const download = useDownload()
 
   const loadList = useCallback(async () => {
     const res = await fetch('/api/programs').catch(() => null)
@@ -160,7 +161,7 @@ export function MasterSchedule() {
             </label>
           )}
           {view && tab !== 'setup' && <>
-            {!marked && <a href={`/api/programs/${view.program.id}/export?report=${report}`} className={buttonClass.secondary}><Download size={15} aria-hidden="true" />Download (CSV)</a>}
+            {!marked && <Button variant="secondary" disabled={!!download.busy} onClick={() => download.save('csv', `/api/programs/${view.program.id}/export?report=${report}`)}><Download size={15} aria-hidden="true" />{download.busy ? 'Preparing…' : 'Download (CSV)'}</Button>}
             <Button variant="secondary" onClick={() => window.print()}><Printer size={15} aria-hidden="true" />Print</Button>
           </>}
         </div>
@@ -169,6 +170,7 @@ export function MasterSchedule() {
       {marked && tab !== 'setup' && <Alert tone="warning">This master schedule holds a project marked {view?.marking === 'cui' ? 'CUI' : 'classified'}. It is not offered as CSV, which cannot carry the marking. Mark a printed copy.</Alert>}
       {view?.updating?.length ? <Alert tone="info">RunF9 is reading {view.updating.length === 1 ? view.updating[0] : `${view.updating.length} projects`} again with the current version. Their dates are left out here until that is done, usually within a minute.</Alert> : null}
       {error ? <Alert tone="error">{error}</Alert> : null}
+      {download.error ? <Alert tone="error">{download.error}</Alert> : null}
       {notice ? <Alert tone="success">{notice}</Alert> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -604,7 +606,7 @@ function CellDialog({ view, row, index, onClose, onSaved }: { view: View; row: M
   }
 
   return createPortal(
-    <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start`} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-labelledby="cell-h" className="relative w-full max-w-2xl rounded-2xl bg-warm-50 border border-warm-200 p-5 md:p-6 space-y-4 shadow-[0_24px_60px_-20px_rgb(29_33_37/0.45)]">
         <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className="absolute right-3 top-3 inline-flex items-center justify-center w-10 h-10 rounded-lg text-ink hover:bg-warm-200"><X size={18} aria-hidden="true" /></button>
         <div className="pr-10">

@@ -25,8 +25,8 @@ export const GET = api({ permission: 'org.manage' }, async (req, { auth }) => {
   // The same redirect address also finishes a project mailbox sign-in (its own cookie says so).
   const mailCookie = req.cookies.get(MAIL_OAUTH_COOKIE)?.value
   if (mailCookie) {
-    const done = (q: string) => {
-      const res = NextResponse.redirect(new URL(`/dashboard/documents?${q}`, appOrigin(req)), 303)
+    const done = (q: string, scheduleId?: string) => {
+      const res = NextResponse.redirect(new URL(`/dashboard/documents?${q}${scheduleId ? `&schedule=${encodeURIComponent(scheduleId)}` : ''}`, appOrigin(req)), 303)
       res.cookies.set(MAIL_OAUTH_COOKIE, '', { path: '/api/storage/oauth', maxAge: 0 })
       return res
     }
@@ -34,8 +34,10 @@ export const GET = api({ permission: 'org.manage' }, async (req, { auth }) => {
     try { m = JSON.parse(decrypt(mailCookie)) } catch { m = null }
     // A mailbox sign-in is recognized by its state; anything else falls through to the storage sign-in.
     if (m && url.searchParams.get('state') === m.state) {
+      // Back to the project it was started from, but only for the person who started it: anyone else may not have that project.
+      const own = m.orgId === auth.orgId && m.userId === auth.userId
       try {
-        if (m.orgId !== auth.orgId || m.userId !== auth.userId || m.exp < Date.now()) throw new ApiError(400, 'The sign-in expired or was started by someone else. Start again.')
+        if (!own || m.exp < Date.now()) throw new ApiError(400, 'The sign-in expired or was started by someone else. Start again.')
         const providerError = url.searchParams.get('error')
         if (providerError) throw new ApiError(400, providerError === 'access_denied' ? 'The sign-in was cancelled or permission was not granted.' : `The sign-in failed (${providerError.slice(0, 60)}).`)
         const code = url.searchParams.get('code')
@@ -46,13 +48,13 @@ export const GET = api({ permission: 'org.manage' }, async (req, { auth }) => {
         if ('error' in created) throw new ApiError(409, created.error)
         await audit({ action: 'mailbox.connected', targetType: 'schedule', targetId: m.scheduleId, detail: { mailboxId: created.id, mailbox: box.address, folder: box.folderName } })
         await syncMailbox(auth.orgId, created.id)
-        return done(`mailbox=connected&folder=${encodeURIComponent(box.folderName)}`)
+        return done(`mailbox=connected&folder=${encodeURIComponent(box.folderName)}`, m.scheduleId)
       } catch (err) {
         const known = err instanceof ApiError || err instanceof StorageError || err instanceof MailboxError
         if (!known) log('error', 'mailbox sign-in failed', { error: (err as Error).message })
         const message = known ? (err as Error).message : 'The sign-in failed. Try again.'
         await auditQuietly({ action: 'mailbox.connect_failed', detail: { reason: message } })
-        return done(`mailbox_error=${encodeURIComponent(message)}`)
+        return done(`mailbox_error=${encodeURIComponent(message)}`, own ? m.scheduleId : undefined)
       }
     }
   }

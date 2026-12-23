@@ -6,7 +6,7 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { Disclosure } from './Disclosure'
-import { ExportFormats } from './ExportMenu'
+import { ExportFormats, useDownload } from './ExportMenu'
 import { MarkingSelect } from './MarkingSelect'
 import { FloatPaths } from './FloatPaths'
 import { FinishDistribution } from './FinishDistribution'
@@ -81,6 +81,7 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
   }
   const [sra, setSra] = useState<Sra | null>(null)
   const [sraErr, setSraErr] = useState('')
+  const download = useDownload()
   const [busy, setBusy] = useState(false)
   // Which network the tools below use: the schedule as submitted (default) or the what-if scenario.
   const [basis, setBasis] = useState<'submitted' | 'scenario'>('submitted')
@@ -188,9 +189,10 @@ export function ScheduleTools({ scheduleId, progressMode, inHistory, onChanged, 
         {!cmp ? <p className="text-body text-warm-600">{cmpMsg || 'Loading…'}</p> : (
           <div className="space-y-4 text-body text-warm-700">
             <p className="text-warm-600">Against {cmp.before.version}{cmp.before.dataDate ? ` (data date ${fmtDate(cmp.before.dataDate)})` : ''}:{' '}
-              {csv && <><a className="underline text-ink" href={`/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'csv' }).toString()}`}>Download differences (CSV)</a>{' · '}</>}
-              <a className="underline text-ink" href={`/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'xlsx' }).toString()}`}>Excel, sheet per change type</a>{' · '}
-              <a className="underline text-ink" href={`/api/schedules/windows?${new URLSearchParams({ id: scheduleId, ...bq, format: 'xlsx' }).toString()}`}>Windows analysis (Excel)</a></p>
+              {csv && <><button type="button" data-compact disabled={!!download.busy} className="underline text-ink disabled:text-warm-600" onClick={() => download.save('csv', `/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'csv' })}`)}>Download differences (CSV)</button>{' · '}</>}
+              <button type="button" data-compact disabled={!!download.busy} className="underline text-ink disabled:text-warm-600" onClick={() => download.save('xlsx', `/api/schedules/compare?${new URLSearchParams({ id: scheduleId, ...(base ? { base } : {}), ...bq, format: 'xlsx' })}`)}>Excel, sheet per change type</button>{' · '}
+              <button type="button" data-compact disabled={!!download.busy} className="underline text-ink disabled:text-warm-600" onClick={() => download.save('windows', `/api/schedules/windows?${new URLSearchParams({ id: scheduleId, ...bq, format: 'xlsx' })}`)}>Windows analysis (Excel)</button></p>
+            {download.error && <p role="alert" className="text-status-at-risk">{download.error}</p>}
             <ul className="list-disc pl-5 space-y-1">{cmp.summary.map((s, i) => <li key={i}>{s}</li>)}</ul>
             {cmp.floatErosion.length > 0 && (
               <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Largest float erosion (work days)"><table className="w-full text-body [&_th]:text-caption"><caption className="text-left font-semibold text-ink mb-1">Largest float erosion (work days)</caption>

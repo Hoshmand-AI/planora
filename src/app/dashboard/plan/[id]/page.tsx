@@ -14,6 +14,7 @@ import { FinishDistribution } from '@/components/FinishDistribution'
 import type { RiskCurve } from '@/lib/planning/risk-curve'
 import { RecoveryPanel } from '@/components/plan/RecoveryPanel'
 import { MoreMenu } from '@/components/MoreMenu'
+import { useDownload } from '@/components/ExportMenu'
 import { phaseLabelsFor } from '@/lib/export/wbs'
 import { PHASES } from '@/lib/planning/types'
 import type {
@@ -114,7 +115,7 @@ function Plan() {
   const stickyRef = useRef<HTMLDivElement>(null)
   const [stickyTop, setStickyTop] = useState(0)
   useEffect(() => {
-    // Sit directly under the app's navigation bar, whatever its height on this screen size.
+    // On a phone this header scrolls away, and what is above a section is the app's own top bar.
     const measure = () => setStickyTop(document.querySelector('header')?.getBoundingClientRect().height ?? 0)
     measure()
     window.addEventListener('resize', measure)
@@ -225,7 +226,7 @@ function Plan() {
       // Make the published schedule the open project, so Overview and the other tabs work at once.
       await refreshSchedules().catch(() => {})
       if (data.schedule) { setSelectedSchedule(data.schedule as never); setPublishedId(String((data.schedule as { id: string }).id)) }
-      setNotice(`Published. Overview, Quality, Schedule and Ask AI now work on this schedule; it is also the baseline for progress updates.${data.marking ? ` ${(data.marking as { note: string }).note}` : ''}`)
+      setNotice(`Published. Overview, Health, the Gantt chart and Ask now work on this schedule; it is also the baseline for progress updates.${data.marking ? ` ${(data.marking as { note: string }).note}` : ''}`)
     }
   }
   const suggest = async () => {
@@ -319,8 +320,8 @@ function Plan() {
 
   return (
     <div className="px-4 md:px-6 pb-8">
-      {/* Frozen summary: what this plan is, where it stands, and the tabs — stays visible while scrolling (on wider screens) */}
-      <div ref={stickyRef} style={{ ["--sticky-top" as string]: `${stickyTop}px` }} className="relative md:sticky md:top-[var(--sticky-top)] z-30 -mx-4 md:-mx-6 px-4 md:px-6 pt-4 pb-3 bg-white/95 backdrop-blur border-b border-warm-200 mb-5">
+      {/* Frozen summary: what this plan is, where it stands, and the tabs — stays visible while scrolling (on wider screens), under the app's 48px bar */}
+      <div ref={stickyRef} className="relative md:sticky md:top-12 z-30 -mx-4 md:-mx-6 px-4 md:px-6 pt-4 pb-3 bg-white/95 backdrop-blur border-b border-warm-200 mb-5">
         <Link href="/dashboard" className="md:hidden inline-flex items-center gap-1 text-body text-warm-500 hover:text-ink"><ArrowLeft size={12} aria-hidden /> Projects</Link>
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-x-4 gap-y-2 mt-0.5">
           <h1 className="page-title min-w-0 truncate" title={plan.name}>{plan.name}</h1>
@@ -449,10 +450,12 @@ function Sources({ sources }: { sources: SourceRef[] }) {
 
 function ExportMenu({ id, primary = false }: { id: string; primary?: boolean }) {
   const [open, setOpen] = useState(false)
+  const { busy, error, save } = useDownload()
+  // The menu stays open while the file is made, and when it could not be made: the reason is shown in it.
   const item = (format: string, label: string, sub: string) => (
-    <a key={format} href={`/api/plans/${id}/export?format=${format}`} onClick={() => setOpen(false)} className="block px-3 py-2 hover:bg-warm-100">
-      <div className="text-ink">{label}</div><div className="text-caption text-warm-400">{sub}</div>
-    </a>
+    <button key={format} type="button" disabled={!!busy} onClick={async () => { if (await save(format, `/api/plans/${id}/export?format=${format}`)) setOpen(false) }} className="block w-full px-3 py-2 text-left hover:bg-warm-100">
+      <span className="flex items-center gap-2 text-ink">{label}{busy === format && <Loader2 size={13} className="animate-spin" aria-hidden />}</span><span className="block text-caption text-warm-400">{sub}</span>
+    </button>
   )
   const group = (title: string) => <div className="px-3 pt-2 pb-1 text-caption font-semibold text-warm-400">{title}</div>
   return (
@@ -465,6 +468,7 @@ function ExportMenu({ id, primary = false }: { id: string; primary?: boolean }) 
       {open && <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />}
       {open && (
         <div className="rise-in absolute left-0 md:left-auto md:right-0 mt-1 w-[min(calc(100vw-2rem),20rem)] bg-white border border-warm-200 rounded-2xl shadow-[0_12px_40px_-12px_rgba(29,33,37,0.25)] z-20 py-1.5 text-body overflow-hidden">
+          {error && <p role="alert" className="px-3 py-2 text-status-at-risk">{error}</p>}
           {group('Scheduling software')}
           {item('xer', 'Primavera P6 (.xer)', 'Native P6 file: WBS, calendars, logic, constraints')}
           {item('xml', 'MS Project (.xml)', 'Opens in MS Project; P6 can import it too')}
@@ -1006,7 +1010,7 @@ type SraState = 'idle' | 'running' | 'error' | 'locked'
 function RiskPanel({ r, state, onRun: run }: { r: Sra | null; state: SraState; onRun: () => void }) {
   const pct = (x: number) => `${Math.round(x * 100)}%`
   return (
-    <Disclosure title="Schedule risk analysis (Monte Carlo)" meta={r?.required ? `${pct(r.required.probability)} chance of ${fmtDate(r.required.date)}` : r ? `P80 ${fmtDate(r.percentiles.p80)}` : state === 'running' ? 'running…' : state === 'locked' ? 'Pro and Enterprise' : 'not run yet'}>
+    <Disclosure title="Schedule risk analysis (Monte Carlo)" meta={r?.required ? `${pct(r.required.probability)} chance of ${fmtDate(r.required.date)}` : r ? `P80 ${fmtDate(r.percentiles.p80)}` : state === 'running' ? 'running…' : state === 'locked' ? 'not in your license' : 'not run yet'}>
       {state !== 'locked' && <button onClick={run} disabled={state === 'running'} className="pressable mb-3 flex items-center gap-1.5 rounded-lg border border-warm-300 bg-white hover:bg-warm-100 text-ink px-3.5 py-1.5 text-body font-medium">
         {state === 'running' && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}{r ? 'Run again' : 'Run simulation'}
       </button>}

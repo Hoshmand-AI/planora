@@ -17,12 +17,12 @@ const SUGGESTED = [
 ]
 
 export default function AskPage() {
-  const { selectedSchedule, openUpload, can } = useApp()
+  const { selectedSchedule, openUpload, can, llm } = useApp()
   const canAsk = can('ai.use')
   const [messages, setMessages] = useState<Message[]>([])
   const [input,    setInput]    = useState('')
   const [loading,  setLoading]  = useState(false)
-  // "Use project documents": answers cite the project's contracts and specifications (Documents tab).
+  // "Use project documents": answers cite the project's contracts and specifications (the Project records page).
   const [useDocs,  setUseDocs]  = useState(false)
   const [withUnreviewed, setWithUnreviewed] = useState(false)
   const docsId = useId()
@@ -39,8 +39,7 @@ export default function AskPage() {
     if (sp.get('unreviewed') === '1') setWithUnreviewed(true)
   }, [])
   // Without an AI model, answers are a readout of the schedule facts: say so before anyone asks.
-  const [aiOff, setAiOff] = useState(false)
-  useEffect(() => { fetch('/api/system').then(r => r.json()).then(d => setAiOff(d.llm?.mode === 'offline')).catch(() => {}) }, [])
+  const aiOff = llm?.mode === 'offline'
 
   const scheduleId = selectedSchedule?.id ?? null
   useEffect(() => {

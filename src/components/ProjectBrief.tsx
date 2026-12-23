@@ -51,7 +51,7 @@ const btnPrimary = buttonClass.primary
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
 export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the page saved something the brief is calculated from */ refresh?: number; /** The deadline position, for the finish answer above: undefined while loading, null when it could not be loaded */ onHeadline?: (h: DailyBrief['headline'] | null | undefined) => void }) {
-  const { selectedSchedule, can, openUpload, refreshMetrics, refreshSchedules, reportAlerts } = useApp()
+  const { selectedSchedule, can, openUpload, refreshMetrics, refreshSchedules, reportAlerts, llm } = useApp()
   const sid = selectedSchedule?.id
   const [data, setData] = useState<BriefData | null>(null)
   const [items, setItems] = useState<RegisterItem[]>([])
@@ -66,13 +66,12 @@ export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the
   const [copied, setCopied] = useState(false)
   const [mailed, setMailed] = useState('')
   const [busy, setBusy] = useState('')
-  // Detail cards start folded, except the ones with work to do today; a person's own choice wins after that.
+  // Detail cards start folded; a person opens the ones to read.
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({})
   // The what-if answer last brought into view (so it is scrolled to once, when it arrives).
   const shownWhatIf = useRef('')
   // Without an AI model, a clause cannot be explained: the button says so instead of returning a readout.
-  const [aiOff, setAiOff] = useState(false)
-  useEffect(() => { fetch('/api/system').then(r => r.json()).then(d => setAiOff(d.llm?.mode === 'offline')).catch(() => {}) }, [])
+  const aiOff = llm?.mode === 'offline'
   const canWrite = can('schedule.write')
 
   // Only the newest request may land: a slow answer for one project must never show under another.
@@ -133,9 +132,8 @@ export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the
   const b = data.brief
   const openItems = items.filter(i => i.status === 'open')
   // Every card starts folded with its count showing; "Details" in the attention list opens the one behind an item.
-  const defaultOpen: Record<string, boolean> = {}
-  const isOpen = (id: string) => openCards[id] ?? !!defaultOpen[id]
-  const toggle = (id: string) => setOpenCards(o => ({ ...o, [id]: !(o[id] ?? !!defaultOpen[id]) }))
+  const isOpen = (id: string) => !!openCards[id]
+  const toggle = (id: string) => setOpenCards(o => ({ ...o, [id]: !o[id] }))
   // From the attention list: open the card behind an item and bring it into view.
   const show = (id: string) => {
     setTab(CARD_TAB[id] ?? 'pm')
@@ -364,7 +362,7 @@ export function ProjectBrief({ onHeadline, refresh = 0 }: { /** Changes when the
           {b.missing.looseEnds > 0 && <p className="text-body text-warm-700">{b.missing.looseEnds} open activit{b.missing.looseEnds === 1 ? 'y has' : 'ies have'} no predecessor or no successor, so a delay there cannot reach the finish date.</p>}
           {b.missing.proposals.length > 0 && <ul className="space-y-1.5">{b.missing.proposals.map((p, i) => <li key={i} className="text-body text-warm-700"><span className="font-medium text-ink">{p.text}</span><span className="block text-caption text-warm-600">{p.reason}</span></li>)}</ul>}
           {b.missing.scope.length === 0 && b.missing.looseEnds === 0 && <p className="text-body text-warm-600">Nothing obvious is missing.</p>}
-          <Link href={`/dashboard/quality?schedule=${encodeURIComponent(sid!)}&tab=fix`} className="text-body font-medium text-accent-600 hover:underline">Review and add the links in Quality</Link>
+          <Link href={`/dashboard/quality?schedule=${encodeURIComponent(sid!)}&tab=fix`} className="text-body font-medium text-accent-600 hover:underline">Review and add the links in Health</Link>
         </Card>}
           {has.logic && <Card id="logic" open={isOpen('logic')} onToggle={() => toggle('logic')} meta={count(b.logicTotal?.links ?? b.logic.length, 'link')} icon={<GitBranch size={15} />} title="Links to double-check" sub="Links that run against the usual order of work. Many are right for the job; look at the ones that are not.">
           <ul className="space-y-1.5">{b.logic.map((p, i) => <li key={i} className="text-body text-warm-700"><span className="font-medium text-ink">{p.text}</span><span className="block text-caption text-warm-600">{p.reason}</span></li>)}</ul>

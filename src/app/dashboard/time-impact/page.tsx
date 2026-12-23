@@ -7,6 +7,7 @@
 
 import { MoreMenu } from '@/components/MoreMenu'
 import { ReportDownloads } from '@/components/ReportDownloads'
+import { useDownload } from '@/components/ExportMenu'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Disclosure } from '@/components/Disclosure'
@@ -38,11 +39,10 @@ const secondary = buttonClass.secondary
 const signed = (n: number | null | undefined) => (n == null ? '—' : n > 0 ? `+${n}` : String(n))
 
 export default function TimeImpactPage() {
-  const { selectedSchedule, can, openUpload } = useApp()
+  const { selectedSchedule, can, openUpload, llm } = useApp()
   const [data, setData] = useState<Overview | null>(null)
   const [err, setErr] = useState('')
-  const [aiOff, setAiOff] = useState(false)
-  useEffect(() => { fetch('/api/system').then(r => r.json()).then(d => setAiOff(d.llm?.mode === 'offline')).catch(() => {}) }, [])
+  const aiOff = llm?.mode === 'offline'
   const [selected, setSelected] = useState<string | null>(null)
   const [newTitle, setNewTitle] = useState('')
   const [busy, setBusy] = useState(false)
@@ -259,9 +259,8 @@ function EventPanel({ scheduleId, event, overview, canWrite, canAi, onChanged }:
   }
   const remove = async () => {
     if (!confirm('Delete this draft delay event?')) return
-    const r = await fetch(base, { method: 'DELETE' })
-    const d = await r.json().catch(() => ({}))
-    if (!r.ok) setMsg({ tone: 'error', text: d.error || 'Not deleted.' }); else await onChanged()
+    const r = await postJson(base, {}, 'DELETE')
+    if (!r.ok) setMsg({ tone: 'error', text: r.data.error || 'Not deleted.' }); else await onChanged()
   }
 
   const fragCodes = acts.map(a => a.code).filter(Boolean)
@@ -420,6 +419,7 @@ function RunResult({ base, run, canAi }: { base: string; run: TiaRun; canAi: boo
   const r = run.result
   const [ai, setAi] = useState<{ text: string; source: string; note: string | null; content: string; seal: string } | null>(null)
   const [aiBusy, setAiBusy] = useState(false)
+  const { busy: saving, error: saveError, save } = useDownload()
   useEffect(() => { setAi(null) }, [run.id])
   const cm = r.milestones.find(m => m.kind === 'contract')
   const others = useMemo(() => r.milestones.filter(m => m.kind !== 'contract'), [r.milestones])
@@ -442,12 +442,13 @@ function RunResult({ base, run, canAi }: { base: string; run: TiaRun; canAi: boo
       <ul className="list-disc pl-5 space-y-1">{r.findings.map((f, i) => <li key={i}>{f}</li>)}</ul>
 
       <div className="flex flex-wrap gap-2">
-        <a className={secondary} href={`${base}?format=pdf`}>Download PDF</a>
-        <a className={secondary} href={`${base}?format=docx`}>Word</a>
-        <a className={secondary} href={`${base}?format=xlsx`}>Excel</a>
-        <MoreMenu label="More formats" trigger="More formats" items={[{ label: 'Markdown (.md)', onSelect: () => { window.location.href = `${base}?format=md` } }]} />
+        {[['pdf', 'Download PDF'], ['docx', 'Word'], ['xlsx', 'Excel']].map(([f, label]) => (
+          <button key={f} type="button" className={secondary} disabled={!!saving} onClick={() => save(f, `${base}?format=${f}`)}>{saving === f && <Loader2 size={13} className="animate-spin" aria-hidden />}{label}</button>
+        ))}
+        <MoreMenu label="More formats" trigger="More formats" items={[{ label: 'Markdown (.md)', onSelect: () => { void save('md', `${base}?format=md`) } }]} />
         {canAi && <button type="button" className={secondary} onClick={askAi} disabled={aiBusy}>{aiBusy ? 'Writing…' : 'AI narrative'}</button>}
       </div>
+      {saveError && <Alert tone="error">{saveError}</Alert>}
       {ai && (
         <div className="bg-warm-50 border border-warm-200 rounded-lg p-4 space-y-2" role="status">
           <p className="text-caption text-warm-700 font-semibold">{ai.source === 'ai' ? 'AI-written explanation of the computed results (the tables govern)' : ai.source === 'template' ? 'Template narrative (no AI model)' : 'Narrative'}</p>

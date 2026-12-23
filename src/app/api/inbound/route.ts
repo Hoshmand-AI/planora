@@ -87,7 +87,7 @@ export const POST = publicApi(async req => {
     throw new ApiError(415, 'Send message/rfc822 (a raw email), text/vtt, application/x-subrip, text/plain or application/json.', 'unsupported_media_type')
   }
   // A message that carries CUI or classification markings is not taken through an inbox (as for a marked project).
-  if (hasControlMarkings(decodeText(content)) || hasControlMarkings(title)) throw new ApiError(409, 'This message carries CUI or classification markings. Add it by hand on the Documents tab of a project marked for it.', 'classification')
+  if (hasControlMarkings(decodeText(content)) || hasControlMarkings(title)) throw new ApiError(409, 'This message carries CUI or classification markings. Add it by hand under Project records of a project marked for it.', 'classification')
   // The title is written into what a model reads; a subject that reads like instructions to an AI is not kept.
   if (title && detectInjection(title).length) title = ''
   title = title || `${LABEL[docType]} received ${fmtDate(new Date().toISOString().slice(0, 10))}`

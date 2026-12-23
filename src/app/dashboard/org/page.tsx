@@ -11,6 +11,7 @@ import { EnterpriseIdentity } from '@/components/EnterpriseIdentity'
 import { Workspaces } from '@/components/Workspaces'
 import { Disclosure } from '@/components/Disclosure'
 import { fmtDay, fmtDates, fmtDateTime } from '@/lib/format'
+import { actionLabel, AUDIT_FILTERS } from '@/lib/audit-labels'
 
 interface Member { id: string; name: string; email: string; role: string; createdAt: string; mfaEnabled?: boolean; lockedUntil?: string | null }
 interface Invitation { id: string; email: string; role: string; expiresAt: string; createdAt: string }
@@ -35,25 +36,8 @@ interface OrgData {
 }
 interface AuditEvent { seq: number; at: string; actorEmail: string | null; action: string; targetType: string | null; targetId: string | null; detail: Record<string, unknown>; ip: string | null; hash: string }
 
-const ACTION_LABELS: Record<string, string> = {
-  'auth.signin': 'Signed in', 'auth.signout': 'Signed out', 'auth.signin_failed': 'Failed sign-in', 'auth.locked': 'Account locked', 'auth.mfa_failed': 'Failed verification code',
-  'org.created': 'Organization created', 'org.settings_changed': 'Changed policies', 'org.renamed': 'Renamed organization', 'org.ownership_transferred': 'Transferred ownership',
-  'beta.plan_changed': 'Plan changed by RunF9', 'mailbox.connected': 'Connected a mailbox', 'mailbox.disconnected': 'Disconnected a mailbox', 'mailbox.synced': 'Read a mailbox', 'mailbox.connect_failed': 'Mailbox sign-in failed', 'member.invited': 'Invited a member', 'member.joined': 'Joined', 'member.role_changed': 'Changed a role', 'member.removed': 'Removed a member', 'member.invite_revoked': 'Revoked an invitation', 'member.unlocked': 'Unlocked a member',
-  'plan.created': 'Created plan', 'plan.deleted': 'Deleted plan', 'plan.answer': 'Answered', 'plan.note': 'Added a note', 'plan.generate': 'Generated schedule', 'plan.generate_fresh': 'Rebuilt schedule',
-  'plan.review': 'Reviewed', 'plan.publish': 'Published baseline', 'plan.decision': 'Quality decision', 'plan.recovery': 'Applied recovery option', 'plan.export': 'Exported', 'plan.ai_suggest': 'AI follow-up questions',
-  'schedule.upload': 'Uploaded schedule', 'schedule.upload_duplicate': 'Uploaded a duplicate file', 'schedule.delete': 'Deleted schedule', 'schedule.tag': 'Tagged schedule', 'schedule.data_question': 'Answered data question', 'schedule.activity_category': 'Corrected activity category', 'schedule.dcma_decision': 'Quality decision',
-  'account.password_changed': 'Changed password', 'account.mfa_enabled': 'Turned on 2-step', 'account.mfa_disabled': 'Turned off 2-step', 'account.sessions_revoked': 'Signed out other devices', 'account.session_revoked': 'Signed out a device',
-  'ai.request': 'AI request', 'audit.verified': 'Verified audit log', 'audit.chain_broken': 'Audit log verification FAILED', 'apikey.created': 'Created API key', 'apikey.revoked': 'Revoked API key', 'webhook.created': 'Added webhook', 'webhook.deleted': 'Removed webhook', 'webhook.enabled': 'Re-enabled webhook', 'webhook.tested': 'Sent webhook test', 'account.email_verified': 'Verified email address', 'org.quality_rules_changed': 'Changed quality rules', 'audit.exported': 'Exported audit log', 'privacy.organization_exported': 'Exported organization data', 'privacy.personal_data_exported': 'Exported personal data', 'privacy.account_deleted': 'Deleted account', 'retention.purge': 'Retention clean-up',
-  'org.sso_changed': 'Changed single sign-on', 'org.saml_changed': 'Changed SAML single sign-on', 'org.saml_tested': 'Tested SAML sign-in', 'auth.sso_failed': 'Failed single sign-on',
-  'scim.user_created': 'Provisioned a member (SCIM)', 'scim.user_updated': 'Updated a member (SCIM)', 'scim.user_deprovisioned': 'Deprovisioned a member (SCIM)', 'scim.user_reactivated': 'Reactivated a member (SCIM)', 'scim.user_deleted': 'Deleted a member (SCIM)', 'scim.token_created': 'Created SCIM token', 'scim.token_revoked': 'Revoked SCIM token',
-  'standards.run': 'Recorded a standards assessment',
-  'workspace.created': 'Created workspace', 'workspace.updated': 'Changed workspace', 'workspace.deleted': 'Deleted workspace', 'workspace.member_added': 'Added to workspace', 'workspace.member_removed': 'Removed from workspace', 'workspace.member_restriction_changed': 'Changed workspace limit', 'workspace.item_assigned': 'Moved to workspace',
-}
 // Download links come from this fixed table, never from page text.
-const AUDIT_FILTERS = ['', 'auth.', 'plan.', 'schedule.', 'member.', 'org.', 'scim.', 'workspace.', 'ai.', 'privacy.'] as const
-const AUDIT_CSV: Record<string, string> = Object.fromEntries(AUDIT_FILTERS.map(f => [f, f ? `/api/audit?format=csv&action=${f}` : '/api/audit?format=csv']))
-
-const actionLabel = (a: string) => ACTION_LABELS[a] || (a.startsWith('plan.override') ? 'Override' : a)
+const AUDIT_CSV: Record<string, string> = Object.fromEntries(AUDIT_FILTERS.map(([f]) => [f, f ? `/api/audit?format=csv&action=${f}` : '/api/audit?format=csv']))
 
 function summarize(e: AuditEvent): string {
   const d = e.detail as Record<string, unknown>
@@ -179,12 +163,15 @@ export default function OrgPage() {
         <Section title="Your organization's data" description="Download everything stored for your organization (members, plans, schedules, answers, AI history and the audit log) as one JSON file.">
           {note('data')}
           <Button variant="secondary" disabled={busy === 'data'} onClick={async () => {
-            setBusy('data')
-            const res = await fetch('/api/org', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'export_data' }) })
+            setBusy('data'); setMsg(null)
+            const res = await fetch('/api/org', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'export_data' }) }).catch(() => null)
+            const file = res?.ok ? await res.blob().catch(() => null) : null
+            const refusal = res && !res.ok ? await res.json().catch(() => ({})) : {}
             setBusy(null)
-            if (!res.ok) { setMsg({ tone: 'error', text: 'Export failed.', section: 'data' }); return }
-            const url = URL.createObjectURL(await res.blob())
+            if (!file) { setMsg({ tone: 'error', text: refusal.error || (res && !res.ok ? 'Export failed.' : 'Network error. Check your connection and try again.'), section: 'data' }); return }
+            const url = URL.createObjectURL(file)
             const a = document.createElement('a'); a.href = url; a.download = `runf9-organization-export-${new Date().toISOString().slice(0, 10)}.json`; a.click()
+            setTimeout(() => URL.revokeObjectURL(url), 10_000)
           }}><Download size={13} className="inline mr-1" aria-hidden="true" />{busy === 'data' ? 'Preparing…' : 'Export organization data'}</Button>
         </Section>
       )}
@@ -381,7 +368,7 @@ export default function OrgPage() {
             </fieldset>
             </Disclosure>
             </div>
-            <Button disabled={busy === 'settings'} onClick={async () => { const d = await act('settings', { action: 'update_settings', settings }, 'Policies saved.'); if (d) load() }}>Save policies</Button>
+            <Button disabled={busy === 'settings'} onClick={async () => { const d = await act('settings', { action: 'update_settings', settings }, 'Policies saved.'); if (d) { load(); window.dispatchEvent(new Event('runf9:policies-changed')) } }}>Save policies</Button>
           </div>
         </Section>
       )}
@@ -392,7 +379,6 @@ export default function OrgPage() {
       {manage && data.plan.sso && (
         <Section title="Single sign-on (SSO)" description="Members sign in with your identity provider (Microsoft Entra ID, Okta, Google Workspace, or any OpenID Connect provider; for SAML 2.0 see below). People with an allowed email domain are added on first sign-in with the default role.">
           {note('sso')}
-          {!data.plan.sso ? <p className="text-body text-warm-600">Single sign-on is not included in your organization's license.</p> : (
             <form className="space-y-3" onSubmit={async e => {
               e.preventDefault(); setSsoHelp(null); setBusy('sso'); setMsg(null)
               const r = await postJson('/api/org', { action: 'update_sso', sso: { ...sso, domains: sso.domains.split(/[\s,]+/).filter(Boolean) } })
@@ -419,7 +405,6 @@ export default function OrgPage() {
               <label className="flex items-start gap-3"><input type="checkbox" className="mt-1 w-4 h-4 accent-accent-500" checked={sso.enforce} onChange={e => setSso({ ...sso, enforce: e.target.checked })} /><span><span className="block text-body text-ink font-medium">Require single sign-on</span><span className="block text-caption text-warm-600">Members can no longer use a password. Owners keep password sign-in as an emergency account.</span></span></label>
               <Button type="submit" disabled={busy === 'sso'}>{busy === 'sso' ? 'Checking provider…' : 'Save single sign-on'}</Button>
             </form>
-          )}
         </Section>
       )}
 
@@ -437,8 +422,7 @@ export default function OrgPage() {
           <div className="flex flex-wrap gap-2 items-end mb-3">
             <Field label="Filter">{p => (
               <select {...p} className="bg-white border border-warm-300 rounded-lg px-3 py-1.5 min-h-[36px] text-body text-warm-700" value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
-                <option value="">All activity</option><option value="auth.">Sign-ins</option><option value="plan.">Plans</option><option value="schedule.">Schedules</option>
-                <option value="member.">Members</option><option value="org.">Organization</option><option value="scim.">Provisioning (SCIM)</option><option value="workspace.">Workspaces</option><option value="ai.">AI requests</option><option value="privacy.">Privacy</option>
+                {AUDIT_FILTERS.map(([f, label]) => <option key={f} value={f}>{label}</option>)}
               </select>
             )}</Field>
             <Button variant="secondary" disabled={busy === 'verify'} onClick={async () => {

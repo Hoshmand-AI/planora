@@ -11,6 +11,7 @@ import { fmtDate } from '@/lib/format'
 import { fmtMoney, percentTypeLabel, EVM_PRINCIPLE_NOTE } from '@/lib/analysis/evm-format'
 import type { EvmAnalysis, EvmTrendPoint } from '@/lib/analysis/evm'
 import { Disclosure } from './Disclosure'
+import { useDownload } from './ExportMenu'
 
 interface SeriesResponse { points: EvmTrendPoint[]; superseded: { id: string; version: string; dataDate: string | null }[]; notes: string[] }
 
@@ -23,6 +24,7 @@ export function EarnedValue({ scheduleId }: { scheduleId: string }) {
   const [series, setSeries] = useState<SeriesResponse | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const download = useDownload()
 
   useEffect(() => {
     let live = true
@@ -89,8 +91,9 @@ export function EarnedValue({ scheduleId }: { scheduleId: string }) {
           <h2 id="evm-h" className="text-heading font-semibold text-ink">Earned value</h2>
           <p className="text-caption text-warm-600 mt-0.5">{evm.baseline.header} · data date {fmtDate(evm.dataDate)} · budget (BAC) {$(m.bac)}</p>
         </div>
-        <a href={`/api/schedules/${scheduleId}/evm?format=xlsx`} className="text-body font-medium text-accent-600 hover:underline">Download (.xlsx)</a>
+        <button type="button" disabled={!!download.busy} onClick={() => download.save('xlsx', `/api/schedules/${scheduleId}/evm?format=xlsx`)} className="text-body font-medium text-accent-600 hover:underline">{download.busy ? 'Preparing…' : 'Download (.xlsx)'}</button>
       </div>
+      {download.error && <p role="alert" className="text-body text-status-at-risk">{download.error}</p>}
       {evm.labels.map((l, i) => <p key={i} className="border-l-2 border-status-attention pl-3 text-body text-warm-700">{l}</p>)}
 
       {/* A number and a few words each. What every figure means, in full, is under "How these figures are calculated". */}

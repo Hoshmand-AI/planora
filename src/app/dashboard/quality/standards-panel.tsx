@@ -74,11 +74,15 @@ export function StandardsPanel({ endpoint, canRecord, scheduleId = null }: { end
 
   const frameworks: Framework[] | null = choice === null ? null : choice === 'multiple' ? multi : [choice]
 
+  // Only the newest request may land: a slow answer for one framework must never show under another's name.
+  const seq = useRef(0)
   const load = useCallback(async (fws: Framework[] | null) => {
+    const mine = ++seq.current
     setLoading(true); setError('')
     const q = fws ? `?frameworks=${encodeURIComponent(fws.join(','))}` : ''
     const res = await fetch(`${endpoint}${q}`).catch(() => null)
     const d = res ? await res.json().catch(() => ({})) : {}
+    if (mine !== seq.current) return
     setLoading(false)
     if (!res) { setError('Network error. Check your connection and try again.'); return }
     if (!res.ok) { setError(d.error || 'Could not run the standards check.'); return }
@@ -103,17 +107,20 @@ export function StandardsPanel({ endpoint, canRecord, scheduleId = null }: { end
 
   const record = async () => {
     if (!frameworks?.length || recording) return
+    const mine = ++seq.current
     setStatus(''); setError(''); setRecording(true)
     const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ frameworks }) }).catch(() => null)
     const d = res ? await res.json().catch(() => ({})) : {}
     setRecording(false)
     if (!res) { setError('Network error. The assessment was not recorded.'); return }
     if (!res.ok) { setError(d.error || 'Could not record the assessment.'); return }
-    setResult(d.result); setRuns(r => [d.saved, ...r]); setStatus(`Assessment recorded (rules version ${d.saved.rulesVersion}).`)
+    if (mine === seq.current) setResult(d.result) // the picker may have moved on while it was being recorded
+    setRuns(r => [d.saved, ...r]); setStatus(`Assessment recorded (rules version ${d.saved.rulesVersion}).`)
   }
   const view = async (id: string) => {
-    const res = await fetch(`${endpoint}?run=${encodeURIComponent(id)}`)
-    const d = await res.json().catch(() => ({}))
+    const res = await fetch(`${endpoint}?run=${encodeURIComponent(id)}`).catch(() => null)
+    const d = res ? await res.json().catch(() => ({})) : {}
+    if (!res) { setError('Network error. Check your connection and try again.'); return }
     if (!res.ok) { setError(d.error || 'Could not open that run.'); return }
     setViewing(d.run)
   }

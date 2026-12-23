@@ -26,9 +26,7 @@ function reportMethod(llm: { mode: AiMode; error?: string } | null): string {
 }
 
 export default function ReportsPage() {
-  const { selectedSchedule, openUpload, can } = useApp()
-  const [llm, setLlm] = useState<{ mode: AiMode; error?: string } | null>(null)
-  useEffect(() => { fetch('/api/system').then(r => r.json()).then(d => setLlm(d.llm || null)).catch(() => {}) }, [])
+  const { selectedSchedule, openUpload, can, llm } = useApp()
   const [generating, setGenerating] = useState<string | null>(null)
   const [useDocs, setUseDocs] = useState(false)
   const [withUnreviewed, setWithUnreviewed] = useState(false)

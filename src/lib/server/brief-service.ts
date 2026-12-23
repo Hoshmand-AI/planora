@@ -112,7 +112,7 @@ export async function loadDailyBrief(scheduleId: string, orgId: string, o: Brief
       const a = byCode.get(o.whatIf.activity.trim().toLowerCase())
       const days = Math.max(1, Math.min(365, Math.round(o.whatIf.days)))
       const w = a && openTask(a) ? slip(a, days, 'Your what-if') : null
-      whatIfs.push(w ?? { title: 'Your what-if', text: `No open activity "${o.whatIf.activity.slice(0, 40)}" in this schedule; use an activity ID from the Schedule tab.`, finishBefore: null, finishAfter: null, days: null })
+      whatIfs.push(w ?? { title: 'Your what-if', text: `No open activity "${o.whatIf.activity.slice(0, 40)}" in this schedule; use an activity ID from the Gantt chart.`, finishBefore: null, finishAfter: null, days: null })
     }
     if (driver) { const w = slip(driver, 5, 'Default what-if'); if (w) whatIfs.push(w) }
     // The same activity and slip is run once: a signal already added to the register is not repeated as correspondence.

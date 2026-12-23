@@ -17,7 +17,6 @@ import { Check, Search, Star, Plus, Cloud, ChevronDown, ArrowUpDown, ArrowUp, Ar
 import { useApp } from '@/app/dashboard/layout'
 import { useUploadsUpdated } from '@/components/useBringUpToDate'
 import { fmtDate, fmtDay, fmtDates } from '@/lib/format'
-import { digitsFont } from '@/app/fonts/digits'
 import { Alert, Button, Field, inputClass, postJson } from '@/components/ui'
 import type { Portfolio as PortfolioData, PortfolioRow } from '@/lib/planning/portfolio'
 import { EmptyState } from '@/components/EmptyState'
@@ -530,7 +529,7 @@ function BuildMasterDialog({ rows, onClose, onBuilt }: { rows: PortfolioRow[]; o
     onBuilt(target)
   }
   return createPortal(
-    <div className={`${digitsFont.variable} font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start`} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="font-sans fixed inset-0 z-50 overflow-y-auto bg-navy-950/45 p-3 md:p-8 flex justify-center items-start" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-labelledby="build-h" className="relative w-full max-w-xl rounded-2xl bg-warm-50 border border-warm-200 p-5 md:p-6 space-y-4 shadow-[0_24px_60px_-20px_rgb(29_33_37/0.45)]">
         <button ref={close} type="button" onClick={onClose} aria-label="Close" className="absolute right-3 top-3 inline-flex items-center justify-center w-10 h-10 rounded-lg text-ink hover:bg-warm-200"><X size={18} aria-hidden="true" /></button>
         <div className="pr-10">
