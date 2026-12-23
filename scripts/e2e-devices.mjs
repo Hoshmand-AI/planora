@@ -162,7 +162,7 @@ for (const name of DEVICES) {
         // A cut float reads as another number: long values must be whole, whatever the ID and dates give up.
         const here = page.url(), sidP = new URL(here).searchParams.get('schedule'), long = u => u.pathname === '/api/schedules' && u.searchParams.has('id')
         await page.route(long, async r => {
-          const res = await r.fetch(), d = await res.json().catch(() => null)
+          const res = await r.fetch({ url: r.request().url().replace('&compact=1', '') }), d = await res.json().catch(() => null)
           for (const a of d?.activities ?? []) { a.activityId = `ACT-LONG-${a.activityId}`; if (!a.actualFinish) a.totalFloat = -1049.75 }
           await r.fulfill({ response: res, json: d })
         })

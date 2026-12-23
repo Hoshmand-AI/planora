@@ -302,7 +302,8 @@ describe.skipIf(!URL_)('help on Postgres', () => {
     role = 'scheduler'
     const r = await del(baseline)
     role = 'owner'
-    expect(r.warning).toBe('The 2 uploads of this project that stay are now marked CUI, because the upload you deleted carried that marking. Only an organization admin can lower it in Analysis tools, under How RunF9 schedules this file.')
+    // The marking first, then what the deleted upload was the baseline of (its own sentence, from the DELETE of a baseline).
+    expect(r.warning).toMatch(/^The 2 uploads of this project that stay are now marked CUI, because the upload you deleted carried that marking\. Only an organization admin can lower it in Analysis tools, under How RunF9 schedules this file\. Update 2 and 1 other upload of this project were measured against it\./)
     expect([await stored(one), await stored(two), await stored(other), await projectClassification(two, C)]).toEqual(['cui', 'cui', null, 'cui'])
     expect((await kept('schedule.delete', baseline)).schedules.sort()).toEqual([one, two].sort())
     // Another upload that carries it is enough: nothing to say.
