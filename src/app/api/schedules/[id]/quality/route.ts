@@ -2,11 +2,10 @@ import { NextResponse } from 'next/server'
 import { api } from '@/lib/server/api'
 import { audit } from '@/lib/server/audit'
 import { getDataQuestionResponses, getReviewState, getScheduleById, saveDataQuestionResponse } from '@/lib/db'
-import { runDcma } from '@/lib/analysis/dcma'
 import { checkInputs } from '@/lib/analysis/input-checks'
-import { analyzableFromDb, basisFrom, basisLabel, basisWarning, loadScheduleData } from '@/lib/planning/service'
+import { basisFrom, basisLabel, basisWarning, loadScheduleData } from '@/lib/planning/service'
 import { guidanceFor } from '@/lib/analysis/dcma-guidance'
-import { scheduleResourceCounts } from '@/lib/planning/resource-service'
+import { assessScheduleDcma } from '@/lib/planning/dcma-service'
 
 /** DCMA 14-point assessment + the tool's own questions about the imported data. */
 export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, async (req, { params, auth: ctx }) => {
@@ -15,11 +14,7 @@ export const GET = api<{ id: string }>({ permission: 'read', apiKey: true }, asy
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const { schedule, activities, relationships } = data
   const [responses, review] = await Promise.all([getDataQuestionResponses(schedule.id), getReviewState(schedule.id, ctx.orgId)])
-  // Resource assignments are not stored per activity; they are read from the original file (P6
-  // TASKRSRC / ResourceAssignment rows, MS Project Assignments, spreadsheet resource columns).
-  const resourceCounts = await scheduleResourceCounts(schedule, ctx.orgId, activities).catch(() => null)
-  const a = analyzableFromDb(schedule, activities, relationships, resourceCounts)
-  const dcma = runDcma(a, ctx.settings.quality)
+  const { analyzable: a, dcma } = await assessScheduleDcma({ schedule, activities, relationships }, ctx.orgId, ctx.settings.quality)
   const questions = checkInputs(a)
   const byId = new Map(responses.map(r => [r.questionId, r]))
   const guidance = dcma.checks.filter(c => c.result === 'fail' || c.result === 'warn').map(c => ({

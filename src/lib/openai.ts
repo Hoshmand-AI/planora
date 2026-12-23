@@ -3,6 +3,7 @@ import { chat, llmStatus, AiRefusalError, AiQuotaError, RestrictedDataError } fr
 import { log } from '@/lib/server/log'
 import { runDcma, type DcmaRules } from '@/lib/analysis/dcma'
 import { analyzableFromDb } from '@/lib/planning/service'
+import type { DcmaReport } from '@/lib/planning/types'
 import type { ProjectBrief } from '@/lib/analysis/brief'
 import type { ScheduleAnalysis } from '@/lib/analysis/schedule-analysis'
 import type { ScheduleComparison } from '@/lib/analysis/compare'
@@ -26,6 +27,8 @@ interface ScheduleContext {
   analysis?: ScheduleAnalysis
   /** Change since the previous upload of the same project */
   comparison?: ScheduleComparison | null
+  /** The DCMA assessment the Quality page shows (src/lib/planning/dcma-service.ts); recomputed without resource counts when absent */
+  dcma?: DcmaReport | null
   /** Evidence every report carries whether or not a model wrote it: provenance, windows, reviewer dispositions, relationship float */
   evidence?: Pick<ReportInput, 'provenance' | 'windows' | 'review' | 'linkFloat' | 'evm' | 'evmTrend'>
   /**
@@ -233,7 +236,9 @@ function findMissingSuccessors(activities: Activity[], relationships: Relationsh
 
 export async function generateReport(
   reportType: string,
-  rawContext: ScheduleContext
+  rawContext: ScheduleContext,
+  /** { model: false } writes the report by RunF9's rules without calling a model */
+  opts: { model?: boolean } = {},
 ): Promise<string> {
   const context = screenScheduleText(rawContext)
   const { schedule, activities, relationships } = context
@@ -282,7 +287,7 @@ Use formal, professional language suitable for presentation to project executive
   }
   
   const prompt = prompts[reportType] || prompts.executive_summary
-  const dcma = runDcma(analyzableFromDb(schedule, activities, relationships), context.rules)
+  const dcma = context.dcma ?? runDcma(analyzableFromDb(schedule, activities, relationships), context.rules)
   const dcmaText = `DCMA 14-POINT RESULTS (computed, authoritative — do not recompute): ${dcma.passed}/${dcma.applicable} applicable checks pass, score ${dcma.score}.\n` +
     dcma.checks.map(c => `#${c.id} ${c.name}: ${c.metric} (threshold ${c.threshold}) ${c.result.toUpperCase()}${c.offenders.length ? ' — e.g. ' + c.offenders.slice(0, 5).join(', ') : ''}`).join('\n')
   
@@ -305,7 +310,7 @@ ${activities.filter(a => a.isCritical).slice(0, 20).map(a => `- ${a.activityId}:
   try {
     const system = `You are a senior construction scheduling consultant generating a formal report. Write in professional, formal language. Use proper section numbering. Include specific data from the schedule. This report should be suitable for presentation to project executives and could be used in contractual or claims contexts.\n\nSCHEDULE DATA:\n${contextStr}`
     const g = context.grounding
-    const report = await chat(g ? [
+    const report = opts.model === false ? null : await chat(g ? [
       { role: 'system', content: `${system}\n\n${g.system}` },
       { role: 'user', content: g.data },
       { role: 'user', content: `${prompt}\nWhere the project document passages above set requirements (contract time, milestones, update and schedule-quality requirements), compare the schedule against them and cite each passage you rely on.` },

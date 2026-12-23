@@ -153,7 +153,7 @@ export interface EvmInput {
   /** The designated baseline's budget per activity code; null when the baseline carries none */
   baselineBudget: { byCode: Record<string, number>; basis: string } | null
   /** The previous update of the series (not superseded), for the between-update checks */
-  prior?: { version: string; dataDate: string | null; bac: number | null; baselineHeader: string; baselineBudgetByCode: Record<string, number> } | null
+  prior?: { version: string; dataDate: string | null; bac: number | null; baselineHeader: string; /** Which baseline it was (source and upload), so new wording for the same one is not a re-designation */ baselineSource?: string | null; baselineBudgetByCode: Record<string, number> } | null
 }
 
 const round = (n: number, p = 2) => Math.round(n * 10 ** p) / 10 ** p
@@ -433,6 +433,12 @@ export function computeEvm(input: EvmInput): EvmAnalysis {
   }
 }
 
+/** Whether another baseline is measured against than before. A file's own baseline dates stay the same designation whatever they are called. */
+function baselineRedesignated(prior: NonNullable<EvmInput['prior']>, now: EvmInput['baseline']): boolean {
+  if (prior.baselineSource === 'file' && now.source === 'file') return false
+  return prior.baselineHeader !== now.header
+}
+
 /** Integrity checks oriented to ANSI/EIA-748 principles (data checks, not a compliance determination). */
 export function evmChecks(input: EvmInput, rows: EvmActivityRow[], bac: number): EvmCheck[] {
   const cost = input.cost!
@@ -444,7 +450,7 @@ export function evmChecks(input: EvmInput, rows: EvmActivityRow[], bac: number):
   // 1. Baseline budget changed vs the prior update's baseline, with no recorded revision (same baseline designation).
   const prior = input.prior
   if (!prior) check('baseline_budget_changed', 'Baseline budget changed without a recorded revision', 'Baseline control: changes to the performance measurement baseline are made through a recorded revision.', [], '', '', 'Needs an earlier update of this project to compare with.')
-  else if (prior.baselineHeader !== input.baseline.header) {
+  else if (baselineRedesignated(prior, input.baseline)) {
     check('baseline_budget_changed', 'Baseline budget changed without a recorded revision', 'Baseline control: changes to the performance measurement baseline are made through a recorded revision.', [], '', `The baseline was re-designated since ${prior.version} (from "${prior.baselineHeader.replace(/^Baseline:\s*/, '')}"): a recorded revision, so budget changes are expected.`)
   } else {
     const codes = new Set([...Object.keys(prior.baselineBudgetByCode), ...Object.keys(input.baselineBudget?.byCode ?? {})])
@@ -469,7 +475,7 @@ export function evmChecks(input: EvmInput, rows: EvmActivityRow[], bac: number):
   else {
     const same = Math.abs(prior.bac - bac) < 0.005
     out.push({ id: 'bac_mismatch', title: 'BAC changed between updates', principle: 'Budget at completion is stable unless the baseline is revised.', result: same ? 'pass' : 'flag',
-      detail: same ? `BAC equals ${prior.version}'s (${fmtMoney(bac, cost.currency)}).` : `BAC is ${fmtMoney(bac, cost.currency)}; it was ${fmtMoney(prior.bac, cost.currency)} in ${prior.version} (${bac > prior.bac ? '+' : '−'}${fmtMoney(Math.abs(bac - prior.bac), cost.currency)})${prior.baselineHeader !== input.baseline.header ? ', after the baseline was re-designated' : ', with the same baseline designation'}.`,
+      detail: same ? `BAC equals ${prior.version}'s (${fmtMoney(bac, cost.currency)}).` : `BAC is ${fmtMoney(bac, cost.currency)}; it was ${fmtMoney(prior.bac, cost.currency)} in ${prior.version} (${bac > prior.bac ? '+' : '−'}${fmtMoney(Math.abs(bac - prior.bac), cost.currency)})${baselineRedesignated(prior, input.baseline) ? ', after the baseline was re-designated' : ', with the same baseline designation'}.`,
       activityCodes: [] })
   }
   // 6. Negative values.
@@ -509,7 +515,7 @@ export function evmSeries(updates: { input: EvmInput }[]): EvmSeries {
   let prev: EvmAnalysis | null = null
   let latest: EvmAnalysis | null = null
   for (const u of used) {
-    const r: EvmAnalysis = computeEvm({ ...u.input, prior: prev && prev.metrics ? { version: prev.version, dataDate: prev.dataDate, bac: prev.metrics.bac, baselineHeader: prev.baseline.header, baselineBudgetByCode: prev.baselineBudgetByCode } : null })
+    const r: EvmAnalysis = computeEvm({ ...u.input, prior: prev && prev.metrics ? { version: prev.version, dataDate: prev.dataDate, bac: prev.metrics.bac, baselineHeader: prev.baseline.header, baselineSource: prev.baseline.source === 'file' ? 'file' : null, baselineBudgetByCode: prev.baselineBudgetByCode } : null })
     const m = r.metrics
     points.push({ scheduleId: r.scheduleId, version: r.version, dataDate: r.dataDate, status: r.status, bac: m?.bac ?? null, pv: m?.pv ?? null, ev: m?.ev ?? null, ac: m?.ac ?? null, sv: m?.sv ?? null, cv: m?.cv ?? null, spi: m?.spi ?? null, cpi: m?.cpi ?? null, spiT: r.earnedSchedule?.spiT ?? null, eacCpi: m?.eacCpi ?? null })
     if (r.metrics) prev = r

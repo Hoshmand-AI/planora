@@ -28,6 +28,7 @@ import { reviewMarkdown } from '@/lib/analysis/review'
 import { provenanceMarkdown, type Provenance } from './provenance'
 import { evmMarkdown, type EvmAnalysis, type EvmTrendPoint } from '@/lib/analysis/evm'
 import { fmtDate, fmtDates } from '@/lib/format'
+import { fileBaselineLabel } from '@/lib/analysis/baseline'
 
 export type ReportType = 'executive_summary' | 'critical_path' | 'variance' | 'qa_qc'
 export const REPORT_TITLES: Record<ReportType, string> = {
@@ -75,9 +76,9 @@ const isWork = (a: Activity) => a.activityType !== 'summary' && a.activityType !
 const STATUS = { on_track: 'On track', attention: 'Watch', at_risk: 'At risk', complete: 'Complete', no_baseline: 'No baseline yet' } as const
 
 /** "Baseline: Update 0 'Baseline' uploaded MM/DD/YYYY" — the source every table here measures against. */
-export function baselineLine(r: Pick<ReportInput, 'analysis' | 'activities'>): string {
+export function baselineLine(r: Pick<ReportInput, 'analysis' | 'activities'> & { schedule?: Pick<Schedule, 'sourceType'> }): string {
   if (r.analysis.baseline?.header) return r.analysis.baseline.header
-  return r.activities.some(a => a.baselineFinish) ? "Baseline: the file's own P6 target dates" : 'Baseline: none. The file has no baseline dates.'
+  return r.activities.some(a => a.baselineFinish) ? `Baseline: ${fileBaselineLabel(r.schedule?.sourceType)}` : 'Baseline: none. The file has no baseline dates.'
 }
 
 function statusSection(r: ReportInput): string[] {
