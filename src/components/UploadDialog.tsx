@@ -17,11 +17,12 @@ import { PROJECT_TYPES, PROJECT_TYPE_LABELS } from '@/lib/planning/types'
 import { findUpload, phaseText, prepareUpload, sendUpload, sizeHint, uploadsOf, UploadTooLarge, withFile, type UploadLimits, type UploadPhase } from '@/lib/upload-client'
 import { MAX_SCHEDULE_BYTES, tooLargeMessage } from '@/lib/upload-limit'
 import { choiceNote, seriesQuestionText } from '@/lib/upload-questions'
+import { nameWithId } from '@/lib/project-id'
 import type { SeriesQuestion } from '@/lib/server/upload-series'
 
 interface Summary {
   activitiesImported: number; relationshipsImported: number; calendarsImported: number; classifiedPct: number; dataQuestions: number
-  warnings: string[]; importExceptions?: ExceptionReport | null; updateOf?: { name: string } | null
+  warnings: string[]; importExceptions?: ExceptionReport | null; updateOf?: { name: string; projectCode?: string | null } | null
   /** Said when the upload took its project's security marking, or was given one the project does not have */
   marking?: { note: string } | null
 }
@@ -31,7 +32,7 @@ interface Questions {
   dataDate?: { latestActual: string | null; suggested: string | null }
 }
 /** The project the dialog was opened from: the file is an update of it unless the person says otherwise. */
-export interface UploadTarget { id: string; name: string }
+export interface UploadTarget { id: string; name: string; projectCode?: string | null }
 
 const field = 'w-full bg-white border border-warm-300 rounded-lg px-3 py-2 text-body text-warm-700'
 const small = 'bg-white border border-warm-300 rounded-lg px-2 py-2 text-body text-warm-700'
@@ -143,7 +144,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
         <div className="space-y-3">
           {s ? (
             <div className="bg-warm-100 border border-warm-200 rounded-lg p-4 text-body text-warm-600 space-y-1">
-              {s.updateOf && <div>Added to <span className="font-semibold text-ink">{s.updateOf.name}</span> as {done.version}.</div>}
+              {s.updateOf && <div>Added to <span className="font-semibold text-ink">{nameWithId(s.updateOf)}</span> as {done.version}.</div>}
               <div><span className="font-semibold text-ink">{s.activitiesImported.toLocaleString()}</span> activities, <span className="font-semibold text-ink">{s.relationshipsImported.toLocaleString()}</span> relationships, {s.calendarsImported} calendars imported.</div>
               <div>{s.classifiedPct}% of activities mapped to standard work categories.</div>
               {s.marking && <div className="font-medium text-ink">{s.marking.note}</div>}
@@ -185,11 +186,11 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
           {questions.updateOf && (
             <fieldset>
               <legend className="text-subhead font-semibold text-ink mb-1">What is it an update of?</legend>
-              <p className="text-body text-warm-600 mb-2 break-words">{seriesQuestionText(questions.updateOf, target?.name)}</p>
+              <p className="text-body text-warm-600 mb-2 break-words">{seriesQuestionText(questions.updateOf, target)}</p>
               <div className="max-h-72 overflow-y-auto divide-y divide-warm-200 border-y border-warm-200">
                 {/* What the file's contents point to is preselected; otherwise the scheduler picks. */}
                 {questions.updateOf.choices.map(c => (
-                  <Choice key={c.scheduleId} name="updateOf" value={c.scheduleId} required defaultChecked={c.scheduleId === questions.updateOf!.suggested} label={c.name} note={choiceNote(c)} />
+                  <Choice key={c.scheduleId} name="updateOf" value={c.scheduleId} required defaultChecked={c.scheduleId === questions.updateOf!.suggested} label={nameWithId(c)} note={choiceNote(c)} />
                 ))}
                 <Choice name="updateOf" value={SEPARATE} required label="None: it is a separate project" />
               </div>
@@ -217,7 +218,7 @@ export function UploadDialog({ target, limits, canManageStorage, onClose, onUplo
           {target && (
             <label className="block mb-4 text-caption font-semibold text-warm-600">Project
               <select name="project" defaultValue="update" className={`mt-1.5 ${field} font-normal`}>
-                <option value="update">Update of {target.name}</option>
+                <option value="update">Update of {nameWithId(target)}</option>
                 <option value="separate">Start a separate project</option>
               </select>
             </label>

@@ -176,7 +176,7 @@ async function fromOriginal(orgId: string, s: Schedule, o: RereadOptions, before
       calendars=$12, default_calendar_id=$13, warnings=$14, analysis=$15, schedule_options=$16, baseline_meta=$17, import_exceptions=$18 WHERE id=$1 AND org_id=$2`,
     [s.id, orgId, parsed.activities.length, parsed.relationships.length, parsed.projectStart, analysis.forecastFinish, parsed.dataDate, undated && !!s.dataDateEntered, analysis.varianceDays,
       parsed.activities.filter(a => a.isCritical).length, schedulePercentComplete(parsed.activities), JSON.stringify(parsed.calendars), parsed.defaultCalendarId, JSON.stringify(warnings), JSON.stringify(analysis),
-      options ? JSON.stringify(options) : null, JSON.stringify(baselineMeta), JSON.stringify(parsed.exceptions ?? emptyReport('import', parsed.sourceType))])
+      options ? JSON.stringify(options) : null, JSON.stringify({ ...baselineMeta, ...(s.projectCode ? { projectCode: s.projectCode } : {}) }), JSON.stringify(parsed.exceptions ?? emptyReport('import', parsed.sourceType))])
   })
   return { saved: savedOf(analysis), counts: { activities: { before: s.activityCount, after: parsed.activities.length, removed: gone.length }, relationships: { before: s.relationshipCount, after: parsed.relationships.length } } }
 }

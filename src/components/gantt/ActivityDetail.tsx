@@ -34,6 +34,7 @@ export function ActivityDetail({ a, place, calendar, preds, succs, byId, tracing
     ['Status', prog === 'complete' ? 'Complete' : prog === 'in_progress' ? `In progress, ${Math.floor(a.percentComplete)}%` : 'Not started'],
     ['Start', `${fmtDate(startOf(a))}${a.actualStart ? ' (actual)' : ''}`],
     ['Finish', `${fmtDate(finishOf(a))}${a.actualFinish ? ' (actual)' : ''}`],
+    ...(prog === 'in_progress' && a.remainingStart ? [['Remaining work starts', fmtDate(a.remainingStart)] as [string, string]] : []),
     ...(open && (a.lateStart || a.lateFinish) ? [['Late dates', `${fmtDate(a.lateStart)} to ${fmtDate(a.lateFinish)}`] as [string, string]] : []),
     ['Duration', `${n(a.duration, 'work day')}${prog === 'in_progress' ? `, ${days2(a.remainingDuration)} left` : ''}`],
     ...(open ? [['Total float', a.totalFloat == null ? '—' : n(a.totalFloat, 'work day')], ['Free float', a.freeFloat == null ? '—' : n(a.freeFloat, 'work day')]] as [string, string][] : []),

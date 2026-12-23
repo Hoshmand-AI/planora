@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { classifyName } from './categories'
 import { suggestLogic, type LogicActivity, type LogicLink } from './suggest'
+import { classifyActivity } from '@/lib/semantic/taxonomy'
 import { outOfSequenceLines } from '@/lib/analysis/logic-lines'
 
 const net = (chains: string[][]) => {
@@ -33,6 +34,44 @@ describe('normal construction sequence', () => {
       ['Install flooring', 'Plumbing, electrical and HVAC trim-out'],
       ['Install casework', 'Plumbing, electrical and HVAC trim-out'],
     ])).toEqual([])
+  })
+  it('flags none of the ordinary links a high-rise file was flagged for', () => {
+    expect(net([
+      ['Project Substantial Completion', 'Punch List and Closeout'],
+      ['Punch List', 'Project Substantial Completion'],
+      ['Cure Slab', 'Shoring Removal'],
+      ['Cure Slab Level 3', 'Reshore Level 3'],
+      ['Overhead MEP Rough-in', 'Wall Framing'],
+      ['Above-ceiling Rough-in', 'Metal stud framing'],
+    ])).toEqual([])
+  })
+  it('still flags in-wall rough-in before the framing it goes into', () => {
+    expect(net([['In-wall MEP Rough-in', 'Wall Framing']])).toHaveLength(1)
+    expect(net([['Overhead and in-wall MEP Rough-in', 'Wall Framing']])).toHaveLength(1)
+    expect(net([['Cure footings', 'Excavation shoring']])).toHaveLength(1)
+  })
+  it('tells shores under a slab from the shoring of an excavation', () => {
+    for (const n of ['Shoring Removal', 'Remove shores Level 2', 'Reshoring L4']) { expect(classifyName(n).stage, n).toBe('structure'); expect(classifyActivity(n).category, n).toBe('structure_concrete') }
+    for (const n of ['Excavation shoring removal', 'Trench shoring removal', 'Install shoring', 'Remove shoring and backfill']) { expect(classifyName(n).stage, n).toBe('earthwork'); expect(classifyActivity(n).category, n).toBe('earthwork') }
+  })
+  it('gives shoring removal no usual order: the name does not say whether it held an excavation or a slab', () => {
+    const others = ['Backfill', 'Backfill foundation walls', 'Backfill at foundation walls', 'Backfill excavation', 'Site utilities', 'Slab on grade', 'Waterproofing', 'Cure slab', 'Foundation walls']
+    for (const n of ['Remove shoring', 'Shoring removal', 'Remove Shoring & Bracing', 'Reshore removal', 'Excavation shoring removal'])
+      for (const o of others) { expect(net([[n, o]]), `${n} > ${o}`).toEqual([]); expect(net([[o, n]]), `${o} > ${n}`).toEqual([]) }
+    // Nor is the wrong direction proposed for a loose end; the cure it waits for still is.
+    const proposed = (names: string[]) => suggestLogic(names.map((name, i) => ({ id: `${i}`, activityId: `A${i}`, name, activityType: 'task', status: 'not_started' })), []).suggestions.map(s => `${s.predecessor.name} > ${s.successor.name}`)
+    expect(proposed(['Backfill', 'Remove shoring'])).toEqual([])
+    expect(proposed(['Cure slab', 'Remove shoring'])).toEqual(['Cure slab > Remove shoring'])
+    // Putting shoring in still has one.
+    expect(net([['Footings', 'Install excavation shoring']])).toHaveLength(1)
+  })
+  it('does not tie site lighting to building start-up', () => {
+    expect(classifyName('Exterior Lighting').stage).toBe('siteLighting')
+    expect(classifyName('Exterior Cladding').stage).toBe('skin')
+    expect(classifyName('Install light fixtures').stage).toBe('mepTrim')
+    const names = ['Final Site Lighting', 'HVAC Start-up', 'Punch List']
+    const r = suggestLogic(names.map((name, i) => ({ id: `${i}`, activityId: `A${i}`, name, activityType: 'task', status: 'not_started' })), [{ predecessorId: '1', successorId: '2', type: 'FS', lag: 0 }])
+    expect(r.suggestions.map(s => `${s.predecessor.name} > ${s.successor.name}`)).toEqual(['Final Site Lighting > Punch List'])
   })
   it('a wrong link on ten floors is one line that says ten', () => {
     const lines = net(Array.from({ length: 10 }, () => ['Paint walls', 'Hang drywall']))

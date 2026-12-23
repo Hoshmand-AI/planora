@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'fs'
 import path from 'path'
 import ExcelJS from 'exceljs'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, PDFPage } from 'pdf-lib'
 import type { Schedule } from '@/lib/db'
 import { parseScheduleFile } from '@/lib/parsers'
 import { completeSchedule } from '@/lib/planning/complete-schedule'
@@ -28,6 +28,20 @@ describe('PDF Gantt of an uploaded schedule', () => {
   it('filters: critical and look-ahead hold open work only', () => {
     for (const f of ['critical', 'lookahead'] as const) expect(filterForGantt(g, f).activities.every(a => !a.actualFinish && a.status !== 'complete')).toBe(true)
     expect(filterForGantt(g, 'all')).toBe(g)
+  })
+  it('draws what remains of work in progress from the day logic lets it go on, with a thin line where it waits', async () => {
+    const a = { ...g.activities.find(x => x.type === 'task')!, id: 'w', actualStart: '2026-03-02', actualFinish: null, status: 'in_progress' as const, percentComplete: 20 }
+    const bars = async (remainingStart: string) => {
+      const draw = vi.spyOn(PDFPage.prototype, 'drawRectangle')
+      await exportUploadGantt({ ...g, dataDate: '2026-03-11', activities: [a], links: [], cpm: { ...g.cpm!, times: { w: { ...g.cpm!.times[g.activities[0].id], earlyStart: '2026-03-02', earlyFinish: '2026-05-01', remainingStart } } } }, 'Tower B', analysis)
+      const calls = draw.mock.calls.map(c => c[0]!); draw.mockRestore()
+      return { full: calls.filter(c => c.height === 5.7), thin: calls.filter(c => c.height === 0.8) }
+    }
+    const waits = await bars('2026-04-20T08:00'), runs = await bars('2026-03-11')
+    expect([waits.full.length, waits.thin.length, runs.full.length, runs.thin.length]).toEqual([2, 1, 2, 0])
+    const [done, rest] = waits.full, [line] = waits.thin
+    expect(line.x).toBeCloseTo(done.x! + done.width!); expect(rest.x).toBeCloseTo(line.x! + line.width!)
+    expect(rest.width!).toBeLessThan(runs.full[1].width! / 3)
   })
   it('states the data date (not the project start) and renders every filter, even an empty one', async () => {
     expect(uploadFacts(g, analysis)[0]).toEqual(['Data date', expect.stringMatching(/^\d\d\/\d\d\/\d{4}$/)])

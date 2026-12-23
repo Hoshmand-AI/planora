@@ -7,7 +7,7 @@
 // question listing the remaining activity codes. Results are sorted error → warning → info,
 // preserving rule order within a severity.
 
-import type { AnalyzableActivity, AnalyzableSchedule, DataQuestion, Severity, WorkCalendar } from '@/lib/planning/types'
+import type { AnalyzableActivity, AnalyzableSchedule, CpmLink, DataQuestion, Severity, WorkCalendar } from '@/lib/planning/types'
 import {
   WEEKDAY_NAMES,
   compileCalendar,
@@ -18,6 +18,7 @@ import {
   weekdayOf,
   workDaysBetween,
 } from '@/lib/planning/calendar'
+import { lagIsElapsed } from '@/lib/figures'
 
 export const MAX_PER_RULE = 20
 export const LONG_DURATION_DAYS = 44
@@ -48,6 +49,22 @@ const FIELD_VERB: Record<DateField, string> = {
   actualFinish: 'actually finished on',
   earlyStart: 'scheduled to start on',
   earlyFinish: 'scheduled to finish on',
+}
+
+/**
+ * A relationship its successor's recorded progress went against: it started (FS, SS) or finished (FF) before the
+ * relationship allowed, lag or lead included. The one test behind the data questions and the standards packs, so both count
+ * the same relationships. `open`: the predecessor's own date is still to come. Lags are counted on the predecessor's
+ * calendar, or in elapsed days where the lag runs around the clock.
+ */
+export function outOfSequenceOn(l: CpmLink, from: AnalyzableActivity, to: AnalyzableActivity, cal: WorkCalendar, elapsed: boolean): { open: boolean } | null {
+  if (l.type !== 'FS' && l.type !== 'SS' && l.type !== 'FF') return null
+  const p = l.type === 'SS' ? from.actualStart : from.actualFinish, q = l.type === 'FF' ? to.actualFinish : to.actualStart
+  if (!isValidDate(q)) return null
+  if (!isValidDate(p)) return isComplete(from) ? null : { open: true }
+  const lag = Math.round(l.lag ?? 0), a = p.slice(0, 10), b = q.slice(0, 10)
+  const between = (x: string, y: string) => (elapsed ? toDayNumber(y) - toDayNumber(x) : workDaysBetween(x, y, cal))
+  return (b < a ? lag >= 0 || between(b, a) > -lag : between(a, b) < lag) ? { open: false } : null
 }
 
 /** Words the question for what is past the limit: how many activity codes, and how many questions, it stands for */
@@ -237,29 +254,29 @@ export function checkInputs(s: AnalyzableSchedule): DataQuestion[] {
       }, (n) => `${n} more relationships point to activities that are not in the schedule — was the export complete?`)
       continue
     }
-    // Out-of-sequence progress: the successor's actual date is earlier than the relationship (with its
-    // lag, in work days on the predecessor's calendar) allows — now (predecessor still open) or
-    // historically (both actual dates recorded, in the wrong order).
-    const lag = Math.max(0, Math.round(l.lag ?? 0))
-    const wdFrom = (a: string, b: string) => (isValidDate(a) && isValidDate(b) ? workDaysBetween(a.slice(0, 10), b.slice(0, 10), calOf(from)) : 0)
-    const lagText = lag ? ` + ${lag} wd lag` : ''
+    // Out-of-sequence progress, now (predecessor still open) or historically (both actual dates recorded, in the wrong
+    // order). Level of effort and WBS summaries take their dates from the work, so they are never out of sequence.
+    if ([from, to].some(a => a.type === 'loe' || a.type === 'summary')) continue
+    const elapsed = lagIsElapsed(l, s.options), wrong = outOfSequenceOn(l, from, to, calOf(from), elapsed)
+    if (!wrong) continue
+    const lag = Math.round(l.lag ?? 0), unit = elapsed ? 'elapsed days' : 'wd'
+    const lagText = lag ? ` ${lag > 0 ? '+' : '−'} ${Math.abs(lag)} ${unit} ${lag > 0 ? 'lag' : 'lead'}` : ''
     const oos = (question: string) => push({
       id: `out_of_sequence:${to.code}`, severity: 'warning', rule: 'out_of_sequence', activityCodes: [to.code, from.code], question,
       detail: 'Out-of-sequence progress makes the remaining logic unreliable; fix the relationship or record the predecessor dates (P6 schedules it by Retained Logic or Progress Override).',
-    }, (n) => `${n} more activities progressed out of sequence with their predecessors — is the logic still valid?`)
-    if (l.type === 'FS' && to.actualStart && !from.actualFinish && !isComplete(from)) {
+    }, (_, n) => `${n} more ${n === 1 ? 'relationship' : 'relationships'} progressed out of sequence — is the logic still valid?`)
+    if (l.type === 'FS' && to.actualStart && wrong.open) {
       oos(`Activity ${label(to)} has started (${to.actualStart.slice(0, 10)}) although its finish-to-start predecessor ${label(from)} has not finished — is the logic wrong, or did work proceed out of sequence?`)
-    } else if (l.type === 'FS' && to.actualStart && from.actualFinish
-      && (to.actualStart.slice(0, 10) < from.actualFinish.slice(0, 10) || wdFrom(from.actualFinish, to.actualStart) < lag)) {
+    } else if (l.type === 'FS' && to.actualStart && from.actualFinish) {
       oos(`Activity ${label(to)} started ${to.actualStart.slice(0, 10)}, before its finish-to-start predecessor ${label(from)} allowed it (finished ${from.actualFinish.slice(0, 10)}${lagText}) — were the actual dates recorded correctly, or did work proceed out of sequence?`)
-    } else if (l.type === 'SS' && to.actualStart && (!from.actualStart ? !isComplete(from) : to.actualStart.slice(0, 10) < from.actualStart.slice(0, 10) || wdFrom(from.actualStart, to.actualStart) < lag)) {
+    } else if (l.type === 'SS' && to.actualStart) {
       oos(from.actualStart
         ? `Activity ${label(to)} started ${to.actualStart.slice(0, 10)}, earlier than its start-to-start predecessor ${label(from)} allows (started ${from.actualStart.slice(0, 10)}${lagText}) — is the lag wrong, or did work proceed out of sequence?`
-        : `Activity ${label(to)} has started (${to.actualStart.slice(0, 10)}) although its start-to-start predecessor ${label(from)} has not started${lagText ? ` (lag ${lag} wd)` : ''} — is the logic wrong, or did work proceed out of sequence?`)
-    } else if (l.type === 'FF' && to.actualFinish && (!from.actualFinish ? !isComplete(from) : to.actualFinish.slice(0, 10) < from.actualFinish.slice(0, 10) || wdFrom(from.actualFinish, to.actualFinish) < lag)) {
+        : `Activity ${label(to)} has started (${to.actualStart.slice(0, 10)}) although its start-to-start predecessor ${label(from)} has not started${lagText ? ` (lag ${lag} ${unit})` : ''} — is the logic wrong, or did work proceed out of sequence?`)
+    } else if (l.type === 'FF' && to.actualFinish) {
       oos(from.actualFinish
         ? `Activity ${label(to)} finished ${to.actualFinish.slice(0, 10)}, earlier than its finish-to-finish predecessor ${label(from)} allows (finished ${from.actualFinish.slice(0, 10)}${lagText}) — is the lag wrong, or did work proceed out of sequence?`
-        : `Activity ${label(to)} has finished (${to.actualFinish.slice(0, 10)}) although its finish-to-finish predecessor ${label(from)} has not finished${lagText ? ` (lag ${lag} wd)` : ''} — is the logic wrong, or did work proceed out of sequence?`)
+        : `Activity ${label(to)} has finished (${to.actualFinish.slice(0, 10)}) although its finish-to-finish predecessor ${label(from)} has not finished${lagText ? ` (lag ${lag} ${unit})` : ''} — is the logic wrong, or did work proceed out of sequence?`)
     }
   }
 

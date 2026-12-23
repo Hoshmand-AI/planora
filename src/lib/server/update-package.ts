@@ -25,6 +25,7 @@ import { encodeXer } from '@/lib/parsers/xer-codec'
 import { entitlementsFor } from './entitlements'
 import { previousUpdate, ruleBasedReport } from './report-service'
 import { projectClassification } from './classification'
+import { projectIdOf } from '@/lib/project-id'
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
 const slugOf = (s: string) => s.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 80) || 'schedule'
@@ -36,7 +37,7 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
   const { schedule, analysis } = data
   const prev = await previousUpdate(auth.orgId, schedule, 'submitted')
   const marking = exportMarking(await projectClassification(schedule.id, auth.orgId), { controlledBy: auth.orgName, poc: auth.name })
-  const slug = slugOf(`${schedule.name}-${schedule.version}`)
+  const slug = slugOf(`${projectIdOf(schedule)}-${schedule.version}`)
   const title = `${schedule.name} (${schedule.version})`
   const today = fmtDate(new Date().toISOString())
   const prepared = preparedLine(today, auth.name, auth.orgName)
@@ -76,7 +77,7 @@ export async function buildUpdatePackage(auth: Pick<AuthContext, 'orgId' | 'orgN
   else if (g) {
     const exported = uploadedToGenerated(schedule, data.fileActivities, data.relationships, data.cpm, analysis, [], { wbs: data.wbs })
     try {
-      add(`6-${slug}.xer`, `The schedule as a P6 file${marking ? `, carrying the ${marking.banner} marking` : ''}`, Buffer.from(encodeXer(markXer(exportXer(exported, schedule.name, { exportedBy: auth.name, projectShortName: schedule.name, progressMode: analysis.progressMode }), marking))))
+      add(`6-${slug}.xer`, `The schedule as a P6 file${marking ? `, carrying the ${marking.banner} marking` : ''}`, Buffer.from(encodeXer(markXer(exportXer(exported, schedule.name, { exportedBy: auth.name, projectShortName: projectIdOf(schedule), progressMode: analysis.progressMode }), marking))))
     } catch (err) {
       if (!(err instanceof XerMarkingError)) throw err
       notes.push('No schedule file: a P6 file could not carry the required marking.')

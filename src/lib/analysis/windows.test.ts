@@ -23,6 +23,20 @@ function update(id: string, version: string, dataDate: string, calId: string, ac
 
 const FIN = { activityId: 'F900', name: 'Substantial Completion', activityType: 'milestone' as const, duration: 0 }
 
+describe('work started ahead of its forecast start', () => {
+  // A (10 d) then B (10 d): B is forecast 03/16 to 03/27. It started out of sequence on 03/04 and has 8 days left at the data date.
+  const links: [string, string][] = [['A100', 'B200'], ['B200', 'F900']]
+  const before = update('E1', 'Update 1', '2026-03-02', '10', [{ activityId: 'A100', duration: 10 }, { activityId: 'B200', duration: 10 }, FIN], links)
+  const after = (left: number) => update('E2', 'Update 2', '2026-03-09', '10', [
+    { activityId: 'A100', duration: 10, actualStart: '2026-03-02', status: 'in_progress', remainingDuration: 5, percentComplete: 50 },
+    { activityId: 'B200', duration: 10, actualStart: '2026-03-04', status: 'in_progress', remainingDuration: left, percentComplete: 20 }, FIN,
+  ], links)
+  const said = (left: number) => analyzeWindow(before, after(left)).drivers.find(d => d.code === 'B200')?.changes.map(c => c.detail)
+  it('compares what is left with the days forecast from that start, not with the wait before it', () => {
+    expect(said(8)).toEqual(['started 03/04/2026, ahead of the forecast 03/16/2026; 8 wd remaining at the data date 03/09/2026, forecast 10 wd'])
+  })
+})
+
 describe('windows analysis (half-step attribution)', () => {
   // Update 1: A(5) -> B(10) -> F, nothing started.
   const u1 = update('U1', 'Update 1', '2026-03-02', '10', [

@@ -68,7 +68,7 @@ export function candidateFinder(o: {
   const kindIndex = new Map<string, Kind>()
   const kinds: Kind[] = []
   const kindOf = (c: Classification): Kind => {
-    const k = `${c.stage}|${c.modifier}|${c.trade}|${c.confidence}`
+    const k = `${c.stage}|${c.modifier}|${c.trade}|${c.confidence}|${c.shoringRemoval ?? false}`
     let v = kindIndex.get(k)
     if (!v) { v = { index: kinds.length, cls: c, cells: [], all: emptyGroup() }; kinds.push(v); kindIndex.set(k, v) }
     return v

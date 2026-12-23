@@ -170,7 +170,7 @@ async function visibleSeries(orgId: string): Promise<Map<string, Schedule[]>> {
   return groups
 }
 
-export interface AvailableProject { key: string; name: string; version: string; dataDate: string | null; scheduleId: string }
+export interface AvailableProject { key: string; name: string; projectCode: string | null; version: string; dataDate: string | null; scheduleId: string }
 
 /** Projects the reader can see that are not in the program yet. */
 export async function availableProjects(orgId: string, programId: string): Promise<AvailableProject[]> {
@@ -178,8 +178,8 @@ export async function availableProjects(orgId: string, programId: string): Promi
   const taken = new Set(inProgram.map(p => p.projectKey))
   return [...series.entries()].filter(([k]) => !taken.has(k)).map(([key, s]) => {
     const latest = s[s.length - 1]
-    return { key, name: latest.name, version: latest.version || 'Upload', dataDate: latest.dataDate, scheduleId: latest.id }
-  }).sort((a, b) => a.name.localeCompare(b.name))
+    return { key, name: latest.name, projectCode: latest.projectCode ?? null, version: latest.version || 'Upload', dataDate: latest.dataDate, scheduleId: latest.id }
+  }).sort((a, b) => a.name.localeCompare(b.name) || (a.projectCode ?? '').localeCompare(b.projectCode ?? ''))
 }
 
 /** The register key of a schedule the reader can see, for adding its project to a program. */

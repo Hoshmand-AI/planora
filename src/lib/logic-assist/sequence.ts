@@ -14,7 +14,7 @@ export const STAGE_EDGES: Readonly<Partial<Record<StageId, StageId[]>>> = {
   mobilize: ['demo', 'earthwork'],
   demo: ['earthwork'],
   earthwork: ['utilities', 'deepfdn', 'foundation'],
-  utilities: ['underslab', 'paving'],
+  utilities: ['underslab', 'paving', 'siteLighting'],
   deepfdn: ['foundation'],
   foundation: ['cure', 'underslab', 'structure'],
   cure: ['sog', 'structure'],
@@ -33,6 +33,7 @@ export const STAGE_EDGES: Readonly<Partial<Record<StageId, StageId[]>>> = {
   mepTrim: ['cx', 'punch'],
   specialties: ['punch'],
   paving: ['punch'],
+  siteLighting: ['punch'],
   cx: ['inspection', 'punch'],
   inspection: ['completion'],
   punch: ['completion'],
@@ -111,6 +112,9 @@ export function relation(p: Profiled, s: Profiled): Relation | null {
   if (!P.modifier && !S.modifier && P.stage === S.stage && previousLocationGap(p.loc, s.loc) === 1) {
     return { rule: 'next_location', strength: NEXT_LOCATION_STRENGTH, reason: `Same work, next location: ${label(S.stage)} ${whereText(s.loc)} usually ${verb(S.stage, 'follows', 'follow')} ${whereText(p.loc).replace(/^(on|in) /, '')}.`, location: 'adjacent' }
   }
+
+  // Shoring removal follows a cure whichever shoring it is; nothing else is known of its order from the name.
+  if ((P.shoringRemoval || S.shoringRemoval) && P.stage !== 'cure') return null
 
   const a = nodeOf(P), b = nodeOf(S)
   if (!a || !b) return null

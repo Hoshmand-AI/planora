@@ -54,6 +54,8 @@ interface Schedule {
   /** Stored by an earlier version and being brought up to date: no dates or status yet */
   updating?: boolean
   historyOverride?: boolean
+  /** The P6 Project ID, where the name is P6's project name */
+  projectCode?: string | null
   /** Update series key (the file's project ID) */
   projectKey?: string | null; workspaceId?: string | null
 }
@@ -503,11 +505,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const openUpload = (from: UploadTarget | null) => { setUploadTarget(from); setShowUpload(true) }
   // Opened inside a project, a file is an update of that project; a schedule built in RunF9 has no uploaded updates.
-  const openUploadHere = () => openUpload(inProject && selectedSchedule && selectedSchedule.sourceType !== 'generated' ? { id: selectedSchedule.id, name: selectedSchedule.name } : null)
+  const openUploadHere = () => openUpload(inProject && selectedSchedule && selectedSchedule.sourceType !== 'generated' ? { id: selectedSchedule.id, name: selectedSchedule.name, projectCode: selectedSchedule.projectCode } : null)
   const openProjectList = () => { setProjectFilter(''); setShowScheduleList(true) }
-  // Sidebar: the five most recent projects (one entry per project name, its latest upload)
+  // Sidebar: the five most recent projects (one entry per project, its latest upload); two projects can carry one name
   const recent = schedules.filter(s => s.sourceType !== 'generated')
-    .filter((s, i, all) => all.findIndex(x => x.name === s.name) === i).slice(0, 5)
+    .filter((s, i, all) => all.findIndex(x => x.name === s.name && (x.projectCode ?? '') === (s.projectCode ?? '')) === i).slice(0, 5)
   const sourceLabel = (t: string) => ({ p6_xer: 'P6', p6_xml: 'P6 XML', ms_xml: 'MS Project', pdf: 'PDF', excel: 'Excel', csv: 'CSV', word: 'Word', powerpoint: 'PowerPoint', generated: 'Built in RunF9' } as Record<string, string>)[t] || t
 
   return (
@@ -558,7 +560,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         return (
                           <li key={s.id}>
                             <Link href={`/dashboard/project?schedule=${s.id}`} onClick={() => setSelectedSchedule(s)} aria-current={here ? 'page' : undefined}
-                              className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>{s.name}</Link>
+                              className={`block truncate py-1.5 text-body transition-colors ${here ? 'text-ink font-semibold' : 'text-warm-600 hover:text-ink'}`}>
+                              {s.name}{s.projectCode && recent.some(x => x.id !== s.id && x.name === s.name) && <span className="block truncate text-caption font-normal text-warm-600"><span className="sr-only">Project ID </span>{s.projectCode}</span>}</Link>
                           </li>
                         )
                       })}
@@ -680,6 +683,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <div className="flex items-center gap-x-3 gap-y-1.5 md:flex-wrap">
                         <Link href="/dashboard" aria-label="All projects" className="md:hidden flex-shrink-0 -ml-2 inline-flex items-center justify-center w-9 h-11 text-ink"><ChevronDown size={20} className="rotate-90" aria-hidden="true" /></Link>
                         <h1 className="page-title min-w-0 max-w-full truncate" title={selectedSchedule.name}>{selectedSchedule.name}</h1>
+                        {selectedSchedule.projectCode && <span className="max-md:hidden flex-shrink-0 text-body font-medium tabular-nums text-warm-600"><span className="sr-only">Project ID </span>{selectedSchedule.projectCode}</span>}
                         {isSampleKey(selectedSchedule.projectKey) && <span className="max-md:hidden"><SampleTag /></span>}
                         {(() => {
                           // The numbers on the page, once they are there; the list's copy can be older.
@@ -839,14 +843,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <p className="py-4 text-body text-warm-600">No schedules yet. Upload one to get started.</p>
               ) : (() => {
                 const q = projectFilter.trim().toLowerCase()
-                const shown = q ? schedules.filter(s => s.name.toLowerCase().includes(q)) : schedules
+                const shown = q ? schedules.filter(s => `${s.name} ${s.projectCode ?? ''}`.toLowerCase().includes(q)) : schedules
                 return (
                   <>
                     {schedules.length > 8 && (
-                      <input type="search" value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Find a project by name" placeholder="Find a project"
+                      <input type="search" value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Find a project by name or Project ID" placeholder="Find a project"
                         className="mb-3 w-full bg-white border border-warm-300 rounded-lg px-3 h-10 text-body text-ink placeholder:text-warm-600" />
                     )}
-                    {shown.length === 0 ? <p className="py-4 text-body text-warm-600">No project matches that name.</p> : (
+                    {shown.length === 0 ? <p className="py-4 text-body text-warm-600">No project matches that name or ID.</p> : (
                       <ul className="divide-y divide-warm-200 border-y border-warm-200">
                         {shown.map(s => {
                           const current = selectedSchedule?.id === s.id
@@ -857,7 +861,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                 className="group w-full flex items-center gap-3 py-3 text-left">
                                 <span className="min-w-0 flex-1">
                                   <span className={`block truncate text-subhead text-ink group-hover:underline ${current ? 'font-semibold' : 'font-medium'}`}>{s.name}</span>
-                                  <span className="block text-caption text-warm-600 mt-0.5">{s.version} · {s.activityCount.toLocaleString()} activities · {sourceLabel(s.sourceType)}</span>
+                                  <span className="block text-caption text-warm-600 mt-0.5">{s.projectCode ? `${s.projectCode} · ` : ''}{s.version} · {s.activityCount.toLocaleString()} activities · {sourceLabel(s.sourceType)}</span>
                                 </span>
                                 {current && <Check size={16} aria-hidden="true" className="flex-shrink-0 text-accent-600" />}
                               </button>

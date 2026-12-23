@@ -46,6 +46,8 @@ export interface FileTargetsAssessment {
 export interface BaselineMeta {
   embedded?: EmbeddedBaseline | null
   fileTargets?: FileTargetsAssessment | null
+  /** The project's P6 Project ID, where its title is P6's project name (src/lib/project-id.ts); not part of any baseline */
+  projectCode?: string | null
 }
 
 export interface ResolvedBaseline {

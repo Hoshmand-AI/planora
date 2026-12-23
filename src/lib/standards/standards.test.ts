@@ -1,3 +1,4 @@
+import { checkInputs } from '@/lib/analysis/input-checks'
 import { describe, expect, it } from 'vitest'
 import type { AnalyzableActivity, CpmLink } from '@/lib/planning/types'
 import { defaultCalendar } from '@/lib/planning/calendar'
@@ -251,6 +252,28 @@ describe('GAO BP9 updating with actuals', () => {
     expect(run('GAO-BP9-03', progressed()).result).toBe('pass')
     const r = run('GAO-BP9-03', mutate(i => { Object.assign(actOf(i, 'A4'), { actualStart: '2026-03-12', status: 'in_progress', percentComplete: 10 }) }, progressed()))
     expect(r.result).toBe('warning'); expect(r.evidence).toEqual(['A3 → A4'])
+  })
+  it('counts the same out-of-sequence relationships as the data questions, lags and leads included', () => {
+    const late = (type: 'SS' | 'FF' | 'FS', lag: number, a3: object, a4: object, options?: object) => {
+      const i = mutate(x => {
+        Object.assign(actOf(x, 'A3'), a3); Object.assign(actOf(x, 'A4'), { status: 'in_progress', percentComplete: 10, ...a4 })
+        // Only the link under test leads into the two.
+        x.schedule.links = x.schedule.links.filter(l => l.to !== actOf(x, 'A3').id && (l.to !== actOf(x, 'A4').id || l.from === actOf(x, 'A3').id)).map(l => (l.from === actOf(x, 'A3').id && l.to === actOf(x, 'A4').id ? { ...l, type, lag } : l))
+        if (options) x.schedule.options = options
+      }, progressed())
+      const n = run('GAO-BP9-03', i).evidence.length
+      expect(checkInputs(i.schedule).filter(q => q.rule === 'out_of_sequence')).toHaveLength(n)
+      return n
+    }
+    // Started 5 work days after its start-to-start predecessor, which asks for 6.
+    expect(late('SS', 6, { actualStart: '2026-03-03' }, { actualStart: '2026-03-10' })).toBe(1)
+    expect(late('SS', 5, { actualStart: '2026-03-03' }, { actualStart: '2026-03-10' })).toBe(0)
+    // Six days around the clock are 03/03 to 03/09.
+    expect(late('SS', 6, { actualStart: '2026-03-03' }, { actualStart: '2026-03-10' }, { lagCalendar: '24h' })).toBe(0)
+    // A two-day lead allows a start two work days before the predecessor finished, not three.
+    expect(late('FS', -2, { actualStart: '2026-03-02', actualFinish: '2026-03-12' }, { actualStart: '2026-03-10' })).toBe(0)
+    expect(late('FS', -2, { actualStart: '2026-03-02', actualFinish: '2026-03-12' }, { actualStart: '2026-03-09' })).toBe(1)
+    expect(late('FF', 0, { actualStart: '2026-03-02' }, { actualStart: '2026-03-02', actualFinish: '2026-03-10', status: 'complete', percentComplete: 100 })).toBe(1)
   })
   it('progress without actual dates', () => {
     expect(run('GAO-BP9-04', progressed()).result).toBe('pass')

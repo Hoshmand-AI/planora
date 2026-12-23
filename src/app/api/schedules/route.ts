@@ -57,6 +57,7 @@ import { carriedMarkingNote, keepMarking, WHERE_TO_MARK } from '@/lib/server/mar
 import { can } from '@/lib/server/permissions'
 import { log } from '@/lib/server/log'
 import { jsonObject } from '../json-body'
+import { nameWithId, projectNames } from '@/lib/project-id'
 import { deploymentKind } from '@/lib/llm/provider'
 import { moveProjectRecords, workspaceForNewItem } from '@/lib/server/workspaces'
 
@@ -113,10 +114,13 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     // Each link with its free float and whether it drives, from the engine (never worked out from date gaps in the browser).
     const logic = flagLinks(relationships, data.cpm?.linkFloat, { progressMode: analysis.progressMode, inProgress: new Set(activities.filter(a => a.actualStart && !a.actualFinish).map(a => a.id)) }).map(({ order: _, ...l }) => l)
 
+    // When the remaining part of work in progress can go on: retained logic can hold it past the data date.
+    const sent = activities.map(a => { const r = a.actualStart && !a.actualFinish ? data.cpm?.times[a.id]?.remainingStart : undefined; return r ? { ...a, remainingStart: r.slice(0, 10) } : a })
+
     // Every difference stays in storage for the QA/QC report; one copy of the first ones is sent.
     const recalc = analysis.recalc ? { ...analysis.recalc, samples: analysis.recalc.samples.slice(0, MAX_SAMPLES_SENT) } : analysis.recalc
     const full = {
-      schedule: { ...schedule, analysis: { ...analysis, recalc: recalc ? { ...recalc, samples: [] } : recalc } }, activities, relationships: logic, wbsNodes, brief, analysis: { ...analysis, recalc }, edits, editedActivityIds,
+      schedule: { ...schedule, analysis: { ...analysis, recalc: recalc ? { ...recalc, samples: [] } : recalc } }, activities: sent, relationships: logic, wbsNodes, brief, analysis: { ...analysis, recalc }, edits, editedActivityIds,
       basis, basisLabel: basisLabel(basis, editsApplied), scenarioActivityIds: data.scenarioActivityIds,
       metrics: {
         totalActivities: activities.length,
@@ -170,7 +174,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth:
     if (req.nextUrl.searchParams.get('view') !== 'summary') return streamedJson(req.nextUrl.searchParams.get('compact') === '1' ? compactSchedule(full) : full)
     return NextResponse.json({
       schedule: {
-        id: schedule.id, name: schedule.name, version: schedule.version, sourceType: schedule.sourceType, dataDate: schedule.dataDate, dataDateEntered: schedule.dataDateEntered, uploadedAt: schedule.uploadedAt,
+        id: schedule.id, name: schedule.name, projectCode: schedule.projectCode ?? null, version: schedule.version, sourceType: schedule.sourceType, dataDate: schedule.dataDate, dataDateEntered: schedule.dataDateEntered, uploadedAt: schedule.uploadedAt,
         activityCount: schedule.activityCount, relationshipCount: schedule.relationshipCount, warnings: schedule.warnings,
       },
       brief, basis: full.basis, basisLabel: full.basisLabel, metrics: full.metrics,
@@ -436,7 +440,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     if (orderWarning) warnings.unshift(orderWarning)
 
     if (undated && !dataDateEntered) warnings.unshift(NO_DATA_DATE_WARNING)
-    if (joined && fileProject && fileKey !== projectKey && baseProjectKey(fileKey ?? '') !== baseProjectKey(projectKey ?? '')) warnings.push(`Added as an update of ${joined.name}, as chosen. The file itself names the project "${fileProject}".`)
+    if (joined && fileProject && fileKey !== projectKey && baseProjectKey(fileKey ?? '') !== baseProjectKey(projectKey ?? '')) warnings.push(`Added as an update of ${nameWithId(joined)}, as chosen. The file itself names the project "${fileProject}".`)
     // A cut-off file: said before anything else.
     if (parsed.incomplete) warnings.unshift(...warnings.splice(warnings.findIndex(w => w.startsWith('This XER is cut off')), 1))
 
@@ -444,12 +448,14 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
     // storage failure leaves nothing half-created.
     const kept = keepTarget ? await keepOriginal(keepTarget, 'schedules', file.name, sha256, bytes) : null
 
+    const names = projectNames(parsed, joined ?? latestInSeries)
+    if (names.projectCode) baselineMeta.projectCode = names.projectCode
     const schedule: Schedule = {
       id: scheduleId,
       userId: ctx.userId,
       orgId: ctx.orgId,
-      // An update chosen for a project carries that project's name; the file's own is in the import notes.
-      name: joined?.name ?? parsed.projectName,
+      // An update carries its project's name; the file's own is in the import notes. A new project from P6 has the name P6 shows.
+      ...names,
       version: versionLabel,
       sourceType: parsed.sourceType,
       fileName: file.name,
@@ -535,7 +541,7 @@ export const POST = api({ permission: 'schedule.write' }, async (req, { auth: ct
         sha256,
         series: series.length + 1,
         // The project it was added to, when it is an update of one
-        updateOf: latestInSeries ? { id: latestInSeries.id, name: latestInSeries.name, version: latestInSeries.version } : null,
+        updateOf: latestInSeries ? { id: latestInSeries.id, name: latestInSeries.name, projectCode: latestInSeries.projectCode ?? null, version: latestInSeries.version } : null,
         classifiedPct: parsed.activities.length ? Math.round((classified / parsed.activities.length) * 100) : 0,
         dataQuestions: dataQuestions.length,
         // Said here only, not kept with the schedule: the marking can change later.

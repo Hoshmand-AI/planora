@@ -16,13 +16,14 @@ import { digitsFont } from '@/app/fonts/digits'
 import { EmptyState } from '@/components/EmptyState'
 import { Alert, Button, Field, Hint, Section, buttonClass, inputClass, postJson } from '@/components/ui'
 import { fmtDate } from '@/lib/format'
+import { nameWithId } from '@/lib/project-id'
 import {
   DATA_STATUS_LABEL, EXPIRED_AFTER_DAYS, NO_SECTOR, PARTY_SUGGESTIONS, STALE_AFTER_DAYS, daysBetween,
   type DataStatus, type DictMilestone, type LookAheadItem, type MappedRef, type MasterCell, type MasterReport, type MasterRow, type MasterSchedule as Master, type PartyRow,
 } from '@/lib/analysis/master-schedule'
 
 interface ProgramListItem { id: string; name: string; projects: number }
-interface Available { key: string; name: string; version: string; dataDate: string | null; scheduleId: string }
+interface Available { key: string; name: string; projectCode: string | null; version: string; dataDate: string | null; scheduleId: string }
 interface View {
   program: { id: string; name: string; dictionary: DictMilestone[] }
   master: Master
@@ -748,7 +749,7 @@ function Setup({ view, onChanged, onError, onDeleted }: { view: View; onChanged:
         })()}
         {view.available.length === 0 ? <p className="mt-3 text-body text-warm-600">{master.rows.length ? 'Every project you can see is in this master schedule.' : 'Upload a schedule first; each uploaded project can then be added here.'}</p> : (
           <form onSubmit={e => { e.preventDefault(); run(() => send(`${base}/projects`, 'POST', add), 'Added. Milestones with matching names were pointed at their activities; check them in the Milestones view.').then(ok => { if (ok) setAdd(a => ({ ...a, scheduleId: '', location: '' })) }) }} className="mt-4 grid gap-3 md:grid-cols-5 items-end">
-            <div className="md:col-span-2"><Field label="Add a project">{p => <select {...p} required value={add.scheduleId} onChange={e => setAdd({ ...add, scheduleId: e.target.value })} className={inputClass}><option value="">Choose a project</option>{view.available.map(a => <option key={a.key} value={a.scheduleId}>{a.name} ({a.version})</option>)}</select>}</Field></div>
+            <div className="md:col-span-2"><Field label="Add a project">{p => <select {...p} required value={add.scheduleId} onChange={e => setAdd({ ...add, scheduleId: e.target.value })} className={inputClass}><option value="">Choose a project</option>{view.available.map(a => <option key={a.key} value={a.scheduleId}>{nameWithId(a)}, {a.version}</option>)}</select>}</Field></div>
             <Field label="Sector">{p => <input {...p} list={sectorList} value={add.sector} onChange={e => setAdd({ ...add, sector: e.target.value })} maxLength={60} placeholder="For example: Education" className={inputClass} />}</Field>
             <Field label="Contractor">{p => <input {...p} value={add.contractor} onChange={e => setAdd({ ...add, contractor: e.target.value })} maxLength={120} className={inputClass} />}</Field>
             <Button type="submit" disabled={busy || !add.scheduleId}><Plus size={15} aria-hidden="true" />Add</Button>

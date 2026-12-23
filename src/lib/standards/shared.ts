@@ -3,7 +3,9 @@
 // differ only in the limit they apply and how they report it. DCMA's own checks stay in
 // src/lib/analysis/dcma.ts (the DCMA pack is an adapter over them).
 
-import { isValidDate, toDayNumber } from '@/lib/planning/calendar'
+import { outOfSequenceOn } from '@/lib/analysis/input-checks'
+import { lagIsElapsed } from '@/lib/figures'
+import { defaultCalendar } from '@/lib/planning/calendar'
 import type { AnalyzableActivity, CpmLink } from '@/lib/planning/types'
 import { DEFAULT_GAO_THRESHOLDS, type GaoThresholds } from './config'
 import { uniq, type Network } from './network'
@@ -52,17 +54,16 @@ export function danglingEnds(net: Network): string[] {
   return off
 }
 
-/** Relationships on which progress was recorded out of sequence (successor started before FS/SS logic allowed); one entry per relationship. */
+/** Relationships on which progress was recorded out of sequence, by the test the data questions use (lags included); one entry per relationship. */
 export function outOfSequence(net: Network): string[] {
-  const off: string[] = []
-  for (const l of net.links) {
+  const { calendars, defaultCalendarId, options } = net.input.schedule
+  const calById = new Map(calendars.map(c => [c.id, c]))
+  const byDefault = (defaultCalendarId && calById.get(defaultCalendarId)) || calendars[0] || defaultCalendar()
+  return net.links.flatMap(l => {
     const p = net.byId.get(l.from), s = net.byId.get(l.to)
-    if (!p || !s || !isValidDate(s.actualStart)) continue
-    const sStart = toDayNumber(s.actualStart)
-    if (l.type === 'FS' && (!isValidDate(p.actualFinish) ? !net.isComplete(p) : toDayNumber(p.actualFinish) > sStart)) off.push(`${p.code} → ${s.code}`)
-    else if (l.type === 'SS' && (!isValidDate(p.actualStart) || toDayNumber(p.actualStart) > sStart)) off.push(`${p.code} → ${s.code} (SS)`)
-  }
-  return off
+    if (!p || !s || !outOfSequenceOn(l, p, s, (p.calendarId && calById.get(p.calendarId)) || byDefault, lagIsElapsed(l, options))) return []
+    return [linkText(net, l, l.type === 'FS' ? '' : l.type)]
+  })
 }
 
 /** Relationships to or from WBS summary activities (read from every link in the file). */

@@ -45,6 +45,11 @@ export interface CompareSide {
   logicFinish?: string | null
   /** The calendar the schedule counts lags on */
   options?: ScheduleOptions | null
+  /**
+   * A P6 file: its activities' target finish is P6's planned date, which moves with every reschedule and is no baseline, so
+   * baseline changes are read from the project baseline the file carries (finish by activity code), when it carries one.
+   */
+  p6?: { baselineFinishes: Record<string, string> | null } | null
 }
 
 /** A change that can explain finish movement (attribution by cause, not a recalculation). */
@@ -216,6 +221,8 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
   const UNIT: Partial<Record<ActivityChange['field'], 'wd' | 'cd'>> = { duration: 'wd', remaining: 'wd', float: 'wd', start: 'cd', finish: 'cd', actual_start: 'cd', actual_finish: 'cd', baseline_finish: 'cd' }
   const unitOf = (c: Omit<ActivityChange, 'unit'>): ActivityChange => ({ ...c, unit: UNIT[c.field] ?? null })
   const push = (c: Omit<ActivityChange, 'unit'>) => changes.push(unitOf(c))
+  const p6 = !!before.p6 || !!after.p6
+  const baselineOf = (side: CompareSide, x: Activity) => (p6 ? side.p6?.baselineFinishes?.[x.activityId] : x.baselineFinish)?.slice(0, 10) ?? null
   let matched = 0
   for (const a of aActs) {
     const b = bByCode.get(a.activityId)
@@ -237,7 +244,8 @@ export function compareSchedules(before: CompareSide, after: CompareSide, opts: 
     if (!sameConstraints(b, a)) push({ ...base, field: 'constraint', before: constraintText(b), after: constraintText(a), delta: null })
     const bc = calName(before, b.calendarId), ac = calName(after, a.calendarId)
     if ((bc === null ? null : calKey(bc)) !== (ac === null ? null : calKey(ac))) push({ ...base, field: 'calendar', before: bc, after: ac, delta: null })
-    if (b.baselineFinish && a.baselineFinish && b.baselineFinish !== a.baselineFinish) push({ ...base, field: 'baseline_finish', before: b.baselineFinish, after: a.baselineFinish, delta: calDays(b.baselineFinish, a.baselineFinish) })
+    const bb = baselineOf(before, b), ab = baselineOf(after, a)
+    if (bb && ab && bb !== ab) push({ ...base, field: 'baseline_finish', before: bb, after: ab, delta: calDays(bb, ab) })
     // Actuals already reported should not change in a later update.
     if (b.actualStart && b.actualStart !== a.actualStart) actualsRewritten.push(unitOf({ ...base, field: 'actual_start', before: b.actualStart, after: a.actualStart, delta: calDays(b.actualStart, a.actualStart) }))
     if (b.actualFinish && b.actualFinish !== a.actualFinish) actualsRewritten.push(unitOf({ ...base, field: 'actual_finish', before: b.actualFinish, after: a.actualFinish, delta: calDays(b.actualFinish, a.actualFinish) }))

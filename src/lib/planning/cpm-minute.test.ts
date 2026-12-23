@@ -114,6 +114,29 @@ describe('float, critical and the longest path', () => {
   })
 })
 
+describe('late dates of a finish milestone past its required finish', () => {
+  it('sit at the end of the work day, not the next morning, as they do with float to spare', () => {
+    const r = run([act('A', 40), ms('F', 'finish'), act('B', 8)], [link('A', 'F'), link('F', 'B')], { mustFinishBy: '2026-03-05' })
+    expect(r.times.F).toMatchObject({ earlyFinishAt: '2026-03-06T17:00', lateStartAt: '2026-03-04T17:00', lateFinishAt: '2026-03-04T17:00', lateFinish: '2026-03-04', totalFloat: -2 })
+    expect(r.times.A).toMatchObject({ lateFinishAt: '2026-03-04T17:00', totalFloat: -2 })
+  })
+  it('stay on the early date with no float, also after work that finishes on a day the milestone does not work', () => {
+    const seven: WorkCalendar = { ...five, id: '7x8', name: '7x8', workDays: [0, 1, 2, 3, 4, 5, 6] }
+    // Six days from Monday finish on Saturday; the 5-day milestone and the work after it are on the next Monday.
+    for (const timeUnit of ['minute', undefined] as const) for (const successor of [true, false]) {
+      const acts = [act('Cure', 48, { calendarId: '7x8' }), ms('Done', 'finish'), ...(successor ? [act('Frame', 40)] : [])]
+      const r = run(acts, [link('Cure', 'Done'), ...(successor ? [link('Done', 'Frame')] : [])], { timeUnit, calendars: [five, seven] })
+      const m = r.times.Done, at = `${timeUnit ?? 'day'}, ${successor ? 'with' : 'without'} a successor`
+      expect(m.totalFloat, at).toBe(0)
+      expect([m.earlyFinish, m.lateFinish, m.lateStart], at).toEqual(['2026-03-09', '2026-03-09', '2026-03-09'])
+      expect(m.lateFinishAt, at).toBe(m.earlyFinishAt)
+    }
+    // A finish no earlier than a Sunday puts it there too.
+    const held = run([act('A', 8), ms('F', 'finish', { constraint: { type: 'FNET', date: '2026-03-08' } })], [link('A', 'F')]).times.F
+    expect(held).toMatchObject({ totalFloat: 0, lateFinishAt: held.earlyFinishAt })
+  })
+})
+
 describe('constraints, suspended work and other projects', () => {
   it('a primary start on or after with a secondary finish on or before', () => {
     const r = run([act('A', 40, { constraint: { type: 'SNET', date: '2026-03-09' }, constraint2: { type: 'FNLT', date: '2026-03-11' } }), act('B', 80)], [link('A', 'B')])

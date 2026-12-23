@@ -7,7 +7,7 @@ import { RowMeta } from '@/components/gantt/RowMeta'
 import type { Activity } from '@/lib/db'
 import { lookaheadRows } from '@/lib/export/analysis-xlsx'
 import { cleanColumns, comparator, COLUMN, days2, finishVariance, layoutColumns, MIN_CHART } from './columns'
-import { activitiesByCode, buildGroups, checkCodes, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode } from './model'
+import { activitiesByCode, buildGroups, checkCodes, depthOf, flatten, hasRow, inWindow, kindOf, offsets, pathTo, searchTest, visibleRange, wbsPaths, windowOf, type GanttActivity, type Group, type WbsNode, at, barParts, DAY, FILTERS, groupCut, isoOf } from './model'
 import { DEFAULT_VIEW, ganttHref, readView, writeView } from './view'
 
 const act = (id: string, o: Partial<GanttActivity> = {}): GanttActivity => ({
@@ -220,5 +220,30 @@ describe('group rows', () => {
     expect(html(all)).toMatch(/> 1,000</)
     expect(html(all)).toMatch(/1,000 critical/)
     expect(html(a => a.activityId === 'A1')).toMatch(/1 of 1,000/)
+  })
+})
+
+describe('bars', () => {
+  const parts = (a: GanttActivity, dd: string | null) => { const b = barParts(a, dd)!; return [b.start, b.cut, b.rest, b.end].map(isoOf) }
+  const pier = act('B-FD10', { actualStart: '2026-12-08', earlyStart: '2026-12-08', earlyFinish: '2027-02-24', percentComplete: 18, status: 'in_progress', remainingStart: '2027-02-03' })
+  it('draws work done to the data date, never past it, and what remains from the day it can go on', () => {
+    expect(parts(pier, '2026-12-14')).toEqual(['2026-12-08', '2026-12-14', '2027-02-03', '2027-02-25'])
+    expect(parts({ ...pier, percentComplete: 95, remainingStart: null }, '2026-12-14')).toEqual(['2026-12-08', '2026-12-14', '2026-12-14', '2027-02-25'])
+  })
+  it('draws no work done on open work without a data date, and all of it on finished work', () => {
+    expect(parts(pier, null)).toEqual(['2026-12-08', '2026-12-08', '2026-12-08', '2027-02-25'])
+    expect(parts({ ...pier, actualFinish: '2026-12-11' }, '2026-12-14')).toEqual(['2026-12-08', '2026-12-12', '2026-12-12', '2026-12-12'])
+    expect(parts(act('N'), '2026-04-01')).toEqual(['2026-03-02', '2026-03-02', '2026-03-02', '2026-03-07'])
+  })
+  it('fills a group to the data date once work in it has started, whatever its percentage', () => {
+    const g = tree()
+    expect(groupCut(find(g, 'Building A'), '2026-03-16')).toBe(at('2026-03-16'))
+    expect(groupCut(find(g, 'Building B'), '2026-03-16')).toBeNull()
+    expect(groupCut({ start: '2026-02-02', finish: '2026-02-06', started: true, allDone: true }, null)).toBe(at('2026-02-06') + DAY)
+  })
+  it('the longest path is its own filter, beside critical by float, and stays in the address', () => {
+    const f = FILTERS.find(x => x.id === 'longest')!
+    expect([act('A', { onLongestPath: true }), act('B', { isCritical: true }), act('C', { onLongestPath: true, actualStart: '2026-01-05', actualFinish: '2026-01-09' })].filter(f.test).map(a => a.id)).toEqual(['A'])
+    expect(readView(writeView({ ...DEFAULT_VIEW, filter: 'longest' })).filter).toBe('longest')
   })
 })

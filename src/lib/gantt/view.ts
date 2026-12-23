@@ -40,7 +40,7 @@ export function readView(p: { get(name: string): string | null }): GanttView {
   const s = p.get('sort') ?? '', key = s.replace(/^-/, '') as SortKey
   const level = p.get('level'), zoom = Number(p.get('zoom')), check = Number(p.get('check'))
   return {
-    filter: one(p.get('f'), ['all', 'critical', 'near', 'active', 'changed'] as const, 'all'),
+    filter: one(p.get('f'), ['all', 'critical', 'longest', 'near', 'active', 'changed'] as const, 'all'),
     query: text(p.get('q')),
     window: one(p.get('win'), ['all', '3w', '6w', '3m', 'custom'] as const, 'all'), from: isDate(p.get('from')), to: isDate(p.get('to')),
     group: one(p.get('group'), ['wbs', 'crit', 'none'] as const, 'wbs'),

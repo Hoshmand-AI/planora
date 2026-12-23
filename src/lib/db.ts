@@ -318,6 +318,8 @@ export interface Schedule {
   baselineScheduleId?: string | null
   /** Embedded P6 baseline and the assessment of the file's own target dates (src/lib/analysis/baseline.ts) */
   baselineMeta?: BaselineMeta | null
+  /** The P6 Project ID beside the title; null when the title is all the file gave, or the ID itself (projectIdOf) */
+  projectCode?: string | null
   /** The version label was typed by a person (false: RunF9 chose it; null: uploaded before this was recorded) */
   versionTyped?: boolean | null
   /** The data date was entered in RunF9 because the file has none */
@@ -348,7 +350,7 @@ function rowToSchedule(row: Record<string, unknown>): Schedule {
     runf9Export: row.planora_export === true,
     workspaceId: (row.workspace_id as string) ?? null,
     baselineScheduleId: (row.baseline_schedule_id as string) ?? null,
-    baselineMeta: (row.baseline_meta as BaselineMeta) ?? null,
+    baselineMeta: (row.baseline_meta as BaselineMeta) ?? null, projectCode: (row.baseline_meta as BaselineMeta)?.projectCode ?? null,
     versionTyped: typeof row.version_typed === 'boolean' ? row.version_typed : null,
     dataDateEntered: row.data_date_entered === true,
     importExceptions: asExceptionReport(row.import_exceptions),
@@ -433,7 +435,8 @@ export async function setScheduleBaseline(id: string, orgId: string, baselineSch
 /** Baseline facts captured at import (embedded P6 baseline, file target assessment). */
 export async function setScheduleBaselineMeta(id: string, orgId: string, meta: BaselineMeta | null, q?: Exec): Promise<void> {
   if (!q) await initSchema()
-  await (q ?? query)('UPDATE schedules SET baseline_meta=$3 WHERE id=$1 AND org_id=$2', [id, orgId, meta ? JSON.stringify(meta) : null])
+  // Read again, a file still belongs to the project it was filed under: the Project ID stays unless a new one is given.
+  await (q ?? query)(`UPDATE schedules SET baseline_meta=CASE WHEN baseline_meta->>'projectCode' IS NULL THEN $3::jsonb ELSE jsonb_build_object('projectCode', baseline_meta->'projectCode') || COALESCE($3::jsonb, '{}'::jsonb) END WHERE id=$1 AND org_id=$2`, [id, orgId, meta ? JSON.stringify(meta) : null])
 }
 
 /** The import exception report captured when the file was parsed. */

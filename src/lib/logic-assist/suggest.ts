@@ -6,6 +6,7 @@
 // that already exists. Deterministic, offline and explainable.
 
 import type { Activity, Relationship } from '@/lib/db'
+import { normalizeName } from './abbreviations'
 import { classifyName, verb, type Classification, type StageId } from './categories'
 import { candidateFinder } from './candidates'
 import { extractLocation, type Location } from './locations'
@@ -83,7 +84,8 @@ export interface SuggestOptions {
   firm?: FirmSequencing | null
 }
 
-const CLOSEOUT_STAGES = new Set<StageId>(['punch', 'inspection', 'cx', 'closeoutDocs', 'completion', 'final', 'paving', 'permit', 'start', 'precon'])
+const CLOSEOUT_STAGES = new Set<StageId>(['punch', 'inspection', 'cx', 'closeoutDocs', 'completion', 'final', 'paving', 'siteLighting', 'permit', 'start', 'precon'])
+const isOverhead = (name: string) => { const t = normalizeName(name).text; return /\b(overhead|above ceiling|above the ceiling)\b/.test(t) && !/\bin wall\b/.test(t) }
 /** Proposals weighed per loose end */
 const MAX_CANDIDATES = 12
 const round2 = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100
@@ -281,6 +283,12 @@ export function suggestLogic(activities: LogicActivity[], relationships: LogicLi
       if (firm.has(`${P.cls.stage}>${S.cls.stage}`)) continue
       // Finishes and MEP trim-out share the same weeks (grid before fixtures, flooring before plumbing trim): either order is normal.
       if ((P.cls.stage === 'finishes' && S.cls.stage === 'mepTrim') || (P.cls.stage === 'mepTrim' && S.cls.stage === 'finishes')) continue
+      // Excavation shoring comes out before the backfill and slab shores after the cure; the name seldom says which it is.
+      if (P.cls.shoringRemoval || S.cls.shoringRemoval) continue
+      // Punch list work is listed before substantial completion and finished after it.
+      if ((P.cls.stage === 'completion' && S.cls.stage === 'punch') || (P.cls.stage === 'punch' && S.cls.stage === 'completion')) continue
+      // Overhead rough-in runs above the walls and usually goes in before they are framed; in-wall rough-in cannot.
+      if (P.cls.stage === 'mepRough' && S.cls.stage === 'framing' && isOverhead(byId.get(l.predecessorId)!.name)) continue
       const back = stageDistance(S.cls.stage, P.cls.stage)
       const loc = P.loc.key && S.loc.key && P.loc.key !== S.loc.key
       if (back === null || back > 3 || loc) continue

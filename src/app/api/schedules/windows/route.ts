@@ -14,6 +14,7 @@ import { CSV_CUI_REFUSAL, exportMarking } from '@/lib/export/markings'
 import { isRestrictedClassification, projectClassification } from '@/lib/server/classification'
 import { fmtDate } from '@/lib/format'
 import { attachment } from '@/lib/content-disposition'
+import { projectIdOf } from '@/lib/project-id'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -53,7 +54,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   w.notes.unshift(...updates.map(d => basisWarning(basis, d.editsApplied, d.schedule.version)).filter((x): x is string => !!x))
   await audit({ action: 'schedule.windows', targetType: 'schedule', targetId: schedule.id, detail: { name: schedule.name, updates: updates.length, format, basis } })
 
-  const slug = `${schedule.name}-windows`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'windows'
+  const slug = `${projectIdOf(schedule)}-windows`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'windows'
   // CUI markings apply when any upload of the project is CUI or classified (most restrictive wins).
   const classification = format === 'json' ? null : await projectClassification(schedule.id, auth.orgId)
   if (format === 'csv') {

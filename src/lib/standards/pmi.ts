@@ -172,7 +172,7 @@ export const PMI_RULES: RuleDef[] = [
         metric: `${plural(off.length, 'relationship')} progressed out of sequence`,
         evidence: uniq(off),
         recommendation: off.length ? 'Revise the logic to match how the work is really proceeding, then reschedule.' : 'No action needed.',
-        reason: 'Finish-to-start and start-to-start relationships are tested, from actual dates.',
+        reason: 'Finish-to-start, start-to-start and finish-to-finish relationships are tested with their lags, from actual dates.',
       }
     },
   }),

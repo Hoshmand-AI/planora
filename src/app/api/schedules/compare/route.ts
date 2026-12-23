@@ -18,6 +18,7 @@ import { isRestrictedClassification, mostRestrictive, projectClassification } fr
 import { exportComparisonXlsx } from '@/lib/export/analysis-xlsx'
 import { loadProvenance } from '@/lib/export/provenance'
 import { attachment } from '@/lib/content-disposition'
+import { projectIdOf } from '@/lib/project-id'
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -98,7 +99,7 @@ export const GET = api({ permission: 'read', apiKey: true }, async (req, { auth 
   const basisNotes = [basisWarning(basis, b.editsApplied, b.schedule.version), basisWarning(basis, a.editsApplied, a.schedule.version)].filter((x): x is string => !!x)
   if (basisNotes.length) { comparison.warnings.unshift(...basisNotes); comparison.summary.unshift(...basisNotes) }
   await audit({ action: 'schedule.compare', targetType: 'schedule', targetId: after.id, detail: { name: after.name, after: after.version, before: before.version, baseId: before.id, format, basis } })
-  const slug = `${after.name}-${before.version}-vs-${after.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'comparison'
+  const slug = `${projectIdOf(after)}-${before.version}-vs-${after.version}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'comparison'
   // CUI markings apply when either side's project is CUI or classified (most restrictive wins).
   const classification = mostRestrictive(...await Promise.all([after.id, before.id].map(id => projectClassification(id, auth.orgId))))
   if (format === 'xlsx') {

@@ -239,7 +239,7 @@ export const USACE_RULES: RuleDef[] = [
         metric: `${plural(off.length, 'relationship')} progressed out of sequence`,
         evidence: uniq(off),
         recommendation: off.length ? 'Correct the logic so it matches how the work was done, or get approval for each listed case.' : 'No action needed.',
-        reason: 'This is a warning, never a fail: RunF9 cannot see whether an approval was given. Finish-to-start and start-to-start relationships are tested, from actual dates.',
+        reason: 'This is a warning, never a fail: RunF9 cannot see whether an approval was given. Finish-to-start, start-to-start and finish-to-finish relationships are tested with their lags, from actual dates.',
       }
     },
   }),
